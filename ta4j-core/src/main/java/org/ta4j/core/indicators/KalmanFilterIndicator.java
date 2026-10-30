@@ -24,8 +24,10 @@ import org.ta4j.core.num.Num;
  * <p>
  * The scalar covariance update avoids subtracting a gain close to one and
  * normalizes by the larger variance to avoid overflowing their sum. Positive
- * posterior covariance is therefore retained whenever representable by the
- * series numeric type, including very small measurement noise.
+ * posterior covariance is therefore retained for finite predicted covariance
+ * whenever representable by the series numeric type, including very small
+ * measurement noise. If prediction itself overflows, the current result is
+ * unavailable and the filter reinitializes on the next usable observation.
  *
  * @since 0.17
  */
