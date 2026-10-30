@@ -17,6 +17,7 @@ import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.Num;
 import org.ta4j.core.num.NumFactory;
 import org.ta4j.core.num.DoubleNum;
+import org.ta4j.core.num.DecimalNumFactory;
 import org.ta4j.core.serialization.ComponentDescriptor;
 import org.ta4j.core.serialization.IndicatorSerialization;
 
@@ -46,6 +47,22 @@ public class KalmanFilterIndicatorTest extends AbstractIndicatorTest<Indicator<N
 
         Assertions.assertEquals(0.0, subject.getValue(0).doubleValue());
         Assertions.assertEquals(6.666666666666667, subject.getValue(1).doubleValue(), 1e-13);
+    }
+
+    @Test
+    public void preservesTerminatingRecurrencesInExactDecimalContexts() {
+        for (MathContext context : new MathContext[] { MathContext.UNLIMITED,
+                new MathContext(16, RoundingMode.UNNECESSARY) }) {
+            NumFactory exactFactory = DecimalNumFactory.getInstance(context);
+            BarSeries series = new MockBarSeriesBuilder().withNumFactory(exactFactory).withData(0, 10).build();
+            KalmanNoiseIndicator processNoise = new KalmanNoiseIndicator(
+                    new FixedIndicator<>(series, exactFactory.numOf("0.5"), exactFactory.numOf("0.125")));
+            KalmanFilterIndicator subject = new KalmanFilterIndicator(new ClosePriceIndicator(series), processNoise,
+                    KalmanNoiseIndicator.constant(series, 0.5));
+
+            Assertions.assertEquals(exactFactory.zero(), subject.getValue(0));
+            Assertions.assertEquals(exactFactory.numOf(5), subject.getValue(1));
+        }
     }
 
     @Test
