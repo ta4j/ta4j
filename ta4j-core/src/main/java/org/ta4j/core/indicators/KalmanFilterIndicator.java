@@ -21,6 +21,11 @@ import org.ta4j.core.num.Num;
  * usable process and measurement noise. Earlier unavailable inputs do not
  * contribute a zero-valued observation. After initialization, unavailable
  * inputs preserve the last usable state for later recovery.
+ * <p>
+ * The scalar covariance update avoids subtracting a gain close to one and
+ * normalizes by the larger variance to avoid overflowing their sum. Positive
+ * posterior covariance is therefore retained whenever representable by the
+ * series numeric type, including very small measurement noise.
  *
  * @since 0.17
  */
@@ -135,12 +140,19 @@ public class KalmanFilterIndicator extends CachedIndicator<Num> {
 
     private KalmanState correct(KalmanState previous, Num measurement, Num processNoise, Num measurementNoise) {
         Num predictedErrorCovariance = previous.errorCovariance().plus(processNoise);
-        Num kalmanGain = predictedErrorCovariance.dividedBy(predictedErrorCovariance.plus(measurementNoise));
+        if (!Num.isFinite(predictedErrorCovariance)) {
+            return new KalmanState(NaN.NaN, NaN.NaN, false, false);
+        }
+        boolean predictionLarger = predictedErrorCovariance.isGreaterThan(measurementNoise);
+        Num smaller = predictionLarger ? measurementNoise : predictedErrorCovariance;
+        Num larger = predictionLarger ? predictedErrorCovariance : measurementNoise;
+        Num ratio = smaller.dividedBy(larger);
+        Num denominator = getBarSeries().numFactory().one().plus(ratio);
+        Num kalmanGain = (predictionLarger ? getBarSeries().numFactory().one() : ratio).dividedBy(denominator);
         Num estimate = previous.estimate().plus(kalmanGain.multipliedBy(measurement.minus(previous.estimate())));
-        Num errorCovariance = getBarSeries().numFactory()
-                .one()
-                .minus(kalmanGain)
-                .multipliedBy(predictedErrorCovariance);
+        // P*R/(P+R) = min(P,R)/(1+min(P,R)/max(P,R)); no cancellation or product
+        // overflow.
+        Num errorCovariance = smaller.dividedBy(denominator);
         boolean stateValid = Num.isFinite(estimate) && Num.isFinite(errorCovariance) && !errorCovariance.isNegative();
         return new KalmanState(estimate, errorCovariance, stateValid, stateValid);
     }

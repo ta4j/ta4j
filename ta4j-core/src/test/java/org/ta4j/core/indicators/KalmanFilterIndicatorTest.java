@@ -16,11 +16,15 @@ import org.ta4j.core.mocks.MockIndicator;
 import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.Num;
 import org.ta4j.core.num.NumFactory;
+import org.ta4j.core.num.DoubleNum;
 import org.ta4j.core.serialization.ComponentDescriptor;
 import org.ta4j.core.serialization.IndicatorSerialization;
 
 import java.util.Arrays;
 import java.util.List;
+import java.math.BigDecimal;
+import java.math.MathContext;
+import java.math.RoundingMode;
 
 public class KalmanFilterIndicatorTest extends AbstractIndicatorTest<Indicator<Num>, Num> {
     private Indicator<Num> closePrice;
@@ -33,6 +37,130 @@ public class KalmanFilterIndicatorTest extends AbstractIndicatorTest<Indicator<N
     public void setUp() {
         var series = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(10, 15, 20, 22, 30, 50).build();
         closePrice = new ClosePriceIndicator(series);
+    }
+
+    @Test
+    public void preservesCovarianceWhenGainRoundsToOne() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(0, 10).build();
+        KalmanFilterIndicator subject = new KalmanFilterIndicator(new ClosePriceIndicator(series), 1e-20, 1e-20);
+
+        Assertions.assertEquals(0.0, subject.getValue(0).doubleValue());
+        Assertions.assertEquals(6.666666666666667, subject.getValue(1).doubleValue(), 1e-13);
+    }
+
+    @Test
+    public void extremeAndOrdinaryVariancesMatchIndependentJosephReference() {
+        double[] measurements = { 0, 10, -5, 20 };
+        for (double variance : new double[] { 1e-200, 1e-20, 1e-4, 1, 1e200, 1e308 }) {
+            double[] noise = { variance, variance, variance, variance };
+            assertJosephReference(measurements, noise, noise);
+        }
+        // The gain underflows at index 1; its representable posterior must survive
+        // for the later change in measurement noise.
+        assertJosephReference(new double[] { 0, 0, 0, 10 }, new double[] { 1e-200, 1e-200, 1e-200, 1e-200 },
+                new double[] { 1e-200, 1e200, 1e-200, 1e-200 });
+    }
+
+    @Test
+    public void changingNoiseMatchesIndependentReferenceAcrossLongHistory() {
+        int count = 256;
+        double[] measurements = new double[count];
+        double[] processNoise = new double[count];
+        double[] measurementNoise = new double[count];
+        for (int index = 0; index < count; index++) {
+            measurements[index] = index % 11 - 5;
+            processNoise[index] = index % 3 == 0 ? 1e-20 : 2e-20;
+            measurementNoise[index] = index % 5 == 0 ? 3e-20 : 1e-20;
+        }
+        assertJosephReference(measurements, processNoise, measurementNoise);
+    }
+
+    @Test
+    public void predictedCovarianceOverflowRetainsInvalidStateRecovery() {
+        double[] measurements = { 0, 10, 20, 30 };
+        double[] noise = { Double.MAX_VALUE, Double.MAX_VALUE, 1e-20, 1e-20 };
+        if (numFactory == org.ta4j.core.num.DoubleNumFactory.getInstance()) {
+            BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(measurements).build();
+            Num[] noiseValues = Arrays.stream(noise).mapToObj(numFactory::numOf).toArray(Num[]::new);
+            KalmanNoiseIndicator dynamicNoise = new KalmanNoiseIndicator(new FixedIndicator<>(series, noiseValues));
+            KalmanFilterIndicator subject = new KalmanFilterIndicator(new ClosePriceIndicator(series), dynamicNoise,
+                    dynamicNoise);
+            Assertions.assertTrue(subject.getValue(1).isNaN());
+            Assertions.assertEquals(20.0, subject.getValue(2).doubleValue());
+            Assertions.assertEquals(26.666666666666667, subject.getValue(3).doubleValue(), 1e-13);
+        } else {
+            assertJosephReference(measurements, noise, noise);
+        }
+    }
+
+    @Test
+    public void tinyVarianceContinuesAcrossRetainedWindowsAndSerialization() {
+        BarSeries bounded = new MockBarSeriesBuilder().withNumFactory(numFactory).build();
+        bounded.setMaximumBarCount(3);
+        BarSeries unbounded = new MockBarSeriesBuilder().withNumFactory(numFactory).build();
+        KalmanFilterIndicator subject = new KalmanFilterIndicator(new ClosePriceIndicator(bounded), 1e-20, 1e-20);
+        KalmanFilterIndicator reference = new KalmanFilterIndicator(new ClosePriceIndicator(unbounded), 1e-20, 1e-20);
+        for (int index = 0; index < 8; index++) {
+            bounded.barBuilder().closePrice(index * 10).add();
+            unbounded.barBuilder().closePrice(index * 10).add();
+            Assertions.assertEquals(reference.getValue(index), subject.getValue(index));
+        }
+        // Reconstruction deliberately starts at the retained head, with no hidden
+        // covariance serialized from an earlier evaluation.
+        KalmanFilterIndicator fresh = new KalmanFilterIndicator(new ClosePriceIndicator(bounded), 1e-20, 1e-20);
+        Indicator<?> descriptorCopy = IndicatorSerialization.fromDescriptor(bounded, subject.toDescriptor());
+        Indicator<?> jsonCopy = Indicator.fromJson(bounded, subject.toJson());
+        Assertions.assertEquals(subject.toDescriptor(), descriptorCopy.toDescriptor());
+        Assertions.assertEquals(subject.toDescriptor(), jsonCopy.toDescriptor());
+        for (int index = bounded.getBeginIndex(); index <= bounded.getEndIndex(); index++) {
+            Assertions.assertEquals(fresh.getValue(index), descriptorCopy.getValue(index));
+            Assertions.assertEquals(fresh.getValue(index), jsonCopy.getValue(index));
+        }
+    }
+
+    @Test
+    public void tinyVarianceWarmupStartsAtFirstUsableMeasurement() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(0, 0, 0, 10).build();
+        MockIndicator source = new MockIndicator(series, 2, List.of(NaN.NaN, NaN.NaN, numOf(0), numOf(10)));
+        KalmanFilterIndicator subject = new KalmanFilterIndicator(source, 1e-20, 1e-20);
+
+        Assertions.assertEquals(2, subject.getCountOfUnstableBars());
+        Assertions.assertTrue(subject.getValue(1).isNaN());
+        Assertions.assertEquals(0.0, subject.getValue(2).doubleValue());
+        Assertions.assertEquals(6.666666666666667, subject.getValue(3).doubleValue(), 1e-13);
+    }
+
+    private void assertJosephReference(double[] measurements, double[] processNoise, double[] measurementNoise) {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(measurements).build();
+        Num[] processValues = Arrays.stream(processNoise).mapToObj(numFactory::numOf).toArray(Num[]::new);
+        Num[] measurementValues = Arrays.stream(measurementNoise).mapToObj(numFactory::numOf).toArray(Num[]::new);
+        KalmanFilterIndicator subject = new KalmanFilterIndicator(new ClosePriceIndicator(series),
+                new KalmanNoiseIndicator(new FixedIndicator<>(series, processValues)),
+                new KalmanNoiseIndicator(new FixedIndicator<>(series, measurementValues)));
+        MathContext context = new MathContext(80, RoundingMode.HALF_EVEN);
+        BigDecimal estimate = referenceValue(series.getBar(0).getClosePrice());
+        BigDecimal covariance = BigDecimal.ONE;
+        for (int index = 0; index < measurements.length; index++) {
+            BigDecimal measurement = referenceValue(series.getBar(index).getClosePrice());
+            BigDecimal q = referenceValue(processValues[index]);
+            BigDecimal r = referenceValue(measurementValues[index]);
+            BigDecimal predicted = covariance.add(q, context);
+            BigDecimal gain = predicted.divide(predicted.add(r, context), context);
+            estimate = estimate.add(gain.multiply(measurement.subtract(estimate, context), context), context);
+            // Joseph form is independent of the production min/max expression.
+            BigDecimal gainError = BigDecimal.ONE.subtract(gain, context);
+            covariance = gainError.multiply(gainError, context)
+                    .multiply(predicted, context)
+                    .add(gain.multiply(gain, context).multiply(r, context), context);
+            Assertions.assertEquals(estimate.doubleValue(), subject.getValue(index).doubleValue(),
+                    1e-12 * Math.max(1, Math.abs(estimate.doubleValue())), "index " + index);
+        }
+    }
+
+    private static BigDecimal referenceValue(Num value) {
+        // Capture the exact binary input for DoubleNum; DecimalNum already owns
+        // the decimal input and its factory conversion. Neither is the oracle.
+        return value instanceof DoubleNum ? new BigDecimal(value.doubleValue()) : value.bigDecimalValue();
     }
 
     @Test
