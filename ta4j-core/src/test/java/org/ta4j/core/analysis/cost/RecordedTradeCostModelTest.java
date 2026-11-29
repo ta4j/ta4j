@@ -203,10 +203,8 @@ public class RecordedTradeCostModelTest {
     void unlimitedPrecisionFullWindowAvoidsModeledFeeAllocation(TradeType entryType) {
         NumFactory factory = DecimalNumFactory.getInstance(MathContext.UNLIMITED);
         CostModel fixedCost = new FixedTransactionCostModel(1);
-        Trade entry = Trade.fromFills(entryType,
-                List.of(new TradeFill(2, factory.hundred(), factory.one()),
-                        new TradeFill(8, factory.numOf(200), factory.one())),
-                fixedCost);
+        Trade entry = Trade.fromFills(entryType, List.of(new TradeFill(2, factory.hundred(), factory.one()),
+                new TradeFill(8, factory.numOf(200), factory.one())), fixedCost);
         Position open = new Position(entry, fixedCost, new ZeroCostModel());
 
         assertNumEquals(factory.one(), entry.getCost());
@@ -239,9 +237,9 @@ public class RecordedTradeCostModelTest {
         when(entry.getPricePerAsset()).thenReturn(NaN.NaN);
         when(entry.getAmount()).thenReturn(NaN.NaN);
         when(entry.getCostModel()).thenReturn(RecordedTradeCostModel.INSTANCE);
-        when(entry.getRecordedFills()).thenReturn(List.of(
-                new TradeFill(2, null, NaN.NaN, NaN.NaN, factory.one(), null, null, null),
-                new TradeFill(8, null, NaN.NaN, NaN.NaN, NaN.NaN, null, null, null)));
+        when(entry.getRecordedFills())
+                .thenReturn(List.of(new TradeFill(2, null, NaN.NaN, NaN.NaN, factory.one(), null, null, null),
+                        new TradeFill(8, null, NaN.NaN, NaN.NaN, NaN.NaN, null, null, null)));
         when(entry.getFills()).thenThrow(new AssertionError("Recorded calculations must not allocate modeled fees"));
         Position position = new Position(entry, RecordedTradeCostModel.INSTANCE, new ZeroCostModel());
 

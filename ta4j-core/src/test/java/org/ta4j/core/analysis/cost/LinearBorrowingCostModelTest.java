@@ -200,8 +200,8 @@ public class LinearBorrowingCostModelTest {
     @ParameterizedTest
     @MethodSource("numFactories")
     void unknownTransactionFeeDoesNotAffectBorrowingBeforeEntry(NumFactory factory) {
-        TradeFill fill = new TradeFill(5, null, factory.hundred(), factory.one(), NaN.NaN, ExecutionSide.SELL,
-                null, null);
+        TradeFill fill = new TradeFill(5, null, factory.hundred(), factory.one(), NaN.NaN, ExecutionSide.SELL, null,
+                null);
         Trade entry = Trade.fromFill(Trade.TradeType.SELL, fill);
         Position position = new Position(entry, RecordedTradeCostModel.INSTANCE, borrowingModel);
 
@@ -230,8 +230,8 @@ public class LinearBorrowingCostModelTest {
     @ParameterizedTest
     @MethodSource("numFactories")
     void excludedSideHasZeroBorrowingCostWithUnknownTransactionFee(NumFactory factory) {
-        TradeFill fill = new TradeFill(5, null, factory.hundred(), factory.one(), NaN.NaN, ExecutionSide.BUY,
-                null, null);
+        TradeFill fill = new TradeFill(5, null, factory.hundred(), factory.one(), NaN.NaN, ExecutionSide.BUY, null,
+                null);
         Trade entry = Trade.fromFill(Trade.TradeType.BUY, fill);
         Position position = new Position(entry, RecordedTradeCostModel.INSTANCE, borrowingModel);
 
