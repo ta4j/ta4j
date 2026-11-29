@@ -7,12 +7,18 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.ta4j.core.TestUtils.assertNumEquals;
 
 import java.util.List;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.ta4j.core.ExecutionSide;
 import org.ta4j.core.Position;
 import org.ta4j.core.Trade;
+import org.ta4j.core.Trade.TradeType;
 import org.ta4j.core.TradeFill;
+import org.ta4j.core.num.DecimalNumFactory;
 import org.ta4j.core.num.DoubleNum;
 import org.ta4j.core.num.DoubleNumFactory;
 import org.ta4j.core.num.NaN;
@@ -94,5 +100,128 @@ public class RecordedTradeCostModelTest {
 
         assertNumEquals(DoubleNum.valueOf(0), RecordedTradeCostModel.INSTANCE.calculate(position, 1));
         assertNumEquals(DoubleNum.valueOf(1), RecordedTradeCostModel.INSTANCE.calculate(position, 2));
+    }
+
+    @ParameterizedTest
+    @MethodSource("factoriesAndSides")
+    void partialExitRecognizesFeesAtTheirOwnFillIndex(NumFactory factory, TradeType entryType) {
+        Position position = splitExit(factory, entryType, factory.one());
+
+        assertCost(factory.zero(), position, 1);
+        assertCost(factory.one(), position, 2);
+        assertCost(factory.one(), position, 7);
+        assertCost(factory.two(), position, 8);
+        assertCost(factory.two(), position, 10);
+        assertCost(factory.two(), position, 11);
+        assertCost(factory.three(), position, 12);
+        assertCost(factory.three(), position, 13);
+        assertNumEquals(factory.three(), RecordedTradeCostModel.INSTANCE.calculate(position));
+        assertNumEquals(factory.three(), position.getPositionCost());
+    }
+
+    @ParameterizedTest
+    @MethodSource("factoriesAndSides")
+    void changingFutureExitFeeDoesNotChangeVisibleCost(NumFactory factory, TradeType entryType) {
+        Position original = splitExit(factory, entryType, factory.one());
+        Position changed = splitExit(factory, entryType, factory.numOf(7));
+
+        assertCost(factory.two(), original, 10);
+        assertCost(factory.two(), changed, 10);
+        assertCost(factory.three(), original, 12);
+        assertCost(factory.numOf(9), changed, 12);
+        assertNumEquals(factory.numOf(9), RecordedTradeCostModel.INSTANCE.calculate(changed));
+        assertNumEquals(factory.numOf(9), changed.getPositionCost());
+    }
+
+    @ParameterizedTest
+    @MethodSource("factoriesAndSides")
+    void unknownExitFeeOnlyAffectsCostWhenVisible(NumFactory factory, TradeType entryType) {
+        Position position = splitExit(factory, entryType, NaN.NaN);
+
+        assertCost(factory.zero(), position, 1);
+        assertCost(factory.one(), position, 7);
+        assertCost(factory.two(), position, 8);
+        assertCost(factory.two(), position, 10);
+        assertCost(factory.two(), position, 11);
+        assertUnknownCost(position, 12);
+        assertUnknownCost(position, 13);
+        assertTrue(RecordedTradeCostModel.INSTANCE.calculate(position).isNaN());
+        assertTrue(position.getPositionCost().isNaN());
+    }
+
+    @ParameterizedTest
+    @MethodSource("factoriesAndSides")
+    void visibleUnknownExitFeePropagatesWhileLaterFillsRemain(NumFactory factory, TradeType entryType) {
+        TradeType exitType = entryType.complementType();
+        Trade entry = Trade.fromFills(entryType,
+                List.of(fill(factory, entryType, 2, factory.three(), factory.one())), RecordedTradeCostModel.INSTANCE);
+        Trade exit = Trade.fromFills(exitType,
+                List.of(fill(factory, exitType, 8, factory.one(), factory.one()),
+                        fill(factory, exitType, 12, factory.one(), NaN.NaN),
+                        fill(factory, exitType, 16, factory.one(), factory.one())),
+                RecordedTradeCostModel.INSTANCE);
+        Position position = new Position(entry, exit, RecordedTradeCostModel.INSTANCE, new ZeroCostModel());
+
+        assertCost(factory.two(), position, 10);
+        assertUnknownCost(position, 12);
+        assertUnknownCost(position, 14);
+        assertUnknownCost(position, 16);
+        assertTrue(RecordedTradeCostModel.INSTANCE.calculate(position).isNaN());
+        assertTrue(position.getPositionCost().isNaN());
+    }
+
+    @ParameterizedTest
+    @MethodSource("factoriesAndSides")
+    void singleFillAndSameIndexExitsRetainFullRecordedCost(NumFactory factory, TradeType entryType) {
+        TradeType exitType = entryType.complementType();
+        Trade entry = Trade.fromFills(entryType,
+                List.of(fill(factory, entryType, 2, factory.two(), factory.one())), RecordedTradeCostModel.INSTANCE);
+        Trade singleExit = Trade.fromFills(exitType,
+                List.of(fill(factory, exitType, 8, factory.two(), factory.two())), RecordedTradeCostModel.INSTANCE);
+        Trade sameIndexExit = Trade.fromFills(exitType,
+                List.of(fill(factory, exitType, 8, factory.one(), factory.one()),
+                        fill(factory, exitType, 8, factory.one(), factory.one())),
+                RecordedTradeCostModel.INSTANCE);
+
+        for (Trade exit : List.of(singleExit, sameIndexExit)) {
+            Position position = new Position(entry, exit, RecordedTradeCostModel.INSTANCE, new ZeroCostModel());
+            assertCost(factory.one(), position, 7);
+            assertCost(factory.three(), position, 8);
+            assertCost(factory.three(), position, 12);
+            assertNumEquals(factory.three(), RecordedTradeCostModel.INSTANCE.calculate(position));
+            assertNumEquals(factory.three(), position.getPositionCost());
+        }
+    }
+
+    private static Stream<Arguments> factoriesAndSides() {
+        return Stream.of(DoubleNumFactory.getInstance(), DecimalNumFactory.getInstance())
+                .flatMap(factory -> Stream.of(TradeType.BUY, TradeType.SELL).map(side -> Arguments.of(factory, side)));
+    }
+
+    private static Position splitExit(NumFactory factory, TradeType entryType, Num futureFee) {
+        TradeType exitType = entryType.complementType();
+        Trade entry = Trade.fromFills(entryType,
+                List.of(fill(factory, entryType, 2, factory.two(), factory.one())), RecordedTradeCostModel.INSTANCE);
+        // Fill indices determine visibility even when the supplied list is not sorted.
+        Trade exit = Trade.fromFills(exitType,
+                List.of(fill(factory, exitType, 12, factory.one(), futureFee),
+                        fill(factory, exitType, 8, factory.one(), factory.one())),
+                RecordedTradeCostModel.INSTANCE);
+        return new Position(entry, exit, RecordedTradeCostModel.INSTANCE, new ZeroCostModel());
+    }
+
+    private static TradeFill fill(NumFactory factory, TradeType type, int index, Num amount, Num fee) {
+        ExecutionSide side = type == TradeType.BUY ? ExecutionSide.BUY : ExecutionSide.SELL;
+        return new TradeFill(index, null, factory.hundred(), amount, fee, side, null, null);
+    }
+
+    private static void assertCost(Num expected, Position position, int finalIndex) {
+        assertNumEquals(expected, RecordedTradeCostModel.INSTANCE.calculate(position, finalIndex));
+        assertNumEquals(expected, position.getPositionCost(finalIndex));
+    }
+
+    private static void assertUnknownCost(Position position, int finalIndex) {
+        assertTrue(RecordedTradeCostModel.INSTANCE.calculate(position, finalIndex).isNaN());
+        assertTrue(position.getPositionCost(finalIndex).isNaN());
     }
 }
