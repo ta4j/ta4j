@@ -153,8 +153,8 @@ public class RecordedTradeCostModelTest {
     @MethodSource("factoriesAndSides")
     void visibleUnknownExitFeePropagatesWhileLaterFillsRemain(NumFactory factory, TradeType entryType) {
         TradeType exitType = entryType.complementType();
-        Trade entry = Trade.fromFills(entryType,
-                List.of(fill(factory, entryType, 2, factory.three(), factory.one())), RecordedTradeCostModel.INSTANCE);
+        Trade entry = Trade.fromFills(entryType, List.of(fill(factory, entryType, 2, factory.three(), factory.one())),
+                RecordedTradeCostModel.INSTANCE);
         Trade exit = Trade.fromFills(exitType,
                 List.of(fill(factory, exitType, 8, factory.one(), factory.one()),
                         fill(factory, exitType, 12, factory.one(), NaN.NaN),
@@ -174,14 +174,15 @@ public class RecordedTradeCostModelTest {
     @MethodSource("factoriesAndSides")
     void singleFillAndSameIndexExitsRetainFullRecordedCost(NumFactory factory, TradeType entryType) {
         TradeType exitType = entryType.complementType();
-        Trade entry = Trade.fromFills(entryType,
-                List.of(fill(factory, entryType, 2, factory.two(), factory.one())), RecordedTradeCostModel.INSTANCE);
-        Trade singleExit = Trade.fromFills(exitType,
-                List.of(fill(factory, exitType, 8, factory.two(), factory.two())), RecordedTradeCostModel.INSTANCE);
-        Trade sameIndexExit = Trade.fromFills(exitType,
-                List.of(fill(factory, exitType, 8, factory.one(), factory.one()),
-                        fill(factory, exitType, 8, factory.one(), factory.one())),
+        Trade entry = Trade.fromFills(entryType, List.of(fill(factory, entryType, 2, factory.two(), factory.one())),
                 RecordedTradeCostModel.INSTANCE);
+        Trade singleExit = Trade.fromFills(exitType, List.of(fill(factory, exitType, 8, factory.two(), factory.two())),
+                RecordedTradeCostModel.INSTANCE);
+        Trade sameIndexExit = Trade
+                .fromFills(exitType,
+                        List.of(fill(factory, exitType, 8, factory.one(), factory.one()),
+                                fill(factory, exitType, 8, factory.one(), factory.one())),
+                        RecordedTradeCostModel.INSTANCE);
 
         for (Trade exit : List.of(singleExit, sameIndexExit)) {
             Position position = new Position(entry, exit, RecordedTradeCostModel.INSTANCE, new ZeroCostModel());
@@ -200,13 +201,11 @@ public class RecordedTradeCostModelTest {
 
     private static Position splitExit(NumFactory factory, TradeType entryType, Num futureFee) {
         TradeType exitType = entryType.complementType();
-        Trade entry = Trade.fromFills(entryType,
-                List.of(fill(factory, entryType, 2, factory.two(), factory.one())), RecordedTradeCostModel.INSTANCE);
-        // Fill indices determine visibility even when the supplied list is not sorted.
-        Trade exit = Trade.fromFills(exitType,
-                List.of(fill(factory, exitType, 12, factory.one(), futureFee),
-                        fill(factory, exitType, 8, factory.one(), factory.one())),
+        Trade entry = Trade.fromFills(entryType, List.of(fill(factory, entryType, 2, factory.two(), factory.one())),
                 RecordedTradeCostModel.INSTANCE);
+        // Fill indices determine visibility even when the supplied list is not sorted.
+        Trade exit = Trade.fromFills(exitType, List.of(fill(factory, exitType, 12, factory.one(), futureFee),
+                fill(factory, exitType, 8, factory.one(), factory.one())), RecordedTradeCostModel.INSTANCE);
         return new Position(entry, exit, RecordedTradeCostModel.INSTANCE, new ZeroCostModel());
     }
 
