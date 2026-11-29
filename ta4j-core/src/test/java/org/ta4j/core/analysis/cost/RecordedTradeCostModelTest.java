@@ -4,14 +4,18 @@
 package org.ta4j.core.analysis.cost;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 import static org.ta4j.core.TestUtils.assertNumEquals;
 
+import java.math.MathContext;
 import java.util.List;
 import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.ta4j.core.ExecutionSide;
 import org.ta4j.core.Position;
@@ -194,8 +198,117 @@ public class RecordedTradeCostModelTest {
         }
     }
 
+    @ParameterizedTest
+    @EnumSource(TradeType.class)
+    void unlimitedPrecisionFullWindowAvoidsModeledFeeAllocation(TradeType entryType) {
+        NumFactory factory = DecimalNumFactory.getInstance(MathContext.UNLIMITED);
+        CostModel fixedCost = new FixedTransactionCostModel(1);
+        Trade entry = Trade.fromFills(entryType,
+                List.of(new TradeFill(2, factory.hundred(), factory.one()),
+                        new TradeFill(8, factory.numOf(200), factory.one())),
+                fixedCost);
+        Position open = new Position(entry, fixedCost, new ZeroCostModel());
+
+        assertNumEquals(factory.one(), entry.getCost());
+        assertNumEquals(factory.zero(), RecordedTradeCostModel.INSTANCE.calculate(open, 1));
+        assertNumEquals(factory.zero(), RecordedTradeCostModel.INSTANCE.calculate(open, 5));
+        assertNumEquals(factory.one(), RecordedTradeCostModel.INSTANCE.calculate(open, 8));
+        assertNumEquals(factory.one(), RecordedTradeCostModel.INSTANCE.calculate(open, 10));
+        assertNumEquals(factory.one(), RecordedTradeCostModel.INSTANCE.calculate(open));
+
+        Trade exit = Trade.fromFills(entryType.complementType(),
+                List.of(new TradeFill(12, factory.hundred(), factory.one()),
+                        new TradeFill(16, factory.numOf(200), factory.one())),
+                fixedCost);
+        Position closed = new Position(entry, exit, fixedCost, new ZeroCostModel());
+
+        assertNumEquals(factory.one(), RecordedTradeCostModel.INSTANCE.calculate(closed, 10));
+        assertNumEquals(factory.one(), RecordedTradeCostModel.INSTANCE.calculate(closed, 12));
+        assertNumEquals(factory.two(), RecordedTradeCostModel.INSTANCE.calculate(closed, 16));
+        assertNumEquals(factory.two(), RecordedTradeCostModel.INSTANCE.calculate(closed, 18));
+        assertNumEquals(factory.two(), RecordedTradeCostModel.INSTANCE.calculate(closed));
+    }
+
+    @ParameterizedTest
+    @MethodSource("factories")
+    void rawFillZeroDoesNotInspectModeledExports(NumFactory factory) {
+        Trade entry = mock(Trade.class);
+        when(entry.getType()).thenReturn(TradeType.BUY);
+        when(entry.getIndex()).thenReturn(2);
+        when(entry.getCost()).thenReturn(NaN.NaN);
+        when(entry.getPricePerAsset()).thenReturn(NaN.NaN);
+        when(entry.getAmount()).thenReturn(NaN.NaN);
+        when(entry.getCostModel()).thenReturn(RecordedTradeCostModel.INSTANCE);
+        when(entry.getRecordedFills()).thenReturn(List.of(
+                new TradeFill(2, null, NaN.NaN, NaN.NaN, factory.one(), null, null, null),
+                new TradeFill(8, null, NaN.NaN, NaN.NaN, NaN.NaN, null, null, null)));
+        when(entry.getFills()).thenThrow(new AssertionError("Recorded calculations must not allocate modeled fees"));
+        Position position = new Position(entry, RecordedTradeCostModel.INSTANCE, new ZeroCostModel());
+
+        assertNumEquals(factory.zero(), RecordedTradeCostModel.INSTANCE.calculate(position, 1));
+        assertNumEquals(factory.one(), RecordedTradeCostModel.INSTANCE.calculate(position, 5));
+        assertTrue(RecordedTradeCostModel.INSTANCE.calculate(position, 8).isNaN());
+    }
+
+    @Test
+    void legacyExportedFillsEstablishFullVisibilityWithoutSupplyingPartialFees() {
+        NumFactory factory = DoubleNumFactory.getInstance();
+        Trade entry = legacyTrade(factory);
+        when(entry.getFills()).thenReturn(List.of(fill(factory, TradeType.BUY, 2, factory.one(), factory.one()),
+                fill(factory, TradeType.BUY, 8, factory.one(), factory.two())));
+        Position position = new Position(entry, RecordedTradeCostModel.INSTANCE, new ZeroCostModel());
+
+        assertCost(factory.zero(), position, 1);
+        assertUnknownCost(position, 5);
+        assertCost(factory.three(), position, 8);
+        assertCost(factory.three(), position, 10);
+        assertNumEquals(factory.three(), RecordedTradeCostModel.INSTANCE.calculate(position));
+    }
+
+    @Test
+    void failedLegacyFillInspectionDoesNotAssumeFullVisibility() {
+        NumFactory factory = DoubleNumFactory.getInstance();
+        Trade entry = legacyTrade(factory);
+        when(entry.getFills()).thenThrow(new ArithmeticException("Modeled fee allocation is unavailable"));
+        Position position = new Position(entry, RecordedTradeCostModel.INSTANCE, new ZeroCostModel());
+
+        assertCost(factory.zero(), position, 1);
+        assertUnknownCost(position, 2);
+        assertUnknownCost(position, 10);
+        assertNumEquals(factory.three(), RecordedTradeCostModel.INSTANCE.calculate(position));
+    }
+
+    @Test
+    void missingLegacyFillIndicesRemainUnknownWhileEmptyExportsKeepScalarSemantics() {
+        NumFactory factory = DoubleNumFactory.getInstance();
+        Trade entry = legacyTrade(factory);
+        when(entry.getFills()).thenReturn(null);
+        Position position = new Position(entry, RecordedTradeCostModel.INSTANCE, new ZeroCostModel());
+
+        assertUnknownCost(position, 10);
+        when(entry.getFills()).thenReturn(List.of());
+        assertCost(factory.zero(), position, 1);
+        assertCost(factory.three(), position, 2);
+    }
+
+    private static Trade legacyTrade(NumFactory factory) {
+        Trade trade = mock(Trade.class);
+        when(trade.getType()).thenReturn(TradeType.BUY);
+        when(trade.getIndex()).thenReturn(2);
+        when(trade.getCost()).thenReturn(factory.three());
+        when(trade.getPricePerAsset()).thenReturn(factory.hundred());
+        when(trade.getAmount()).thenReturn(factory.two());
+        when(trade.getCostModel()).thenReturn(RecordedTradeCostModel.INSTANCE);
+        when(trade.getRecordedFills()).thenReturn(null);
+        return trade;
+    }
+
+    private static Stream<NumFactory> factories() {
+        return Stream.of(DoubleNumFactory.getInstance(), DecimalNumFactory.getInstance());
+    }
+
     private static Stream<Arguments> factoriesAndSides() {
-        return Stream.of(DoubleNumFactory.getInstance(), DecimalNumFactory.getInstance())
+        return factories()
                 .flatMap(factory -> Stream.of(TradeType.BUY, TradeType.SELL).map(side -> Arguments.of(factory, side)));
     }
 

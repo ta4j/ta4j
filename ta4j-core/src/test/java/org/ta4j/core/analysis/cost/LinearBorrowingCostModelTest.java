@@ -8,12 +8,22 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.ta4j.core.TestUtils.assertNumEquals;
 
+import java.util.stream.Stream;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.ta4j.core.ExecutionSide;
 import org.ta4j.core.Position;
 import org.ta4j.core.Trade;
+import org.ta4j.core.TradeFill;
+import org.ta4j.core.num.DecimalNumFactory;
 import org.ta4j.core.num.DoubleNum;
+import org.ta4j.core.num.DoubleNumFactory;
+import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.Num;
+import org.ta4j.core.num.NumFactory;
 
 public class LinearBorrowingCostModelTest {
 
@@ -185,5 +195,63 @@ public class LinearBorrowingCostModelTest {
     @Test
     public void constructorRejectsNullApplicability() {
         assertThrows(NullPointerException.class, () -> new LinearBorrowingCostModel(0.01, null));
+    }
+
+    @ParameterizedTest
+    @MethodSource("numFactories")
+    void unknownTransactionFeeDoesNotAffectBorrowingBeforeEntry(NumFactory factory) {
+        TradeFill fill = new TradeFill(5, null, factory.hundred(), factory.one(), NaN.NaN, ExecutionSide.SELL,
+                null, null);
+        Trade entry = Trade.fromFill(Trade.TradeType.SELL, fill);
+        Position position = new Position(entry, RecordedTradeCostModel.INSTANCE, borrowingModel);
+
+        assertNumEquals(factory.zero(), position.getHoldingCost(3));
+        assertNumEquals(factory.zero(), position.getHoldingCost(5));
+        assertNumEquals(factory.numOf(4), position.getHoldingCost(9));
+        assertNumEquals(factory.zero(), position.getPositionCost(3));
+        assertTrue(position.getPositionCost(5).isNaN());
+        assertTrue(position.getPositionCost(9).isNaN());
+        assertTrue(entry.getFills().getFirst().fee().isNaN());
+        assertTrue(entry.getCost().isNaN());
+        assertTrue(entry.getNetPrice().isNaN());
+    }
+
+    @ParameterizedTest
+    @MethodSource("numFactories")
+    void amountFactorySuppliesZeroBeforeAnUnknownPriceIsNeeded(NumFactory factory) {
+        Trade entry = Trade.sellAt(5, NaN.NaN, factory.one());
+        Position position = new Position(entry, entry.getCostModel(), borrowingModel);
+
+        assertNumEquals(factory.zero(), position.getHoldingCost(3));
+        assertTrue(position.getHoldingCost(5).isNaN());
+        assertTrue(position.getHoldingCost(9).isNaN());
+    }
+
+    @ParameterizedTest
+    @MethodSource("numFactories")
+    void excludedSideHasZeroBorrowingCostWithUnknownTransactionFee(NumFactory factory) {
+        TradeFill fill = new TradeFill(5, null, factory.hundred(), factory.one(), NaN.NaN, ExecutionSide.BUY,
+                null, null);
+        Trade entry = Trade.fromFill(Trade.TradeType.BUY, fill);
+        Position position = new Position(entry, RecordedTradeCostModel.INSTANCE, borrowingModel);
+
+        assertNumEquals(factory.zero(), position.getHoldingCost(3));
+        assertNumEquals(factory.zero(), position.getHoldingCost(5));
+        assertNumEquals(factory.zero(), position.getHoldingCost(9));
+        assertTrue(position.getPositionCost(5).isNaN());
+        assertTrue(position.getPositionCost(9).isNaN());
+        assertTrue(entry.getFills().getFirst().fee().isNaN());
+    }
+
+    @Test
+    void borrowingCostRemainsUnknownWithoutANumericSource() {
+        Trade entry = Trade.sellAt(5, NaN.NaN, NaN.NaN);
+        Position position = new Position(entry, entry.getCostModel(), borrowingModel);
+
+        assertTrue(position.getHoldingCost(3).isNaN());
+    }
+
+    private static Stream<NumFactory> numFactories() {
+        return Stream.of(DoubleNumFactory.getInstance(), DecimalNumFactory.getInstance());
     }
 }

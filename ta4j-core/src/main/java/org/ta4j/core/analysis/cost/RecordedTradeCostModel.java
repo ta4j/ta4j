@@ -8,6 +8,7 @@ import org.ta4j.core.Position;
 import org.ta4j.core.Trade;
 import org.ta4j.core.TradeFill;
 import org.ta4j.core.num.DoubleNumFactory;
+import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.Num;
 
 /**
@@ -17,6 +18,9 @@ import org.ta4j.core.num.Num;
  * Indexed calculations include only entry and exit fill fees at or before the
  * observation index. An unknown fee affects the result only when its fill is
  * visible. Once all fills of a trade are visible, its full cost is preserved.
+ * Raw recorded fills establish visibility without allocating modeled fees. A
+ * legacy trade exposing only exported fills retains its full-window cost, but
+ * its partial-window cost is undefined when recorded fees are unavailable.
  * </p>
  *
  * @since 0.22.2
@@ -69,11 +73,22 @@ public final class RecordedTradeCostModel implements CostModel {
     }
 
     private static Num visibleTradeCost(Trade trade, int finalIndex) {
-        Num zero = numericZero(trade);
+        List<TradeFill> recordedFills = trade.getRecordedFills();
         if (trade.getIndex() > finalIndex) {
-            return zero;
+            return numericZero(trade, recordedFills);
         }
-        List<TradeFill> fills = trade.getFills();
+        List<TradeFill> fills = recordedFills;
+        if (fills == null) {
+            try {
+                // Legacy exports establish visibility only; their fees may be modeled.
+                fills = trade.getFills();
+            } catch (ArithmeticException e) {
+                return NaN.NaN;
+            }
+        }
+        if (fills == null) {
+            return NaN.NaN;
+        }
         int lastFillIndex = trade.getIndex();
         for (TradeFill fill : fills) {
             lastFillIndex = Math.max(lastFillIndex, fill.index());
@@ -81,8 +96,11 @@ public final class RecordedTradeCostModel implements CostModel {
         if (lastFillIndex <= finalIndex) {
             return trade.getCost();
         }
-        Num visible = zero;
-        for (TradeFill fill : fills) {
+        if (recordedFills == null) {
+            return NaN.NaN;
+        }
+        Num visible = numericZero(trade, recordedFills);
+        for (TradeFill fill : recordedFills) {
             if (fill.index() <= finalIndex && fill.fee() != null) {
                 visible = visible.plus(fill.fee());
             }
@@ -95,7 +113,7 @@ public final class RecordedTradeCostModel implements CostModel {
      * cost's factory when the cost is known, otherwise the first known price,
      * amount or fill value. Falls back to the cost's factory when nothing is known.
      */
-    private static Num numericZero(Trade trade) {
+    private static Num numericZero(Trade trade, List<TradeFill> recordedFills) {
         Num cost = trade.getCost();
         if (isKnown(cost)) {
             return cost.getNumFactory().zero();
@@ -106,12 +124,14 @@ public final class RecordedTradeCostModel implements CostModel {
         if (isKnown(trade.getAmount())) {
             return trade.getAmount().getNumFactory().zero();
         }
-        for (TradeFill fill : trade.getFills()) {
-            if (isKnown(fill.fee())) {
-                return fill.fee().getNumFactory().zero();
-            }
-            if (isKnown(fill.price())) {
-                return fill.price().getNumFactory().zero();
+        if (recordedFills != null) {
+            for (TradeFill fill : recordedFills) {
+                if (isKnown(fill.fee())) {
+                    return fill.fee().getNumFactory().zero();
+                }
+                if (isKnown(fill.price())) {
+                    return fill.price().getNumFactory().zero();
+                }
             }
         }
         return cost.getNumFactory().zero();

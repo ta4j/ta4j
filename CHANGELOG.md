@@ -12,6 +12,8 @@
 
 ### Fixed
 
+- **Recorded cost queries avoid modeled fee allocation**: `RecordedTradeCostModel` uses raw recorded fills to establish entry and exit visibility, preserving stored full-window costs even with unlimited decimal precision. Legacy trades without raw fees return `NaN` for partial windows or when fill visibility cannot be established. Fix-forward for #1748 using #1744's recorded-fill API.
+- **Unknown transaction fees do not affect borrowing zeros**: `LinearBorrowingCostModel` derives pre-entry and excluded-side zeros from a known entry price or amount, preserving explicit `NaN` transaction fees and existing accrual timing. Fix-forward for #1746.
 - **Recorded exit fees follow fill visibility**: `RecordedTradeCostModel.calculate(position, finalIndex)` includes only aggregate exit fill fees at or before `finalIndex`. Future fees, including `NaN`, do not affect earlier costs; a visible `NaN` fee remains unknown. Full-window costs are unchanged. Follow-up to #1748.
 - **Recorded fees count only executed entry fills**: `RecordedTradeCostModel.calculate(position, finalIndex)` now includes only the fees of aggregate entry fills at or before `finalIndex`, so costs observed between fills no longer include fees from later fills. Entries whose fills are all visible keep their full recorded cost. Fixes #1729.
 - **No borrowing cost before entry (#1728)**: `LinearBorrowingCostModel` returns zero for an open position observed before its entry index. Closed positions still use their actual exit index.
