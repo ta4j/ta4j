@@ -86,7 +86,8 @@ public class OpenPositionCostBasisCriterion extends AbstractAnalysisCriterion {
 
                     if (recordedFills == null) {
                         List<TradeFill> exportedFills = entry.getFills();
-                        if (exportedFills == null || exportedFills.isEmpty()) {
+                        if (exportedFills == null
+                                || exportedFills.stream().allMatch(f -> f.index() < 0 || f.index() <= finalIndex)) {
                             return fullWindowCostBasis(series, entry, factory);
                         }
                         return NaN.NaN;
@@ -111,11 +112,14 @@ public class OpenPositionCostBasisCriterion extends AbstractAnalysisCriterion {
                     BigDecimal entryCost = BigDecimal.ZERO;
                     try {
                         for (TradeFill fill : visibleFills) {
-                            Num price = fill.price().isNaN() && fill.index() <= series.getEndIndex()
+                            Num priceValue = fill.price().isNaN() && fill.index() <= series.getEndIndex()
                                     ? series.getBar(Math.max(fill.index(), series.getBeginIndex())).getClosePrice()
                                     : fill.price();
-                            Num fillCost = price.multipliedBy(fill.amount()).plus(fill.fee());
-                            entryCost = entryCost.add(new BigDecimal(fillCost.getDelegate().toString()));
+
+                            BigDecimal price = new BigDecimal(priceValue.getDelegate().toString());
+                            BigDecimal amount = new BigDecimal(fill.amount().getDelegate().toString());
+                            BigDecimal fee = new BigDecimal(fill.fee().getDelegate().toString());
+                            entryCost = entryCost.add(price.multiply(amount).add(fee));
                         }
                     } catch (ConcurrentModificationException e) {
                         throw e;

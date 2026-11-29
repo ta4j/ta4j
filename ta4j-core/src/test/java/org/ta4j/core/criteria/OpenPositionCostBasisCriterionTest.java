@@ -419,6 +419,151 @@ public class OpenPositionCostBasisCriterionTest extends AbstractCriterionTest {
         assertNumEquals(numFactory.hundred(), result);
     }
 
+    @Test
+    public void defaultSingleFillTradeUsesScalarBasis() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory)
+                .withData(100, 100, 100, 100, 100, 200)
+                .build();
+        Trade legacyTrade = new Trade() {
+            public TradeType getType() {
+                return TradeType.BUY;
+            }
+
+            public int getIndex() {
+                return 0;
+            }
+
+            public Num getPricePerAsset() {
+                return numFactory.hundred();
+            }
+
+            public Num getNetPrice() {
+                return numFactory.hundred();
+            }
+
+            public Num getAmount() {
+                return numFactory.one();
+            }
+
+            public Num getCost() {
+                return numFactory.zero();
+            }
+
+            public CostModel getCostModel() {
+                return new ZeroCostModel();
+            }
+        };
+        Position position = new Position(legacyTrade, new ZeroCostModel(), new ZeroCostModel());
+
+        Num result = getCriterion().calculate(series, position);
+
+        assertNumEquals(numFactory.hundred(), result);
+    }
+
+    @Test
+    public void deferredIndexScalarTradeUsesScalarBasis() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory)
+                .withData(100, 100, 100, 100, 100, 200)
+                .build();
+        Trade entry = Trade.buyAt(-1, numFactory.hundred(), numFactory.one());
+        Position position = new Position(entry, new ZeroCostModel(), new ZeroCostModel());
+
+        Num result = getCriterion().calculate(series, position);
+
+        assertNumEquals(numFactory.hundred(), result);
+    }
+
+    @Test
+    public void unavailableRecordedFeesInPartialWindowReturnNaN() {
+        BarSeries series = ConstrainedSeriesSupport.trailingConstrainedSeries("partial", numFactory, 0, 100d, 100d,
+                100d, 100d, 100d, 200d);
+        Trade entry = new Trade() {
+            public TradeType getType() {
+                return TradeType.BUY;
+            }
+
+            public int getIndex() {
+                return 0;
+            }
+
+            public Num getPricePerAsset() {
+                return numFactory.hundred();
+            }
+
+            public Num getNetPrice() {
+                return numFactory.hundred();
+            }
+
+            public Num getAmount() {
+                return numFactory.one();
+            }
+
+            public Num getCost() {
+                return numFactory.zero();
+            }
+
+            public CostModel getCostModel() {
+                return new FixedTransactionCostModel(1.0);
+            }
+
+            public List<TradeFill> getFills() {
+                return List.of(new TradeFill(0, numFactory.hundred(), numFactory.one()),
+                        new TradeFill(5, numFactory.numOf(200), numFactory.one()));
+            }
+        };
+        Position position = new Position(entry, new FixedTransactionCostModel(1.0), new ZeroCostModel());
+
+        Num result = getCriterion().calculate(series, position);
+
+        assertTrue(result.isNaN());
+    }
+
+    @Test
+    public void unavailableRecordedFeesUseScalarTotalWhenAllFillsVisible() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory)
+                .withData(100, 100, 100, 100, 100, 200)
+                .build();
+        Trade entry = new Trade() {
+            public TradeType getType() {
+                return TradeType.BUY;
+            }
+
+            public int getIndex() {
+                return 0;
+            }
+
+            public Num getPricePerAsset() {
+                return numFactory.numOf(150);
+            }
+
+            public Num getNetPrice() {
+                return numFactory.numOf(150);
+            }
+
+            public Num getAmount() {
+                return numFactory.numOf(2);
+            }
+
+            public Num getCost() {
+                return numFactory.one();
+            }
+
+            public CostModel getCostModel() {
+                return new FixedTransactionCostModel(1.0);
+            }
+
+            public List<TradeFill> getFills() {
+                return List.of(new TradeFill(0, numFactory.hundred(), numFactory.one()),
+                        new TradeFill(5, numFactory.numOf(200), numFactory.one()));
+            }
+        };
+        Position position = new Position(entry, new FixedTransactionCostModel(1.0), new ZeroCostModel());
+
+        Num result = getCriterion().calculate(series, position);
+
+        assertNumEquals(numFactory.numOf(301), result);
+    }
+
     private BaseTradingRecord openLotsAcrossLogicalEnd() {
         BaseTradingRecord record = new BaseTradingRecord(TradeType.BUY, ExecutionMatchPolicy.FIFO, new ZeroCostModel(),
                 new ZeroCostModel(), null, null);
