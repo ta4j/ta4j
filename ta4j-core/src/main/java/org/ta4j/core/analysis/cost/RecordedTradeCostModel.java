@@ -13,6 +13,12 @@ import org.ta4j.core.num.Num;
 /**
  * Cost model that uses recorded trade costs (fees) instead of recomputing them.
  *
+ * <p>
+ * Indexed calculations include only entry and exit fill fees at or before the
+ * observation index. An unknown fee affects the result only when its fill is
+ * visible. Once all fills of a trade are visible, its full cost is preserved.
+ * </p>
+ *
  * @since 0.22.2
  */
 public final class RecordedTradeCostModel implements CostModel {
@@ -31,9 +37,9 @@ public final class RecordedTradeCostModel implements CostModel {
         if (entry == null) {
             return zero;
         }
-        Num total = visibleEntryCost(entry, finalIndex);
+        Num total = visibleTradeCost(entry, finalIndex);
         if (exit != null && exit.getIndex() <= finalIndex) {
-            total = total.plus(exit.getCost());
+            total = total.plus(visibleTradeCost(exit, finalIndex));
         }
         return total;
     }
@@ -62,18 +68,18 @@ public final class RecordedTradeCostModel implements CostModel {
         return otherModel instanceof RecordedTradeCostModel;
     }
 
-    private static Num visibleEntryCost(Trade entry, int finalIndex) {
-        Num zero = numericZero(entry);
-        if (entry.getIndex() > finalIndex) {
+    private static Num visibleTradeCost(Trade trade, int finalIndex) {
+        Num zero = numericZero(trade);
+        if (trade.getIndex() > finalIndex) {
             return zero;
         }
-        List<TradeFill> fills = entry.getFills();
-        int lastFillIndex = entry.getIndex();
+        List<TradeFill> fills = trade.getFills();
+        int lastFillIndex = trade.getIndex();
         for (TradeFill fill : fills) {
             lastFillIndex = Math.max(lastFillIndex, fill.index());
         }
         if (lastFillIndex <= finalIndex) {
-            return entry.getCost();
+            return trade.getCost();
         }
         Num visible = zero;
         for (TradeFill fill : fills) {
@@ -89,18 +95,18 @@ public final class RecordedTradeCostModel implements CostModel {
      * cost's factory when the cost is known, otherwise the first known price,
      * amount or fill value. Falls back to the cost's factory when nothing is known.
      */
-    private static Num numericZero(Trade entry) {
-        Num cost = entry.getCost();
+    private static Num numericZero(Trade trade) {
+        Num cost = trade.getCost();
         if (isKnown(cost)) {
             return cost.getNumFactory().zero();
         }
-        if (isKnown(entry.getPricePerAsset())) {
-            return entry.getPricePerAsset().getNumFactory().zero();
+        if (isKnown(trade.getPricePerAsset())) {
+            return trade.getPricePerAsset().getNumFactory().zero();
         }
-        if (isKnown(entry.getAmount())) {
-            return entry.getAmount().getNumFactory().zero();
+        if (isKnown(trade.getAmount())) {
+            return trade.getAmount().getNumFactory().zero();
         }
-        for (TradeFill fill : entry.getFills()) {
+        for (TradeFill fill : trade.getFills()) {
             if (isKnown(fill.fee())) {
                 return fill.fee().getNumFactory().zero();
             }
