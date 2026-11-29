@@ -4,12 +4,11 @@
 package org.ta4j.core.analysis.cost;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
 import static org.ta4j.core.TestUtils.assertNumEquals;
 
 import java.math.MathContext;
 import java.util.List;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
@@ -230,17 +229,11 @@ public class RecordedTradeCostModelTest {
     @ParameterizedTest
     @MethodSource("factories")
     void rawFillZeroDoesNotInspectModeledExports(NumFactory factory) {
-        Trade entry = mock(Trade.class);
-        when(entry.getType()).thenReturn(TradeType.BUY);
-        when(entry.getIndex()).thenReturn(2);
-        when(entry.getCost()).thenReturn(NaN.NaN);
-        when(entry.getPricePerAsset()).thenReturn(NaN.NaN);
-        when(entry.getAmount()).thenReturn(NaN.NaN);
-        when(entry.getCostModel()).thenReturn(RecordedTradeCostModel.INSTANCE);
-        when(entry.getRecordedFills())
-                .thenReturn(List.of(new TradeFill(2, null, NaN.NaN, NaN.NaN, factory.one(), null, null, null),
-                        new TradeFill(8, null, NaN.NaN, NaN.NaN, NaN.NaN, null, null, null)));
-        when(entry.getFills()).thenThrow(new AssertionError("Recorded calculations must not allocate modeled fees"));
+        List<TradeFill> recorded = List.of(new TradeFill(2, null, NaN.NaN, NaN.NaN, factory.one(), null, null, null),
+                new TradeFill(8, null, NaN.NaN, NaN.NaN, NaN.NaN, null, null, null));
+        Trade entry = tradeWithFills(NaN.NaN, NaN.NaN, NaN.NaN, recorded, () -> {
+            throw new AssertionError("Recorded calculations must not allocate modeled fees");
+        });
         Position position = new Position(entry, RecordedTradeCostModel.INSTANCE, new ZeroCostModel());
 
         assertNumEquals(factory.zero(), RecordedTradeCostModel.INSTANCE.calculate(position, 1));
@@ -251,9 +244,9 @@ public class RecordedTradeCostModelTest {
     @Test
     void legacyExportedFillsEstablishFullVisibilityWithoutSupplyingPartialFees() {
         NumFactory factory = DoubleNumFactory.getInstance();
-        Trade entry = legacyTrade(factory);
-        when(entry.getFills()).thenReturn(List.of(fill(factory, TradeType.BUY, 2, factory.one(), factory.one()),
-                fill(factory, TradeType.BUY, 8, factory.one(), factory.two())));
+        List<TradeFill> exported = List.of(fill(factory, TradeType.BUY, 2, factory.one(), factory.one()),
+                fill(factory, TradeType.BUY, 8, factory.one(), factory.two()));
+        Trade entry = legacyTrade(factory, () -> exported);
         Position position = new Position(entry, RecordedTradeCostModel.INSTANCE, new ZeroCostModel());
 
         assertCost(factory.zero(), position, 1);
@@ -266,8 +259,9 @@ public class RecordedTradeCostModelTest {
     @Test
     void failedLegacyFillInspectionDoesNotAssumeFullVisibility() {
         NumFactory factory = DoubleNumFactory.getInstance();
-        Trade entry = legacyTrade(factory);
-        when(entry.getFills()).thenThrow(new ArithmeticException("Modeled fee allocation is unavailable"));
+        Trade entry = legacyTrade(factory, () -> {
+            throw new ArithmeticException("Modeled fee allocation is unavailable");
+        });
         Position position = new Position(entry, RecordedTradeCostModel.INSTANCE, new ZeroCostModel());
 
         assertCost(factory.zero(), position, 1);
@@ -279,26 +273,70 @@ public class RecordedTradeCostModelTest {
     @Test
     void missingLegacyFillIndicesRemainUnknownWhileEmptyExportsKeepScalarSemantics() {
         NumFactory factory = DoubleNumFactory.getInstance();
-        Trade entry = legacyTrade(factory);
-        when(entry.getFills()).thenReturn(null);
-        Position position = new Position(entry, RecordedTradeCostModel.INSTANCE, new ZeroCostModel());
+        Trade missingEntry = legacyTrade(factory, () -> null);
+        Position missingPosition = new Position(missingEntry, RecordedTradeCostModel.INSTANCE, new ZeroCostModel());
 
-        assertUnknownCost(position, 10);
-        when(entry.getFills()).thenReturn(List.of());
-        assertCost(factory.zero(), position, 1);
-        assertCost(factory.three(), position, 2);
+        assertUnknownCost(missingPosition, 10);
+
+        Trade emptyEntry = legacyTrade(factory, List::of);
+        Position emptyPosition = new Position(emptyEntry, RecordedTradeCostModel.INSTANCE, new ZeroCostModel());
+
+        assertCost(factory.zero(), emptyPosition, 1);
+        assertCost(factory.three(), emptyPosition, 2);
     }
 
-    private static Trade legacyTrade(NumFactory factory) {
-        Trade trade = mock(Trade.class);
-        when(trade.getType()).thenReturn(TradeType.BUY);
-        when(trade.getIndex()).thenReturn(2);
-        when(trade.getCost()).thenReturn(factory.three());
-        when(trade.getPricePerAsset()).thenReturn(factory.hundred());
-        when(trade.getAmount()).thenReturn(factory.two());
-        when(trade.getCostModel()).thenReturn(RecordedTradeCostModel.INSTANCE);
-        when(trade.getRecordedFills()).thenReturn(null);
-        return trade;
+    private static Trade legacyTrade(NumFactory factory, Supplier<List<TradeFill>> exportedFills) {
+        return tradeWithFills(factory.hundred(), factory.two(), factory.three(), null, exportedFills);
+    }
+
+    private static Trade tradeWithFills(Num price, Num amount, Num cost, List<TradeFill> recordedFills,
+            Supplier<List<TradeFill>> exportedFills) {
+        return new Trade() {
+            @Override
+            public TradeType getType() {
+                return TradeType.BUY;
+            }
+
+            @Override
+            public int getIndex() {
+                return 2;
+            }
+
+            @Override
+            public Num getPricePerAsset() {
+                return price;
+            }
+
+            @Override
+            public Num getNetPrice() {
+                return price.plus(cost.dividedBy(amount));
+            }
+
+            @Override
+            public Num getAmount() {
+                return amount;
+            }
+
+            @Override
+            public Num getCost() {
+                return cost;
+            }
+
+            @Override
+            public CostModel getCostModel() {
+                return RecordedTradeCostModel.INSTANCE;
+            }
+
+            @Override
+            public List<TradeFill> getRecordedFills() {
+                return recordedFills;
+            }
+
+            @Override
+            public List<TradeFill> getFills() {
+                return exportedFills.get();
+            }
+        };
     }
 
     private static Stream<NumFactory> factories() {
