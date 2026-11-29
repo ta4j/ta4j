@@ -4,6 +4,7 @@
 package org.ta4j.core.criteria;
 
 import org.ta4j.core.*;
+import org.ta4j.core.num.DoubleNum;
 import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.Num;
 import org.ta4j.core.num.NumFactory;
@@ -99,7 +100,7 @@ public class OpenPositionCostBasisCriterion extends AbstractAnalysisCriterion {
                     }
 
                     List<TradeFill> visibleFills = recordedFills.stream()
-                            .filter(f -> f.index() >= 0 && f.index() <= finalIndex)
+                            .filter(f -> f.index() < 0 || f.index() <= finalIndex)
                             .toList();
                     if (visibleFills.isEmpty()) {
                         return factory.zero();
@@ -112,7 +113,7 @@ public class OpenPositionCostBasisCriterion extends AbstractAnalysisCriterion {
                     BigDecimal entryCost = BigDecimal.ZERO;
                     try {
                         for (TradeFill fill : visibleFills) {
-                            Num priceValue = fill.price().isNaN() && fill.index() <= series.getEndIndex()
+                            Num priceValue = Num.isNaNOrNull(fill.price()) && fill.index() <= series.getEndIndex()
                                     ? series.getBar(Math.max(fill.index(), series.getBeginIndex())).getClosePrice()
                                     : fill.price();
 
@@ -128,7 +129,17 @@ public class OpenPositionCostBasisCriterion extends AbstractAnalysisCriterion {
                     }
 
                     try {
-                        return toSeriesNum(factory, factory.numOf(entryCost));
+                        Num converted = factory.numOf(entryCost);
+                        if (Num.isNaNOrNull(converted)) {
+                            return NaN.NaN;
+                        }
+                        if (converted instanceof DoubleNum doubleNum) {
+                            double value = doubleNum.doubleValue();
+                            if (!Double.isFinite(value) || (value == 0.0 && entryCost.signum() != 0)) {
+                                return NaN.NaN;
+                            }
+                        }
+                        return converted;
                     } catch (ArithmeticException e) {
                         return NaN.NaN;
                     }

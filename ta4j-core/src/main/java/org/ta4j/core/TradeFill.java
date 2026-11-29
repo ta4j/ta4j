@@ -22,8 +22,9 @@ import org.ta4j.core.num.Num;
  * <p>
  * Metadata fields ({@code time}, {@code side}, IDs) are optional and may be
  * {@code null}. {@code fee} defaults to zero when omitted. If {@code price} is
- * {@code NaN}, the default fee uses {@code amount}'s number factory so it
- * remains a real zero; an explicitly supplied {@code NaN} fee is preserved.
+ * {@code NaN}, the default uses {@code amount}'s number factory, so the fee is
+ * a real zero only when that factory can produce one. An explicitly supplied
+ * {@code NaN} fee is preserved.
  * </p>
  *
  * @param index         bar index where the fill happened; {@code -1} is
