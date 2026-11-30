@@ -36,7 +36,7 @@ import org.ta4j.core.rules.UnderIndicatorRule;
  * Evaluates a rule on captured L2 order-book observations. The backtest fills
  * at next-open bars, not at the captured quotes.
  *
- * @since 0.29.1
+ * @since 0.30.2
  */
 public final class OrderBookEvaluatedExample {
     private static final Logger LOG = LogManager.getLogger(OrderBookEvaluatedExample.class);
@@ -109,7 +109,7 @@ public final class OrderBookEvaluatedExample {
      * Runs an offline captured-result inspection and ordinary strategy backtest.
      *
      * @param args unused
-     * @since 0.29.1
+     * @since 0.30.2
      */
     public static void main(String[] args) {
         BarSeries series = new BaseBarSeriesBuilder().withName("captured L2 decisions").build();
