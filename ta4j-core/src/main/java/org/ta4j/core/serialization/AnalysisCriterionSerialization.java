@@ -137,7 +137,7 @@ public final class AnalysisCriterionSerialization {
      *
      * @param json trusted JSON payload
      * @return reconstructed criterion
-     * @since 0.30.1
+     * @since 0.30.2
      */
     public static AnalysisCriterion fromTrustedJson(String json) {
         ComponentDescriptor descriptor = ComponentSerialization.parse(json);
@@ -157,7 +157,7 @@ public final class AnalysisCriterionSerialization {
      * @return reconstructed criterion
      * @throws IllegalStateException if a resolved criterion has an unavailable
      *                               dependency
-     * @since 0.30.1
+     * @since 0.30.2
      */
     public static AnalysisCriterion fromTrustedDescriptor(ComponentDescriptor descriptor) {
         return fromDescriptor(descriptor, true);
