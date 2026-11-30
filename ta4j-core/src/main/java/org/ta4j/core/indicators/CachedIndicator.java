@@ -71,7 +71,7 @@ public abstract class CachedIndicator<T> extends AbstractIndicator<T> {
      * Attempts an optimistic recomputation makes before it gives up on a series
      * whose head or history keeps changing underneath it.
      *
-     * @since 0.30.1
+     * @since 0.30.2
      */
     protected static final int MAX_SERIES_CHANGE_RETRIES = 1_000;
 
@@ -553,7 +553,7 @@ public abstract class CachedIndicator<T> extends AbstractIndicator<T> {
      * @param attempt zero-based number of the attempt about to start
      * @return {@code true} once {@link #MAX_SERIES_CHANGE_RETRIES} attempts have
      *         been made
-     * @since 0.30.1
+     * @since 0.30.2
      */
     protected static boolean seriesChangeRetriesExhausted(int attempt) {
         TransientScope scope = TRANSIENT_SCOPE.get();
