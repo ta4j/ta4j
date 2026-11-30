@@ -1,5 +1,9 @@
 ## Unreleased
 
+- _No changes yet._
+
+## 0.30.1 (2026-11-30)
+
 This release includes the changes originally prepared for 0.30.0, which was not published.
 
 ### Added
