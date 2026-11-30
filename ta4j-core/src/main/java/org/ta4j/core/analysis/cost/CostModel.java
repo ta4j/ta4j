@@ -32,7 +32,7 @@ public interface CostModel {
      * @return cumulative costs; element 0 is at {@code firstIndex}
      * @throws IllegalArgumentException if the range is negative, reversed or too
      *                                  long
-     * @since 0.29.1
+     * @since 0.30.2
      */
     default Num[] calculate(Position position, int firstIndex, int finalIndex) {
         Objects.requireNonNull(position, "position");
