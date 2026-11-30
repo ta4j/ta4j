@@ -37,7 +37,7 @@ import org.ta4j.core.rules.UnderIndicatorRule;
  * Compares spot and a linear perpetual on synthetic data, in base-asset amounts
  * and quote-currency results.
  *
- * @since 0.29.1
+ * @since 0.30.2
  */
 public final class PerpetualFuturesRecipes {
     private static final Logger LOG = LogManager.getLogger(PerpetualFuturesRecipes.class);
@@ -49,7 +49,7 @@ public final class PerpetualFuturesRecipes {
      * Runs the recipes with synthetic data, without network access.
      *
      * @param args unused
-     * @since 0.29.1
+     * @since 0.30.2
      */
     public static void main(String[] args) {
         BarSeries series = PerpetualFuturesBacktest.createSeries(100, 110, 120, 130, 140);

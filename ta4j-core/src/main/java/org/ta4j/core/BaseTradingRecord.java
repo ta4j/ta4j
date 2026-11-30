@@ -423,7 +423,7 @@ public class BaseTradingRecord implements TradingRecord {
      *
      * @apiNote Recorded costs add to the holding cost model; use
      *          {@link ZeroCostModel} to avoid double counting.
-     * @since 0.29.1
+     * @since 0.30.2
      */
     @Override
     public void recordHoldingCost(int index, Num cost) {

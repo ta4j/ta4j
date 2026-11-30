@@ -25,7 +25,7 @@ import org.ta4j.core.num.NumFactory;
  * Records venue-confirmed linear perpetual fills and funding settlements, in
  * base-asset amounts and quote-currency prices, fees and funding.
  *
- * @since 0.29.1
+ * @since 0.30.2
  */
 public class PerpetualFuturesFillRecordingExample {
 
@@ -36,7 +36,7 @@ public class PerpetualFuturesFillRecordingExample {
      * Prints the reconciled components of the completed offline sequence.
      *
      * @param args unused
-     * @since 0.29.1
+     * @since 0.30.2
      */
     public static void main(String[] args) {
         BaseTradingRecord record = buildRecord();
