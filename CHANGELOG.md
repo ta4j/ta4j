@@ -5,6 +5,9 @@
 - **Untrusted analysis-criterion JSON only restores ta4j criteria (`CF-756`)**: `AnalysisCriterion.fromJson(...)`, `AnalysisCriterionSerialization.fromJson(...)` and `fromDescriptor(...)` now reject fully qualified class names outside the `org.ta4j.core.criteria` package tree before the class is loaded, initialized or constructed. Shorthand expressions still build any criterion type produced by an alias registered in the supplied `NamedAssetRegistry`. To restore custom criteria from data you control, call the new `AnalysisCriterionSerialization.fromTrustedJson(...)` or `fromTrustedDescriptor(...)`.
 - **Resource limits on descriptor-reachable parameters (`CF-756`)**: settings that previously allowed unbounded CPU or memory now fail fast with `IllegalArgumentException`. LPPL profiles accept at most 100,000 grid points, 10,000 optimizer evaluations and 100,000,000 model evaluations per fit; `RWIHighIndicator` and `RWILowIndicator` accept `barCount` up to 1,000; Monte Carlo forecasts accept at most 10,000 horizon bars, 1,000,000 paths and 1,000,000,000 path steps; `OnlineChangePointForecastStateIndicator` accepts `maximumRunLength` up to 10,000; and trend-line indicators accept at most 512 swing points and 130,816 candidate pairs. Defaults are unchanged and stay well inside every limit.
 
+
+## 0.30.0 (2026-11-30)
+
 ### Added
 
 - **Rebuild rules from short labels (`CF-336`)**: Register a `NamedRule` subclass once and recreate it with `NamedRule.fromLabel(series, "RsiThresholdRule_BELOW_14_30")`; `NamedStrategy.fromLabel` does the same for named strategies. A named rule's label is fixed, so renaming it throws `UnsupportedOperationException`. Subclasses call `super(TheirClass.class, parameters...)`; conflicting simple names fail fast rather than resolving by classpath order. `ta4j-examples` ships `RsiThresholdRule` and `ClosePriceCrossedMovingAverageRule` as reference implementations.
@@ -17,6 +20,11 @@
 
 ### Fixed
 
+- **Recorded transaction costs preserve historical precision**: `RecordedTradeCostModel.calculate(position, finalIndex)` uses the visible execution prices and amounts to sum recorded fees with the same precision as a standalone prefix trade. Appending later fills no longer changes earlier fee totals; full-window stored costs remain unchanged. Follow-up to #1750.
+- **Recorded cost queries avoid modeled fee allocation**: `RecordedTradeCostModel` uses raw recorded fills to establish entry and exit visibility, preserving stored full-window costs even with unlimited decimal precision. Legacy trades without raw fees return `NaN` for partial windows or when fill visibility cannot be established. Fix-forward for #1748 using #1744's recorded-fill API.
+- **Unknown transaction fees do not affect borrowing zeros**: `LinearBorrowingCostModel` derives pre-entry and excluded-side zeros from a known entry price or amount, preserving explicit `NaN` transaction fees and existing accrual timing. Fix-forward for #1746.
+- **Recorded exit fees follow fill visibility**: `RecordedTradeCostModel.calculate(position, finalIndex)` includes only aggregate exit fill fees at or before `finalIndex`. Future fees, including `NaN`, do not affect earlier costs; a visible `NaN` fee remains unknown. Full-window costs are unchanged. Follow-up to #1748.
+- **Recorded fees count only executed entry fills**: `RecordedTradeCostModel.calculate(position, finalIndex)` now includes only the fees of aggregate entry fills at or before `finalIndex`, so costs observed between fills no longer include fees from later fills. Entries whose fills are all visible keep their full recorded cost. Fixes #1729.
 - **No borrowing cost before entry (#1728)**: `LinearBorrowingCostModel` returns zero for an open position observed before its entry index. Closed positions still use their actual exit index.
 - **Fail fast on incompatible indicator inputs**: `CombineIndicator` rejects inputs from different bar series at construction, rather than combining unrelated observations or failing during evaluation. The same-series arithmetic factories in `BinaryOperationIndicator` remain the preferred API for new code.
 - **Rebuild indicator caches after distant backward reads**: A read before the entire cache window restarts it at the requested bar. Recursive indicators then rebuild missing history iteratively when you move forward again.

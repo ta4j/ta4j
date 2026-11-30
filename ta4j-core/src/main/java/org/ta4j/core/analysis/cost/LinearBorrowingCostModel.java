@@ -19,8 +19,10 @@ import org.ta4j.core.num.Num;
  *
  * <p>
  * A closed position uses its actual exit index. An open position uses the
- * supplied observation index and incurs no cost before its entry. The
- * price/amount overload returns zero because it cannot determine a holding
+ * supplied observation index and incurs no cost before its entry. Before entry
+ * and for sides outside this model's applicability, a known entry price or
+ * amount supplies the numeric zero independently of recorded transaction fees.
+ * The price/amount overload returns zero because it cannot determine a holding
  * duration. Calendar/mark-based borrowing requires an explicitly supplied cost
  * model with the relevant historical inputs.
  *
@@ -136,7 +138,11 @@ public class LinearBorrowingCostModel implements CostModel {
             return NaN.NaN;
         }
         Trade exitTrade = position.getExit();
-        Num borrowingCost = entryTrade.getNetPrice().getNumFactory().zero();
+        Num zeroSource = entryTrade.getPricePerAsset();
+        if (Num.isNaNOrNull(zeroSource)) {
+            zeroSource = entryTrade.getAmount();
+        }
+        Num borrowingCost = Num.isNaNOrNull(zeroSource) ? NaN.NaN : zeroSource.getNumFactory().zero();
 
         if (entryTrade.getAmount() != null && appliesTo(entryTrade.getType())) {
             int tradingPeriods = 0;
