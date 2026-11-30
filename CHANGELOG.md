@@ -1,6 +1,8 @@
 ## Unreleased
 
-- _No changes yet._
+### Fixed
+
+- **Release badge and changelog ownership**: The README badge follows the latest published GitHub release rather than a prepared candidate. Release preparation moves pending changes into the canonical `release/<version>.md` GitHub release body. Historical changes are archived by version; `CHANGELOG.md` remains the pending change list. The artifact manifest now requires the standard JARs for every declared reactor module rather than relying on a hardcoded module list.
 
 ## 0.30.1 (2026-11-30)
 
@@ -18,7 +20,6 @@ This release includes the changes originally prepared for 0.30.0, which was not 
 
 ### Fixed
 
-- **Release badge and changelog ownership**: The README badge follows the latest published GitHub release rather than a prepared candidate. Release preparation moves pending changes into the canonical `release/<version>.md` GitHub release body. Historical changes are archived by version; `CHANGELOG.md` remains the pending change list. The artifact manifest now requires the standard JARs for every declared reactor module rather than relying on a hardcoded module list.
 - **Release Javadoc validation**: Document the invalid-argument exception on the acceleration kernel request constructor so the release Javadoc build passes. (#1755)
 - **Recorded transaction costs preserve historical precision**: `RecordedTradeCostModel.calculate(position, finalIndex)` uses the visible execution prices and amounts to sum recorded fees with the same precision as a standalone prefix trade. Appending later fills no longer changes earlier fee totals; full-window stored costs remain unchanged. Follow-up to #1750.
 - **Recorded cost queries avoid modeled fee allocation**: `RecordedTradeCostModel` uses raw recorded fills to establish entry and exit visibility, preserving stored full-window costs even with unlimited decimal precision. Legacy trades without raw fees return `NaN` for partial windows or when fill visibility cannot be established. Fix-forward for #1748 using #1744's recorded-fill API.
