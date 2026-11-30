@@ -83,7 +83,7 @@ jobs:
           effort: low
           permission-profile: ':read-only'
           working-directory: ${{ env.VALIDATION_DIR }}
-          codex-args: '["--ephemeral","--skip-git-repo-check"]'
+          codex-args: '["--ephemeral"]'
           output-file: ${{ env.VALIDATION_DIR }}/receipt.json
           output-schema: >-
             {"type":"object","properties":{"run_id":{"type":"string"},
