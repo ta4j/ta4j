@@ -11,7 +11,7 @@ import org.ta4j.core.TradingRecord;
  * {@code isSatisfied} bridge that evaluates, projects and traces once.
  *
  * @param <R> the evaluation result type
- * @since 0.29.1
+ * @since 0.30.2
  */
 public abstract class AbstractEvaluatedRule<R> extends AbstractRule implements EvaluatedRule<R> {
 
@@ -23,7 +23,7 @@ public abstract class AbstractEvaluatedRule<R> extends AbstractRule implements E
      * @return the boolean projection of the evaluation result
      * @throws NullPointerException if {@link #evaluate(int, TradingRecord)} returns
      *                              {@code null}
-     * @since 0.29.1
+     * @since 0.30.2
      */
     @Override
     public final boolean isSatisfied(int index, TradingRecord tradingRecord) {
