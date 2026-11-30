@@ -10,6 +10,27 @@
 - **`TriggeredRule` windows no longer extend while the trigger holds (`CF-756`)**: a stage's activation window counts from the bar that armed it, and an expired stage re-arms only after its trigger has been unsatisfied for at least one bar.
 - **Walk-forward tuning excludes candidates with any failed fold (`CF-756`)**: `WalkForwardTuner` counts such candidates in `failedCount` instead of ranking them on the folds that survived.
 
+### Fixed
+
+- **Threshold percentage changes no longer rescan history for every bar (`CF-756`)**: `PercentageChangeIndicator` with a notification threshold and `DifferencePercentageIndicator` reuse the previous replay once it rejoins, so a full pass reads each source bar about once instead of quadratically often. Results are unchanged.
+- **MEDIUM security findings (`CF-756`)**:
+  - Exact `DecimalNum` hashing, CUSUM, EWMA variance, process capability and position sizing no longer expand `BigDecimal` values without bound.
+  - Strategy JSON version detection no longer misreads escaped keys, and indicator descriptors keep extreme numbers in scientific notation instead of expanding them.
+  - `KinematicKalmanPriceForecastIndicator` rejects state sources that are not kinematic.
+  - Swing result consistency errors report the first mismatch instead of printing both pivot chains.
+  - NaN Elliott confidence scores no longer pass the minimum confidence or sort ahead of valid scenarios.
+  - LPPL residuals that are only rounding noise normalize to 0 instead of saturating at ±1.
+  - `DurationBarAggregator` rejects non-positive periods when it is constructed instead of only when it aggregates.
+  - `TimeBarBuilder` jumps over trade gaps in one step instead of iterating once per skipped period.
+  - Tick, volume and amount bar builder factories no longer keep every series they have served reachable.
+  - Backtest result and sizing snapshots keep custom `Strategy` implementations instead of rebuilding them as `BaseStrategy`.
+  - `CrossedDownIndicatorRule` keeps its operand order when serialized and restored.
+  - `BaseBarSeries.getSubSeries(...)` and `ConcurrentBarSeries.getSubSeries(...)` no longer overflow for series ending at `Integer.MAX_VALUE`.
+  - The Maven Wrapper verifies the Maven distribution checksum, the Elliott Wave snapshot workflow validates its instrument input, and the quiet build script stops at `QUIET_BUILD_MAX_SECONDS` even while output keeps progressing.
+- **Lower memory and CPU on long histories (`CF-756`)**: detector-backed recent-swing pairs no longer cache a full pivot list for every scanned bar, `MutualInformationIndicator` stores only occupied bins instead of a `binCount²` matrix, RWI indicators share one true-range source across their ATR helpers, and `ElliottScenarioGenerator` is linear rather than quadratic in the number of swings with unchanged results.
+
+## 0.30.0 (2026-11-30)
+
 ### Added
 
 - **Rebuild rules from short labels (`CF-336`)**: Register a `NamedRule` subclass once and recreate it with `NamedRule.fromLabel(series, "RsiThresholdRule_BELOW_14_30")`; `NamedStrategy.fromLabel` does the same for named strategies. A named rule's label is fixed, so renaming it throws `UnsupportedOperationException`. Subclasses call `super(TheirClass.class, parameters...)`; conflicting simple names fail fast rather than resolving by classpath order. `ta4j-examples` ships `RsiThresholdRule` and `ClosePriceCrossedMovingAverageRule` as reference implementations.
@@ -22,7 +43,11 @@
 
 ### Fixed
 
-- **Threshold percentage changes no longer rescan history for every bar (`CF-756`)**: `PercentageChangeIndicator` with a notification threshold and `DifferencePercentageIndicator` reuse the previous replay once it rejoins, so a full pass reads each source bar about once instead of quadratically often. Results are unchanged.
+- **Recorded transaction costs preserve historical precision**: `RecordedTradeCostModel.calculate(position, finalIndex)` uses the visible execution prices and amounts to sum recorded fees with the same precision as a standalone prefix trade. Appending later fills no longer changes earlier fee totals; full-window stored costs remain unchanged. Follow-up to #1750.
+- **Recorded cost queries avoid modeled fee allocation**: `RecordedTradeCostModel` uses raw recorded fills to establish entry and exit visibility, preserving stored full-window costs even with unlimited decimal precision. Legacy trades without raw fees return `NaN` for partial windows or when fill visibility cannot be established. Fix-forward for #1748 using #1744's recorded-fill API.
+- **Unknown transaction fees do not affect borrowing zeros**: `LinearBorrowingCostModel` derives pre-entry and excluded-side zeros from a known entry price or amount, preserving explicit `NaN` transaction fees and existing accrual timing. Fix-forward for #1746.
+- **Recorded exit fees follow fill visibility**: `RecordedTradeCostModel.calculate(position, finalIndex)` includes only aggregate exit fill fees at or before `finalIndex`. Future fees, including `NaN`, do not affect earlier costs; a visible `NaN` fee remains unknown. Full-window costs are unchanged. Follow-up to #1748.
+- **Recorded fees count only executed entry fills**: `RecordedTradeCostModel.calculate(position, finalIndex)` now includes only the fees of aggregate entry fills at or before `finalIndex`, so costs observed between fills no longer include fees from later fills. Entries whose fills are all visible keep their full recorded cost. Fixes #1729.
 - **No borrowing cost before entry (#1728)**: `LinearBorrowingCostModel` returns zero for an open position observed before its entry index. Closed positions still use their actual exit index.
 - **Fail fast on incompatible indicator inputs**: `CombineIndicator` rejects inputs from different bar series at construction, rather than combining unrelated observations or failing during evaluation. The same-series arithmetic factories in `BinaryOperationIndicator` remain the preferred API for new code.
 - **Rebuild indicator caches after distant backward reads**: A read before the entire cache window restarts it at the requested bar. Recursive indicators then rebuild missing history iteratively when you move forward again.
@@ -36,22 +61,6 @@
 - **Distinguish undefined calculations from valid returns**: `PercentageChangeIndicator` rejects underflowed growth factors without moving the threshold baseline. `PeriodicalGrowthRateIndicator` counts bars exactly, updates earlier values once their period completes, and returns `NaN` from `getTotalReturn()` for undefined complete periods or aggregate underflow or overflow.
 - **Clearer nested rule reconstruction failures**: unexpected runtime failures are no longer reported as a missing compatible constructor when restoring nested components, including a `ChainRule` link.
 - **Keep named asset descriptors compact**: Very large or small thresholds retain scientific notation instead of expanding into strings of zeros. Invalid exponents report the argument location.
-- **MEDIUM security findings (`CF-756`)**:
-  - Exact `DecimalNum` hashing, CUSUM, EWMA variance, process capability and position sizing no longer expand `BigDecimal` values without bound.
-  - Strategy JSON version detection no longer misreads escaped keys, and indicator descriptors keep extreme numbers in scientific notation instead of expanding them.
-  - `KinematicKalmanPriceForecastIndicator` rejects state sources that are not kinematic.
-  - `FractalSwingDetector` revalidates only the most recent 256 non-publishing bars, so ascending replays stay linear.
-  - Swing result consistency errors report the first mismatch instead of printing both pivot chains.
-  - NaN Elliott confidence scores no longer pass the minimum confidence or sort ahead of valid scenarios.
-  - LPPL residuals that are only rounding noise normalize to 0 instead of saturating at ±1.
-  - `DurationBarAggregator` rejects non-positive periods when it is constructed instead of only when it aggregates.
-  - `TimeBarBuilder` jumps over trade gaps in one step instead of iterating once per skipped period.
-  - Tick, volume and amount bar builder factories no longer keep every series they have served reachable.
-  - Backtest result and sizing snapshots keep custom `Strategy` implementations instead of rebuilding them as `BaseStrategy`.
-  - `CrossedDownIndicatorRule` keeps its operand order when serialized and restored.
-  - `BaseBarSeries.getSubSeries(...)` and `ConcurrentBarSeries.getSubSeries(...)` no longer overflow for series ending at `Integer.MAX_VALUE`.
-  - The Maven Wrapper verifies the Maven distribution checksum, the Elliott Wave snapshot workflow validates its instrument input, and the quiet build script stops at `QUIET_BUILD_MAX_SECONDS` even while output keeps progressing.
-- **Lower memory and CPU on long histories (`CF-756`)**: detector-backed recent-swing pairs no longer cache a full pivot list for every scanned bar, `MutualInformationIndicator` stores only occupied bins instead of a `binCount²` matrix, RWI indicators share one true-range source across their ATR helpers, and `ElliottScenarioGenerator` is linear rather than quadratic in the number of swings with unchanged results.
 - **Open position cost basis excludes future aggregate entry fills**: `OpenPositionCostBasisCriterion` now sums only entry fills visible at the logical series end, so an aggregate entry with later fills no longer inflates the cost basis when evaluated on an earlier series window.
 - **NaN-priced trade fill fees default to zero**: `TradeFill` now derives an omitted fee from the amount's number factory when the price is `NaN`, so the default fee is a real zero instead of `NaN`.
 
