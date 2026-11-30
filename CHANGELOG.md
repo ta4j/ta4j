@@ -1,5 +1,11 @@
 ## Unreleased
 
+- _No changes yet._
+
+## 0.30.1 (2026-11-30)
+
+This release includes the changes originally prepared for 0.30.0, which was not published.
+
 ### Added
 
 - **Rebuild rules from short labels (`CF-336`)**: Register a `NamedRule` subclass once and recreate it with `NamedRule.fromLabel(series, "RsiThresholdRule_BELOW_14_30")`; `NamedStrategy.fromLabel` does the same for named strategies. A named rule's label is fixed, so renaming it throws `UnsupportedOperationException`. Subclasses call `super(TheirClass.class, parameters...)`; conflicting simple names fail fast rather than resolving by classpath order. `ta4j-examples` ships `RsiThresholdRule` and `ClosePriceCrossedMovingAverageRule` as reference implementations.
@@ -13,6 +19,13 @@
 
 ### Fixed
 
+- **Release Javadoc validation**: Document the invalid-argument exception on the acceleration kernel request constructor so the release Javadoc build passes. (#1755)
+- **Recorded transaction costs preserve historical precision**: `RecordedTradeCostModel.calculate(position, finalIndex)` uses the visible execution prices and amounts to sum recorded fees with the same precision as a standalone prefix trade. Appending later fills no longer changes earlier fee totals; full-window stored costs remain unchanged. Follow-up to #1750.
+- **Recorded cost queries avoid modeled fee allocation**: `RecordedTradeCostModel` uses raw recorded fills to establish entry and exit visibility, preserving stored full-window costs even with unlimited decimal precision. Legacy trades without raw fees return `NaN` for partial windows or when fill visibility cannot be established. Fix-forward for #1748 using #1744's recorded-fill API.
+- **Unknown transaction fees do not affect borrowing zeros**: `LinearBorrowingCostModel` derives pre-entry and excluded-side zeros from a known entry price or amount, preserving explicit `NaN` transaction fees and existing accrual timing. Fix-forward for #1746.
+- **Recorded exit fees follow fill visibility**: `RecordedTradeCostModel.calculate(position, finalIndex)` includes only aggregate exit fill fees at or before `finalIndex`. Future fees, including `NaN`, do not affect earlier costs; a visible `NaN` fee remains unknown. Full-window costs are unchanged. Follow-up to #1748.
+- **Recorded fees count only executed entry fills**: `RecordedTradeCostModel.calculate(position, finalIndex)` now includes only the fees of aggregate entry fills at or before `finalIndex`, so costs observed between fills no longer include fees from later fills. Entries whose fills are all visible keep their full recorded cost. Fixes #1729.
+- **No borrowing cost before entry (#1728)**: `LinearBorrowingCostModel` returns zero for an open position observed before its entry index. Closed positions still use their actual exit index.
 - **Fail fast on incompatible indicator inputs**: `CombineIndicator` rejects inputs from different bar series at construction, rather than combining unrelated observations or failing during evaluation. The same-series arithmetic factories in `BinaryOperationIndicator` remain the preferred API for new code.
 - **Rebuild indicator caches after distant backward reads**: A read before the entire cache window restarts it at the requested bar. Recursive indicators then rebuild missing history iteratively when you move forward again.
 - **Calculations return NaN instead of throwing on data**: `DecimalNum` `pow` and `remainder`, `DecimalNumFactory.numOf` with non-finite doubles, `FisherIndicator` on flat prices, `MutualInformationIndicator` with underflowing bins, dense `EventSynchronizationIndicator` windows, forecast state and price indicators at extreme magnitudes, profit, return and cost getters of a position with no trades, and volatility stop rules with a negative threshold now yield `NaN`, an unstable state or `false`. `OrderBookIndicator` returns empty for evicted bars. Transaction and borrowing cost models and `PeriodicalGrowthRateIndicator` reject invalid configuration at construction. When history changes mid-calculation, `CalmarRatioCriterion`, `ExcessReturns`, the cash-flow, return and PnL curves, `EventSynchronizationIndicator.getResult`, `FractalSwingDetector`, backtest result verification and `ParameterResearch` throw `ConcurrentModificationException` instead of `IllegalStateException`; `EventSynchronizationIndicator.getValue` returns a `NaN` that no cache keeps. New `CachedIndicator.markResultTransient()` lets `calculate` return such a value: neither the indicator nor any cached indicator computing from it stores it. `isResultTransient()` and `readNonTransient(...)` keep that value out of state kept besides the cache, as running totals, swing and trend-line scans, Aroon extremes and percentage-change thresholds now do. The contract is in `ta4j-core/src/main/java/org/ta4j/core/AGENTS.md`.
@@ -25,6 +38,8 @@
 - **Distinguish undefined calculations from valid returns**: `PercentageChangeIndicator` rejects underflowed growth factors without moving the threshold baseline. `PeriodicalGrowthRateIndicator` counts bars exactly, updates earlier values once their period completes, and returns `NaN` from `getTotalReturn()` for undefined complete periods or aggregate underflow or overflow.
 - **Clearer nested rule reconstruction failures**: unexpected runtime failures are no longer reported as a missing compatible constructor when restoring nested components, including a `ChainRule` link.
 - **Keep named asset descriptors compact**: Very large or small thresholds retain scientific notation instead of expanding into strings of zeros. Invalid exponents report the argument location.
+- **Open position cost basis excludes future aggregate entry fills**: `OpenPositionCostBasisCriterion` now sums only entry fills visible at the logical series end, so an aggregate entry with later fills no longer inflates the cost basis when evaluated on an earlier series window.
+- **NaN-priced trade fill fees default to zero**: `TradeFill` now derives an omitted fee from the amount's number factory when the price is `NaN`, so the default fee is a real zero instead of `NaN`.
 
 ## 0.29.0 (2026-11-16)
 
