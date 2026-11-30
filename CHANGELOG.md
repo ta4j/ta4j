@@ -1,8 +1,6 @@
 ## Unreleased
 
-- _No changes yet._
-
-## 0.30.0 (2026-11-30)
+This release includes the changes originally prepared for 0.30.0, which was not published.
 
 ### Added
 
@@ -16,6 +14,7 @@
 
 ### Fixed
 
+- **Release Javadoc validation**: Document the invalid-argument exception on the acceleration kernel request constructor so the release Javadoc build passes. (#1755)
 - **Recorded transaction costs preserve historical precision**: `RecordedTradeCostModel.calculate(position, finalIndex)` uses the visible execution prices and amounts to sum recorded fees with the same precision as a standalone prefix trade. Appending later fills no longer changes earlier fee totals; full-window stored costs remain unchanged. Follow-up to #1750.
 - **Recorded cost queries avoid modeled fee allocation**: `RecordedTradeCostModel` uses raw recorded fills to establish entry and exit visibility, preserving stored full-window costs even with unlimited decimal precision. Legacy trades without raw fees return `NaN` for partial windows or when fill visibility cannot be established. Fix-forward for #1748 using #1744's recorded-fill API.
 - **Unknown transaction fees do not affect borrowing zeros**: `LinearBorrowingCostModel` derives pre-entry and excluded-side zeros from a known entry price or amount, preserving explicit `NaN` transaction fees and existing accrual timing. Fix-forward for #1746.
