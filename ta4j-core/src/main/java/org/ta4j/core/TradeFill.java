@@ -7,6 +7,7 @@ import java.io.Serial;
 import java.io.Serializable;
 import java.time.Instant;
 import java.util.Objects;
+
 import org.ta4j.core.num.Num;
 
 /**
@@ -20,7 +21,10 @@ import org.ta4j.core.num.Num;
  *
  * <p>
  * Metadata fields ({@code time}, {@code side}, IDs) are optional and may be
- * {@code null}. {@code fee} defaults to zero when omitted.
+ * {@code null}. {@code fee} defaults to zero when omitted. If {@code price} is
+ * {@code NaN}, the default uses {@code amount}'s number factory, so the fee is
+ * a real zero only when that factory can produce one. An explicitly supplied
+ * {@code NaN} fee is preserved.
  * </p>
  *
  * @param index         bar index where the fill happened; {@code -1} is
@@ -28,7 +32,9 @@ import org.ta4j.core.num.Num;
  * @param time          optional execution timestamp (UTC)
  * @param price         execution price per asset
  * @param amount        executed amount
- * @param fee           optional execution fee (defaults to zero when null)
+ * @param fee           optional execution fee (defaults to zero when null; uses
+ *                      the amount's number factory when the price is
+ *                      {@code NaN})
  * @param side          optional execution side
  * @param orderId       optional order id
  * @param correlationId optional correlation id
@@ -80,7 +86,7 @@ public record TradeFill(int index, Instant time, Num price, Num amount, Num fee,
         Objects.requireNonNull(price, "price");
         Objects.requireNonNull(amount, "amount");
         if (fee == null) {
-            fee = price.getNumFactory().zero();
+            fee = (Num.isNaNOrNull(price) ? amount : price).getNumFactory().zero();
         }
     }
 }
