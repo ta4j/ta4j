@@ -21,7 +21,7 @@ import org.ta4j.core.num.Num;
  * committed capital. Unlike {@link NetReturnCriterion}, the denominator does
  * not scale with position size, and leveraged losses can exceed the capital.
  *
- * @since 0.29.1
+ * @since 0.30.2
  */
 public final class ReturnOnCapitalCriterion extends AbstractAnalysisCriterion implements ReturnCriterion {
 
@@ -36,7 +36,7 @@ public final class ReturnOnCapitalCriterion extends AbstractAnalysisCriterion im
      * @param capital positive, finite committed capital
      * @throws NullPointerException     if capital is null
      * @throws IllegalArgumentException if capital is not positive and finite
-     * @since 0.29.1
+     * @since 0.30.2
      */
     public ReturnOnCapitalCriterion(Number capital) {
         this(capital, ReturnRepresentationPolicy.getDefaultRepresentation());
@@ -49,7 +49,7 @@ public final class ReturnOnCapitalCriterion extends AbstractAnalysisCriterion im
      * @param representation the output representation
      * @throws NullPointerException     if either argument is null
      * @throws IllegalArgumentException if capital is not positive and finite
-     * @since 0.29.1
+     * @since 0.30.2
      */
     public ReturnOnCapitalCriterion(Number capital, ReturnRepresentation representation) {
         this.capital = new BigDecimal(Objects.requireNonNull(capital, "capital").toString());
@@ -62,7 +62,7 @@ public final class ReturnOnCapitalCriterion extends AbstractAnalysisCriterion im
     /**
      * {@inheritDoc}
      *
-     * @since 0.29.1
+     * @since 0.30.2
      */
     @Override
     public Optional<ReturnRepresentation> getReturnRepresentation() {
@@ -73,7 +73,7 @@ public final class ReturnOnCapitalCriterion extends AbstractAnalysisCriterion im
      * {@inheritDoc}
      *
      * @throws IllegalArgumentException if the series cannot represent the capital
-     * @since 0.29.1
+     * @since 0.30.2
      */
     @Override
     public Num calculate(BarSeries series, Position position) {
@@ -84,7 +84,7 @@ public final class ReturnOnCapitalCriterion extends AbstractAnalysisCriterion im
      * {@inheritDoc}
      *
      * @throws IllegalArgumentException if the series cannot represent the capital
-     * @since 0.29.1
+     * @since 0.30.2
      */
     @Override
     public Num calculate(BarSeries series, TradingRecord tradingRecord) {
@@ -104,7 +104,7 @@ public final class ReturnOnCapitalCriterion extends AbstractAnalysisCriterion im
     /**
      * Returns whether the first return is higher than the second.
      *
-     * @since 0.29.1
+     * @since 0.30.2
      */
     @Override
     public boolean betterThan(Num criterionValue1, Num criterionValue2) {

@@ -59,7 +59,7 @@ public interface PositionSizer {
      * @return a leveraged version of this sizer
      * @throws NullPointerException     if leverage is null
      * @throws IllegalArgumentException if leverage is not positive and finite
-     * @since 0.29.1
+     * @since 0.30.2
      */
     default PositionSizer leveraged(Number leverage) {
         Number fixedLeverage = snapshotNumber(leverage, "leverage");
@@ -75,7 +75,7 @@ public interface PositionSizer {
      * @throws NullPointerException     if the step is null
      * @throws IllegalArgumentException if the step is not positive and finite, or
      *                                  the result is not exactly representable
-     * @since 0.29.1
+     * @since 0.30.2
      */
     default PositionSizer roundedDownTo(Number quantityStep) {
         Number fixedStep = snapshotNumber(quantityStep, "quantityStep");

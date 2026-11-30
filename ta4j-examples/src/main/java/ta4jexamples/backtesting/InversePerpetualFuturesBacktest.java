@@ -31,7 +31,7 @@ import org.ta4j.core.rules.FixedRule;
  * short of N at reciprocal prices, so all results are in base coin and venue
  * funding rates are negated. No margin, liquidation or venue fee model.
  *
- * @since 0.29.1
+ * @since 0.30.2
  */
 public final class InversePerpetualFuturesBacktest {
 
@@ -48,7 +48,7 @@ public final class InversePerpetualFuturesBacktest {
      * Runs the bundled synthetic example without network access or credentials.
      *
      * @param args unused
-     * @since 0.29.1
+     * @since 0.30.2
      */
     public static void main(String[] args) {
         BarSeries prices = PerpetualFuturesBacktest.createSeries(20_000, 21_000, 18_000, 22_000, 24_000, 25_000);

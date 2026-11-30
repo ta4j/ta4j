@@ -32,7 +32,7 @@ import org.ta4j.core.rules.StopLossRule;
  * The maintenance-margin stop is a close-only approximation, not a liquidation
  * engine.
  *
- * @since 0.29.1
+ * @since 0.30.2
  */
 public final class PerpetualFuturesBacktest {
 
@@ -50,7 +50,7 @@ public final class PerpetualFuturesBacktest {
      * Runs the bundled synthetic example without network access or credentials.
      *
      * @param args unused
-     * @since 0.29.1
+     * @since 0.30.2
      */
     public static void main(String[] args) {
         BarSeries series = createSeries(100, 104, 98, 110, 107, 115);
