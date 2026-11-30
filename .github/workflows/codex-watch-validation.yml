@@ -39,7 +39,7 @@ jobs:
           mkdir -p "$VALIDATION_DIR"
           cd "$VALIDATION_DIR"
           jq -c --arg run "$GITHUB_RUN_ID" '{
-            pr: .number, head: .pull_request.head.sha,
+            pr: .number, action: .action, head: .pull_request.head.sha,
             base: .pull_request.base.sha, base_ref: .pull_request.base.ref,
             run_id: $run
           }' "$GITHUB_EVENT_PATH" > event.json
@@ -49,10 +49,11 @@ jobs:
             --jq '.artifacts[] | select(.expired == false) | .workflow_run.id' > candidate-runs
           while read -r candidate; do
             # On a replay, the current run can already have its own checkpoint.
-            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$candidate" | jq -e \
+            source_run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$candidate")
+            if jq -e \
               --arg path "$WORKFLOW_PATH" --arg branch "$PR_BRANCH" --arg repo "$GITHUB_REPOSITORY" \
               '(.path | split("@")[0]) == $path and .head_branch == $branch
-                and .head_repository.full_name == $repo and .event == "pull_request"' > /dev/null; then
+                and .head_repository.full_name == $repo and .event == "pull_request"' <<< "$source_run" > /dev/null; then
               gh run download "$candidate" --repo "$GITHUB_REPOSITORY" --name "$CHECKPOINT_NAME" --dir recovered
               jq -e --slurpfile event event.json --arg run "$candidate" '
                 .pr == $event[0].pr and .run_id == $run
