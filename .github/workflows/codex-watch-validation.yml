@@ -1,0 +1,118 @@
+name: Codex watch validation
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: codex-watch-validation-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    if: >-
+      github.repository == 'ta4j/ta4j' &&
+      github.actor == 'TheCookieLab' &&
+      github.event.pull_request.user.login == 'TheCookieLab' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'feature/codex-watch-validation' &&
+      github.event.pull_request.base.ref == 'master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      CHECKPOINT_NAME: codex-watch-validation-${{ github.event.pull_request.number }}
+
+    steps:
+      - name: Recover checkpoint and check for a duplicate
+        id: preflight
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_BRANCH: feature/codex-watch-validation
+          WORKFLOW_PATH: .github/workflows/codex-watch-validation.yml
+        run: |
+          VALIDATION_DIR="$RUNNER_TEMP/codex-watch-validation"
+          echo "VALIDATION_DIR=$VALIDATION_DIR" >> "$GITHUB_ENV"
+          mkdir -p "$VALIDATION_DIR"
+          cd "$VALIDATION_DIR"
+          jq -c --arg run "$GITHUB_RUN_ID" '{
+            pr: .number, head: .pull_request.head.sha,
+            base: .pull_request.base.sha, base_ref: .pull_request.base.ref,
+            run_id: $run
+          }' "$GITHUB_EVENT_PATH" > event.json
+          printf 'null\n' > previous.json
+
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$CHECKPOINT_NAME&per_page=100" \
+            --jq '.artifacts[] | select(.expired == false) | .workflow_run.id' > candidate-runs
+          while read -r candidate; do
+            # On a replay, the current run can already have its own checkpoint.
+            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$candidate" | jq -e \
+              --arg path "$WORKFLOW_PATH" --arg branch "$PR_BRANCH" --arg repo "$GITHUB_REPOSITORY" \
+              '(.path | split("@")[0]) == $path and .head_branch == $branch
+                and .head_repository.full_name == $repo and .event == "pull_request"' > /dev/null; then
+              gh run download "$candidate" --repo "$GITHUB_REPOSITORY" --name "$CHECKPOINT_NAME" --dir recovered
+              jq -e --slurpfile event event.json --arg run "$candidate" '
+                .pr == $event[0].pr and .run_id == $run
+                and ([.head, .base] | all(type == "string" and test("^[0-9a-f]{40}$")))
+                and .base_ref == $event[0].base_ref
+              ' recovered/checkpoint.json > /dev/null
+              cp recovered/checkpoint.json previous.json
+              break
+            fi
+          done < candidate-runs
+
+          if jq -e --slurpfile event event.json '
+            . != null and .head == $event[0].head and .base == $event[0].base
+          ' previous.json > /dev/null; then
+            echo "duplicate=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "duplicate=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Run fresh Codex checkpoint probe
+        if: steps.preflight.outputs.duplicate == 'false'
+        uses: openai/codex-action@306c6a196a99dcc6582530c396a19d2672d5e9ec # v1
+        with:
+          openai-api-key: ${{ secrets.OPENAI_API_KEY }}
+          allow-users: TheCookieLab
+          codex-version: 0.172.0
+          model: gpt-5.4-mini
+          effort: low
+          permission-profile: ':read-only'
+          working-directory: ${{ env.VALIDATION_DIR }}
+          codex-args: '["--ephemeral","--skip-git-repo-check"]'
+          output-file: ${{ env.VALIDATION_DIR }}/receipt.json
+          output-schema: >-
+            {"type":"object","properties":{"run_id":{"type":"string"},
+            "previous_run_id":{"type":["string","null"]},
+            "previous_head":{"type":["string","null"]}},
+            "required":["run_id","previous_run_id","previous_head"],
+            "additionalProperties":false}
+          prompt: >-
+            Read event.json and previous.json in the working directory.
+            Return run_id from event.json, previous_run_id from previous.json's
+            run_id, and previous_head from previous.json's head.
+            Use null for both previous fields if previous.json is null.
+            Stop after returning this receipt. This is a read-only plumbing probe.
+
+      - name: Verify receipt and prepare checkpoint
+        if: steps.preflight.outputs.duplicate == 'false'
+        run: |
+          cd "$VALIDATION_DIR"
+          jq -e --slurpfile event event.json --slurpfile previous previous.json '
+            . == {run_id: $event[0].run_id, previous_run_id: $previous[0].run_id,
+                  previous_head: $previous[0].head}
+          ' receipt.json > /dev/null
+          jq -c --slurpfile receipt receipt.json '. + {receipt: $receipt[0]}' event.json > checkpoint.json
+
+      - name: Persist checkpoint for later runs
+        if: steps.preflight.outputs.duplicate == 'false'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ env.CHECKPOINT_NAME }}
+          path: ${{ env.VALIDATION_DIR }}/checkpoint.json
+          if-no-files-found: error
+          retention-days: 30
