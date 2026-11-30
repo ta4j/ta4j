@@ -1,5 +1,9 @@
 ## Unreleased
 
+- _No changes yet._
+
+## 0.30.0 (2026-11-30)
+
 ### Added
 
 - **Rebuild rules from short labels (`CF-336`)**: Register a `NamedRule` subclass once and recreate it with `NamedRule.fromLabel(series, "RsiThresholdRule_BELOW_14_30")`; `NamedStrategy.fromLabel` does the same for named strategies. A named rule's label is fixed, so renaming it throws `UnsupportedOperationException`. Subclasses call `super(TheirClass.class, parameters...)`; conflicting simple names fail fast rather than resolving by classpath order. `ta4j-examples` ships `RsiThresholdRule` and `ClosePriceCrossedMovingAverageRule` as reference implementations.
