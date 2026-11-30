@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.ta4j.core.TestUtils.assertNumEquals;
 
 import java.math.MathContext;
+import java.math.RoundingMode;
 import java.util.List;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
@@ -224,6 +225,32 @@ public class RecordedTradeCostModelTest {
         assertNumEquals(factory.two(), RecordedTradeCostModel.INSTANCE.calculate(closed, 16));
         assertNumEquals(factory.two(), RecordedTradeCostModel.INSTANCE.calculate(closed, 18));
         assertNumEquals(factory.two(), RecordedTradeCostModel.INSTANCE.calculate(closed));
+    }
+
+    @Test
+    void futureFeePrecisionCannotChangePartialEntryOrExitCost() {
+        NumFactory low = DecimalNumFactory.getInstance(new MathContext(2, RoundingMode.HALF_UP));
+        NumFactory high = DecimalNumFactory.getInstance(new MathContext(16, RoundingMode.HALF_UP));
+        RecordedTradeCostModel model = RecordedTradeCostModel.INSTANCE;
+        Trade entry = Trade.fromFills(TradeType.BUY, List.of(fill(low, TradeType.BUY, 1, low.one(), low.zero())),
+                model);
+        for (TradeType side : TradeType.values()) {
+            TradeFill first = fill(low, side, 2, low.one(), low.hundred());
+            TradeFill second = fill(low, side, 4, low.one(), low.one());
+            Trade lowFuture = Trade.fromFills(side, List.of(first, second, fill(low, side, 8, low.one(), low.zero())),
+                    model);
+            Trade highFuture = Trade.fromFills(side, List.of(first, second, fill(low, side, 8, low.one(), high.zero())),
+                    model);
+            Position lowPosition = side == TradeType.BUY ? new Position(lowFuture, model, new ZeroCostModel())
+                    : new Position(entry, lowFuture, model, new ZeroCostModel());
+            Position highPosition = side == TradeType.BUY ? new Position(highFuture, model, new ZeroCostModel())
+                    : new Position(entry, highFuture, model, new ZeroCostModel());
+
+            assertNumEquals(low.hundred(), model.calculate(lowPosition, 4));
+            assertNumEquals(model.calculate(lowPosition, 4), model.calculate(highPosition, 4));
+            assertNumEquals(model.calculate(lowPosition), model.calculate(lowPosition, 8));
+            assertNumEquals(model.calculate(highPosition), model.calculate(highPosition, 8));
+        }
     }
 
     @ParameterizedTest

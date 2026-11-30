@@ -99,13 +99,15 @@ public final class RecordedTradeCostModel implements CostModel {
         if (recordedFills == null) {
             return NaN.NaN;
         }
-        Num visible = numericZero(trade, recordedFills);
+        // The aggregate cost can carry precision from fills beyond the cutoff.
+        // Seed the sum only from visible fees, including an explicitly unknown fee.
+        Num visible = null;
         for (TradeFill fill : recordedFills) {
             if (fill.index() <= finalIndex && fill.fee() != null) {
-                visible = visible.plus(fill.fee());
+                visible = visible == null ? fill.fee() : visible.plus(fill.fee());
             }
         }
-        return visible;
+        return visible == null ? numericZero(trade, recordedFills) : visible;
     }
 
     /**
