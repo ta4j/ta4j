@@ -3,6 +3,10 @@
  */
 package org.ta4j.core.indicators.forecast;
 
+import java.lang.reflect.ParameterizedType;
+import java.lang.reflect.Type;
+import java.lang.reflect.TypeVariable;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -90,22 +94,50 @@ public final class KinematicKalmanPriceForecastIndicator extends CachedIndicator
     }
 
     /**
-     * @return the concrete state class a type declares for
-     *         {@link ForecastStateIndicator}, or {@code null} when it is not
-     *         declared with a concrete class
+     * @return the concrete state class a type binds to
+     *         {@link ForecastStateIndicator}'s type parameter, or {@code null} when
+     *         it is not bound to a concrete class
      */
     static Class<?> declaredStateType(Class<?> type) {
-        for (Class<?> current = type; current != null && current != Object.class; current = current.getSuperclass()) {
-            for (java.lang.reflect.Type declared : current.getGenericInterfaces()) {
-                if (declared instanceof java.lang.reflect.ParameterizedType parameterized
-                        && parameterized.getRawType() instanceof Class<?> raw
-                        && ForecastStateIndicator.class.isAssignableFrom(raw)
-                        && parameterized.getActualTypeArguments()[0] instanceof Class<?> stateType) {
-                    return stateType;
-                }
+        Type stateType = boundStateType(type, Map.of());
+        if (stateType instanceof ParameterizedType parameterized) {
+            stateType = parameterized.getRawType();
+        }
+        return stateType instanceof Class<?> stateClass ? stateClass : null;
+    }
+
+    private static Type boundStateType(Type type, Map<TypeVariable<?>, Type> outerBindings) {
+        Class<?> raw;
+        Map<TypeVariable<?>, Type> bindings = new HashMap<>();
+        if (type instanceof Class<?> clazz) {
+            raw = clazz;
+        } else if (type instanceof ParameterizedType parameterized
+                && parameterized.getRawType() instanceof Class<?> clazz) {
+            raw = clazz;
+            TypeVariable<?>[] parameters = clazz.getTypeParameters();
+            Type[] arguments = parameterized.getActualTypeArguments();
+            for (int i = 0; i < parameters.length; i++) {
+                Type argument = arguments[i];
+                bindings.put(parameters[i],
+                        argument instanceof TypeVariable<?> variable ? outerBindings.getOrDefault(variable, variable)
+                                : argument);
+            }
+        } else {
+            return null;
+        }
+        if (raw == ForecastStateIndicator.class) {
+            return bindings.get(raw.getTypeParameters()[0]);
+        }
+        if (!ForecastStateIndicator.class.isAssignableFrom(raw)) {
+            return null;
+        }
+        for (Type supertype : raw.getGenericInterfaces()) {
+            Type stateType = boundStateType(supertype, bindings);
+            if (stateType != null) {
+                return stateType;
             }
         }
-        return null;
+        return boundStateType(raw.getGenericSuperclass(), bindings);
     }
 
     @Override

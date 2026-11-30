@@ -16,7 +16,11 @@ import org.ta4j.core.indicators.AbstractIndicatorTest;
 import org.ta4j.core.indicators.KinematicKalmanFilterIndicator;
 import org.ta4j.core.indicators.forecast.projection.Forecast;
 import org.ta4j.core.indicators.forecast.projection.ForecastSupport;
+import org.ta4j.core.indicators.CachedIndicator;
+import org.ta4j.core.indicators.forecast.state.ForecastState;
+import org.ta4j.core.indicators.forecast.state.ForecastStateIndicator;
 import org.ta4j.core.indicators.forecast.state.KinematicKalmanForecastState;
+import org.ta4j.core.indicators.forecast.state.ReturnForecastState;
 import org.ta4j.core.indicators.helpers.ClosePriceIndicator;
 import org.ta4j.core.indicators.helpers.FixedIndicator;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
@@ -198,5 +202,69 @@ public class KinematicKalmanPriceForecastIndicatorTest extends AbstractIndicator
         IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
                 () -> new KinematicKalmanPriceForecastIndicator(widened));
         assertTrue(failure.getMessage().contains("KinematicKalmanForecastState"));
+    }
+
+    interface TaggedStates<T> extends ForecastStateIndicator<KinematicKalmanForecastState> {
+    }
+
+    interface PassThroughStates<S extends ForecastState> extends ForecastStateIndicator<S> {
+    }
+
+    static final class TaggedKinematicStates extends CachedIndicator<KinematicKalmanForecastState>
+            implements TaggedStates<String> {
+        private final KinematicKalmanForecastStateIndicator delegate;
+
+        TaggedKinematicStates(KinematicKalmanForecastStateIndicator delegate) {
+            super(delegate.getBarSeries());
+            this.delegate = delegate;
+        }
+
+        @Override
+        protected KinematicKalmanForecastState calculate(int index) {
+            return delegate.getValue(index);
+        }
+
+        @Override
+        public int getCountOfUnstableBars() {
+            return delegate.getCountOfUnstableBars();
+        }
+    }
+
+    static final class PassThroughReturnStates extends CachedIndicator<ReturnForecastState>
+            implements PassThroughStates<ReturnForecastState> {
+        PassThroughReturnStates(BarSeries series) {
+            super(series);
+        }
+
+        @Override
+        protected ReturnForecastState calculate(int index) {
+            return null;
+        }
+
+        @Override
+        public int getCountOfUnstableBars() {
+            return 0;
+        }
+    }
+
+    @Test
+    public void acceptsKinematicSourcesBehindGenericSubinterfaces() {
+        BarSeries series = series(10, 11, 13, 16);
+        KinematicKalmanForecastStateIndicator states = new KinematicKalmanForecastStateIndicator(
+                new ClosePriceIndicator(series), 0.1, 0.2);
+
+        KinematicKalmanPriceForecastIndicator forecast = new KinematicKalmanPriceForecastIndicator(
+                new TaggedKinematicStates(states), 1);
+
+        assertEquals(new KinematicKalmanPriceForecastIndicator(states, 1).getValue(3).mean(),
+                forecast.getValue(3).mean());
+    }
+
+    @Test
+    @SuppressWarnings({ "unchecked", "rawtypes" })
+    public void rejectsOtherStatesBoundThroughGenericSubinterfaces() {
+        ForecastStateIndicator widened = new PassThroughReturnStates(series(1, 2, 3, 4));
+
+        assertThrows(IllegalArgumentException.class, () -> new KinematicKalmanPriceForecastIndicator(widened));
     }
 }
