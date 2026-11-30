@@ -8,10 +8,20 @@ import org.ta4j.core.Position;
 import org.ta4j.core.Trade;
 import org.ta4j.core.TradeFill;
 import org.ta4j.core.num.DoubleNumFactory;
+import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.Num;
 
 /**
  * Cost model that uses recorded trade costs (fees) instead of recomputing them.
+ *
+ * <p>
+ * Indexed calculations include only entry and exit fill fees at or before the
+ * observation index. An unknown fee affects the result only when its fill is
+ * visible. Once all fills of a trade are visible, its full cost is preserved.
+ * Raw recorded fills establish visibility without allocating modeled fees. A
+ * legacy trade exposing only exported fills retains its full-window cost, but
+ * its partial-window cost is undefined when recorded fees are unavailable.
+ * </p>
  *
  * @since 0.22.2
  */
@@ -31,9 +41,9 @@ public final class RecordedTradeCostModel implements CostModel {
         if (entry == null) {
             return zero;
         }
-        Num total = visibleEntryCost(entry, finalIndex);
+        Num total = visibleTradeCost(entry, finalIndex);
         if (exit != null && exit.getIndex() <= finalIndex) {
-            total = total.plus(exit.getCost());
+            total = total.plus(visibleTradeCost(exit, finalIndex));
         }
         return total;
     }
@@ -62,26 +72,42 @@ public final class RecordedTradeCostModel implements CostModel {
         return otherModel instanceof RecordedTradeCostModel;
     }
 
-    private static Num visibleEntryCost(Trade entry, int finalIndex) {
-        Num zero = numericZero(entry);
-        if (entry.getIndex() > finalIndex) {
-            return zero;
+    private static Num visibleTradeCost(Trade trade, int finalIndex) {
+        List<TradeFill> recordedFills = trade.getRecordedFills();
+        if (trade.getIndex() > finalIndex) {
+            return numericZero(trade, recordedFills);
         }
-        List<TradeFill> fills = entry.getFills();
-        int lastFillIndex = entry.getIndex();
+        List<TradeFill> fills = recordedFills;
+        if (fills == null) {
+            try {
+                // Legacy exports establish visibility only; their fees may be modeled.
+                fills = trade.getFills();
+            } catch (ArithmeticException e) {
+                return NaN.NaN;
+            }
+        }
+        if (fills == null) {
+            return NaN.NaN;
+        }
+        int lastFillIndex = trade.getIndex();
         for (TradeFill fill : fills) {
             lastFillIndex = Math.max(lastFillIndex, fill.index());
         }
         if (lastFillIndex <= finalIndex) {
-            return entry.getCost();
+            return trade.getCost();
         }
-        Num visible = zero;
-        for (TradeFill fill : fills) {
+        if (recordedFills == null) {
+            return NaN.NaN;
+        }
+        // The aggregate cost can carry precision from fills beyond the cutoff.
+        // Seed the sum only from visible fees, including an explicitly unknown fee.
+        Num visible = null;
+        for (TradeFill fill : recordedFills) {
             if (fill.index() <= finalIndex && fill.fee() != null) {
-                visible = visible.plus(fill.fee());
+                visible = visible == null ? fill.fee() : visible.plus(fill.fee());
             }
         }
-        return visible;
+        return visible == null ? numericZero(trade, recordedFills) : visible;
     }
 
     /**
@@ -89,23 +115,25 @@ public final class RecordedTradeCostModel implements CostModel {
      * cost's factory when the cost is known, otherwise the first known price,
      * amount or fill value. Falls back to the cost's factory when nothing is known.
      */
-    private static Num numericZero(Trade entry) {
-        Num cost = entry.getCost();
+    private static Num numericZero(Trade trade, List<TradeFill> recordedFills) {
+        Num cost = trade.getCost();
         if (isKnown(cost)) {
             return cost.getNumFactory().zero();
         }
-        if (isKnown(entry.getPricePerAsset())) {
-            return entry.getPricePerAsset().getNumFactory().zero();
+        if (isKnown(trade.getPricePerAsset())) {
+            return trade.getPricePerAsset().getNumFactory().zero();
         }
-        if (isKnown(entry.getAmount())) {
-            return entry.getAmount().getNumFactory().zero();
+        if (isKnown(trade.getAmount())) {
+            return trade.getAmount().getNumFactory().zero();
         }
-        for (TradeFill fill : entry.getFills()) {
-            if (isKnown(fill.fee())) {
-                return fill.fee().getNumFactory().zero();
-            }
-            if (isKnown(fill.price())) {
-                return fill.price().getNumFactory().zero();
+        if (recordedFills != null) {
+            for (TradeFill fill : recordedFills) {
+                if (isKnown(fill.fee())) {
+                    return fill.fee().getNumFactory().zero();
+                }
+                if (isKnown(fill.price())) {
+                    return fill.price().getNumFactory().zero();
+                }
             }
         }
         return cost.getNumFactory().zero();
