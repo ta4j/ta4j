@@ -16,11 +16,13 @@ import org.ta4j.core.num.Num;
  *
  * <p>
  * Indexed calculations include only entry and exit fill fees at or before the
- * observation index. An unknown fee affects the result only when its fill is
- * visible. Once all fills of a trade are visible, its full cost is preserved.
- * Raw recorded fills establish visibility without allocating modeled fees. A
- * legacy trade exposing only exported fills retains its full-window cost, but
- * its partial-window cost is undefined when recorded fees are unavailable.
+ * observation index, using the numeric precision of the visible execution
+ * prices, amounts and fees. An unknown fee affects the result only when its
+ * fill is visible. Once all fills of a trade are visible, its full cost is
+ * preserved. Raw recorded fills establish visibility without allocating modeled
+ * fees. A legacy trade exposing only exported fills retains its full-window
+ * cost, but its partial-window cost is undefined when recorded fees are
+ * unavailable.
  * </p>
  *
  * @since 0.22.2
@@ -99,15 +101,32 @@ public final class RecordedTradeCostModel implements CostModel {
         if (recordedFills == null) {
             return NaN.NaN;
         }
-        // The aggregate cost can carry precision from fills beyond the cutoff.
-        // Seed the sum only from visible fees, including an explicitly unknown fee.
         Num visible = null;
+        for (TradeFill fill : recordedFills) {
+            if (fill.index() <= finalIndex) {
+                visible = mergeExecutionZero(visible, fill.price());
+                visible = mergeExecutionZero(visible, fill.amount());
+            }
+        }
         for (TradeFill fill : recordedFills) {
             if (fill.index() <= finalIndex && fill.fee() != null) {
                 visible = visible == null ? fill.fee() : visible.plus(fill.fee());
             }
         }
         return visible == null ? numericZero(trade, recordedFills) : visible;
+    }
+
+    /**
+     * Reproduces the numeric factory of a visible prefix's aggregate execution
+     * price without computing the weighted average (which may require rounding).
+     * Unknown execution values on custom trades do not erase recorded fees.
+     */
+    private static Num mergeExecutionZero(Num accumulated, Num value) {
+        if (!isKnown(value)) {
+            return accumulated;
+        }
+        Num zero = value.getNumFactory().zero();
+        return accumulated == null ? zero : accumulated.plus(zero);
     }
 
     /**
