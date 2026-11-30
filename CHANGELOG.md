@@ -12,6 +12,7 @@
 
 ### Fixed
 
+- **Recorded fees count only executed entry fills**: `RecordedTradeCostModel.calculate(position, finalIndex)` now includes only the fees of aggregate entry fills at or before `finalIndex`, so costs observed between fills no longer include fees from later fills. Entries whose fills are all visible keep their full recorded cost. Fixes #1729.
 - **No borrowing cost before entry (#1728)**: `LinearBorrowingCostModel` returns zero for an open position observed before its entry index. Closed positions still use their actual exit index.
 - **Fail fast on incompatible indicator inputs**: `CombineIndicator` rejects inputs from different bar series at construction, rather than combining unrelated observations or failing during evaluation. The same-series arithmetic factories in `BinaryOperationIndicator` remain the preferred API for new code.
 - **Rebuild indicator caches after distant backward reads**: A read before the entire cache window restarts it at the requested bar. Recursive indicators then rebuild missing history iteratively when you move forward again.
