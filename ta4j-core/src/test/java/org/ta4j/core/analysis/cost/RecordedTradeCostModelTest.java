@@ -228,6 +228,49 @@ public class RecordedTradeCostModelTest {
     }
 
     @Test
+    void appendingFutureFillPreservesHistoricalCost() {
+        NumFactory execution = DecimalNumFactory.getInstance(new MathContext(16, RoundingMode.HALF_UP));
+        NumFactory fees = DecimalNumFactory.getInstance(new MathContext(2, RoundingMode.HALF_UP));
+        RecordedTradeCostModel model = RecordedTradeCostModel.INSTANCE;
+        TradeFill first = fill(execution, TradeType.BUY, 2, execution.one(), fees.hundred());
+        TradeFill second = fill(execution, TradeType.BUY, 4, execution.one(), fees.one());
+        Trade prefix = Trade.fromFills(TradeType.BUY, List.of(first, second), model);
+        Trade extended = Trade.fromFills(TradeType.BUY,
+                List.of(first, second, fill(execution, TradeType.BUY, 8, execution.one(), fees.zero())), model);
+        Position prefixPosition = new Position(prefix, model, new ZeroCostModel());
+        Position extendedPosition = new Position(extended, model, new ZeroCostModel());
+
+        assertCost(execution.numOf(101), prefixPosition, 4);
+        assertCost(execution.numOf(101), extendedPosition, 4);
+        assertCost(execution.numOf(101), extendedPosition, 8);
+        assertNumEquals(extended.getCost(), model.calculate(extendedPosition, 8));
+    }
+
+    @Test
+    void visibleExecutionPrecisionDeterminesHistoricalCost() {
+        NumFactory low = DecimalNumFactory.getInstance(new MathContext(2, RoundingMode.HALF_UP));
+        NumFactory high = DecimalNumFactory.getInstance(new MathContext(16, RoundingMode.HALF_UP));
+        RecordedTradeCostModel model = RecordedTradeCostModel.INSTANCE;
+        TradeFill first = fill(low, TradeType.BUY, 2, low.one(), low.hundred());
+        TradeFill second = fill(low, TradeType.BUY, 4, low.one(), low.one());
+        TradeFill future = fill(high, TradeType.BUY, 8, high.one(), low.zero());
+        Trade lowPrefix = Trade.fromFills(TradeType.BUY, List.of(first, second), model);
+        Trade highFuture = Trade.fromFills(TradeType.BUY, List.of(first, second, future), model);
+        assertNumEquals(low.hundred(), lowPrefix.getCost());
+        Position highFuturePosition = new Position(highFuture, model, new ZeroCostModel());
+        assertCost(lowPrefix.getCost(), highFuturePosition, 4);
+        assertCost(high.numOf(101), highFuturePosition, 8);
+
+        for (TradeFill highPrecisionSecond : List.of(fill(high, TradeType.BUY, 4, low.one(), low.one()),
+                fill(low, TradeType.BUY, 4, high.one(), low.one()))) {
+            Trade prefix = Trade.fromFills(TradeType.BUY, List.of(first, highPrecisionSecond), model);
+            Trade extended = Trade.fromFills(TradeType.BUY, List.of(first, highPrecisionSecond, future), model);
+            assertNumEquals(high.numOf(101), prefix.getCost());
+            assertCost(prefix.getCost(), new Position(extended, model, new ZeroCostModel()), 4);
+        }
+    }
+
+    @Test
     void futureFeePrecisionCannotChangePartialEntryOrExitCost() {
         NumFactory low = DecimalNumFactory.getInstance(new MathContext(2, RoundingMode.HALF_UP));
         NumFactory high = DecimalNumFactory.getInstance(new MathContext(16, RoundingMode.HALF_UP));
