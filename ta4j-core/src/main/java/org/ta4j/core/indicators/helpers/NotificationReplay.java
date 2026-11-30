@@ -23,7 +23,8 @@ import org.ta4j.core.num.Num;
  * usually rejoins that trajectory within a few bars, so a full pass costs about
  * one source read per bar instead of rescanning the whole prefix for each one.
  * The trajectory is dropped when any series in the source graph changes its
- * history, and not kept at all when one of them does not track revisions.
+ * history or removes bars, and not kept at all when one of them does not track
+ * revisions.
  */
 final class NotificationReplay {
 
@@ -88,13 +89,15 @@ final class NotificationReplay {
         if (graphSeries == null) {
             graphSeries = collectGraphSeries();
         }
-        long[] current = new long[graphSeries.length];
+        // Pruning a dependency moves reads of removed indexes without a revision.
+        long[] current = new long[2 * graphSeries.length];
         for (int i = 0; i < graphSeries.length; i++) {
             long revision = graphSeries[i].getBarHistoryRevision();
             if (revision < 0) {
                 return null;
             }
-            current[i] = revision;
+            current[2 * i] = revision;
+            current[2 * i + 1] = graphSeries[i].getRemovedBarsCount();
         }
         return current;
     }

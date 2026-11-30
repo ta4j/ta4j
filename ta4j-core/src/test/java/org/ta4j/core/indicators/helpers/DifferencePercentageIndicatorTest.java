@@ -305,4 +305,29 @@ public class DifferencePercentageIndicatorTest extends AbstractIndicatorTest<Ind
         assertThat(backing.getBarHistoryRevision()).isEqualTo(0L);
         assertThat(indicator.getValue(2).isEqual(numOf(-50))).as("value %s", indicator.getValue(2)).isTrue();
     }
+
+    @Test
+    public void prunedDependencySeriesIsReplayed() {
+        BarSeries backing = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(100d, 100d, 100d).build();
+        BarSeries dependency = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(100d, 200d, 100d).build();
+        ClosePriceIndicator dependencyClose = new ClosePriceIndicator(dependency);
+        Indicator<Num> source = new CachedIndicator<>(backing, dependencyClose) {
+            @Override
+            protected Num calculate(int index) {
+                return dependencyClose.getValue(index);
+            }
+
+            @Override
+            public int getCountOfUnstableBars() {
+                return 0;
+            }
+        };
+        DifferencePercentageIndicator indicator = new DifferencePercentageIndicator(source, numOf(1));
+        Num before = indicator.getValue(2);
+
+        dependency.setMaximumBarCount(1);
+
+        assertThat(before.isEqual(numOf(-50))).as("value %s", before).isTrue();
+        assertThat(indicator.getValue(2).isZero()).as("value %s", indicator.getValue(2)).isTrue();
+    }
 }
