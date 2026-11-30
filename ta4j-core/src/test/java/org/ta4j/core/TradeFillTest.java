@@ -3,9 +3,6 @@
  */
 package org.ta4j.core;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.ObjectInputStream;
@@ -13,8 +10,12 @@ import java.io.ObjectOutputStream;
 import java.time.Instant;
 import org.junit.jupiter.api.Test;
 import org.ta4j.core.indicators.AbstractIndicatorTest;
+import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.Num;
 import org.ta4j.core.num.NumFactory;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.ta4j.core.TestUtils.assertNumEquals;
 
 public class TradeFillTest extends AbstractIndicatorTest<BarSeries, Num> {
 
@@ -92,5 +93,20 @@ public class TradeFillTest extends AbstractIndicatorTest<BarSeries, Num> {
         }
 
         assertEquals(original, restored);
+    }
+
+    @Test
+    public void omittedFeeDefaultsToZeroWhenPriceIsNaN() {
+        TradeFill fill = new TradeFill(0, NaN.NaN, numFactory.one());
+
+        assertFalse(fill.fee().isNaN());
+        assertNumEquals(numFactory.zero(), fill.fee());
+    }
+
+    @Test
+    public void explicitNaNFeeRemainsNaN() {
+        TradeFill fill = new TradeFill(0, null, numFactory.hundred(), numFactory.one(), NaN.NaN, null, null, null);
+
+        assertTrue(fill.fee().isNaN());
     }
 }
