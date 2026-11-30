@@ -5,7 +5,6 @@
 - **Untrusted analysis-criterion JSON only restores ta4j criteria (`CF-756`)**: `AnalysisCriterion.fromJson(...)`, `AnalysisCriterionSerialization.fromJson(...)` and `fromDescriptor(...)` now reject fully qualified class names outside the `org.ta4j.core.criteria` package tree before the class is loaded, initialized or constructed. Shorthand expressions still build any criterion type produced by an alias registered in the supplied `NamedAssetRegistry`. To restore custom criteria from data you control, call the new `AnalysisCriterionSerialization.fromTrustedJson(...)` or `fromTrustedDescriptor(...)`.
 - **Resource limits on descriptor-reachable parameters (`CF-756`)**: settings that previously allowed unbounded CPU or memory now fail fast with `IllegalArgumentException`. LPPL profiles accept at most 100,000 grid points, 10,000 optimizer evaluations and 100,000,000 model evaluations per fit; `RWIHighIndicator` and `RWILowIndicator` accept `barCount` up to 1,000; Monte Carlo forecasts accept at most 10,000 horizon bars, 1,000,000 paths and 1,000,000,000 path steps; `OnlineChangePointForecastStateIndicator` accepts `maximumRunLength` up to 10,000; and trend-line indicators accept at most 512 swing points and 130,816 candidate pairs. Defaults are unchanged and stay well inside every limit.
 
-
 ## 0.30.0 (2026-11-30)
 
 ### Added

@@ -122,7 +122,7 @@ public final class NamedAssetRegistry {
      * @param kind  owning asset family
      * @param alias shorthand alias, without arguments
      * @return {@code true} when a binding exists for the alias
-     * @since 0.29.1
+     * @since 0.30.1
      */
     public boolean isRegistered(NamedAssetKind kind, String alias) {
         Objects.requireNonNull(kind, "kind");
