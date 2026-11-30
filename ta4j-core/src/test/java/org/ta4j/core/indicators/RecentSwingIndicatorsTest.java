@@ -33,6 +33,7 @@ import org.ta4j.core.indicators.helpers.LowPriceIndicator;
 import org.ta4j.core.indicators.zigzag.RecentZigZagSwingHighIndicator;
 import org.ta4j.core.indicators.zigzag.RecentZigZagSwingLowIndicator;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
+import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.Num;
 import org.ta4j.core.num.NumFactory;
 
@@ -108,6 +109,44 @@ public class RecentSwingIndicatorsTest extends AbstractIndicatorTest<Indicator<N
         assertThat(pair.latestHigh(4)).get()
                 .satisfies(point -> assertThat(point.price()).isEqualByComparingTo(numOf(15)));
         assertThat(pair.highs().getSwingPointIndexesUpTo(2)).isEmpty();
+    }
+
+    @Test
+    public void transientDetectorReadsAreNotMemoized() {
+        final BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).build();
+        series.barBuilder().openPrice(10).highPrice(10).lowPrice(10).closePrice(10).add();
+        series.barBuilder().openPrice(9).highPrice(9).lowPrice(7).closePrice(8).add();
+        series.barBuilder().openPrice(14).highPrice(18).lowPrice(12).closePrice(15).add();
+        series.barBuilder().openPrice(12).highPrice(12).lowPrice(11).closePrice(11).add();
+        series.barBuilder().openPrice(9).highPrice(10).lowPrice(9).closePrice(9).add();
+        final AtomicInteger failures = new AtomicInteger(1);
+        final CachedIndicator<Num> flaky = new CachedIndicator<>(series) {
+            @Override
+            protected Num calculate(int index) {
+                if (failures.getAndDecrement() > 0) {
+                    markResultTransient();
+                    return NaN.NaN;
+                }
+                return getBarSeries().getBar(index).getHighPrice();
+            }
+
+            @Override
+            public int getCountOfUnstableBars() {
+                return 0;
+            }
+        };
+        final SwingDetector detector = (bars, index, degree) -> index < 4 || flaky.getValue(2).isNaN()
+                ? new SwingDetectorResult(List.of(), List.of())
+                : SwingDetectorResult.fromPivots(List.of(new SwingPivot(2, numOf(18), SwingPivotType.HIGH)), degree);
+        final Pair pair = RecentSwingIndicators.fromDetector(series, detector);
+
+        try {
+            pair.highs().getLatestSwingIndex(4);
+        } catch (CachedIndicator.TransientValueException expected) {
+            // the first scan read a transient value
+        }
+
+        assertThat(pair.highs().getLatestSwingIndex(4)).isEqualTo(2);
     }
 
     @Test
