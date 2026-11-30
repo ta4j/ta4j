@@ -10,6 +10,7 @@ import java.util.Deque;
 import java.util.IdentityHashMap;
 import java.util.Set;
 
+import org.ta4j.core.Bar;
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.Indicator;
 import org.ta4j.core.num.DecimalNum;
@@ -25,8 +26,8 @@ import org.ta4j.core.num.Num;
  * usually rejoins that trajectory within a few bars, so a full pass costs about
  * one source read per bar instead of rescanning the whole prefix for each one.
  * The trajectory is dropped when any series in the source graph changes its
- * history or removes bars, and not kept at all when one of them does not track
- * revisions.
+ * history, removes bars or changes its last bar, and not kept at all when one
+ * of them does not track revisions.
  */
 final class NotificationReplay {
 
@@ -35,12 +36,14 @@ final class NotificationReplay {
         Num next(Num notification, int index);
     }
 
+    private static final int STATE_FIELDS = 11;
+
     private final Indicator<Num> source;
     private BarSeries[] graphSeries;
     private Num[] states;
     private int length;
     private int begin;
-    private long[] revisions;
+    private Object[] graphState;
 
     NotificationReplay(Indicator<Num> source) {
         this.source = source;
@@ -51,12 +54,12 @@ final class NotificationReplay {
      *         {@code [beginIndex, index)} starting from {@code start}
      */
     synchronized Num replay(Num start, int beginIndex, int index, Step step) {
-        long[] currentRevisions = currentRevisions();
+        Object[] currentState = currentState();
         int knownLength = length;
-        if (currentRevisions == null || !Arrays.equals(currentRevisions, revisions) || beginIndex != begin) {
+        if (currentState == null || !Arrays.equals(currentState, graphState) || beginIndex != begin) {
             knownLength = 0;
             length = 0;
-            revisions = currentRevisions;
+            graphState = currentState;
             begin = beginIndex;
         }
         Num state = start;
@@ -86,20 +89,42 @@ final class NotificationReplay {
         length = 0;
     }
 
-    // null when a series in the source graph does not track revisions.
-    private long[] currentRevisions() {
+    // null when a series in the source graph does not track revisions or its last
+    // bar cannot be read.
+    private Object[] currentState() {
         if (graphSeries == null) {
             graphSeries = collectGraphSeries();
         }
-        // Pruning a dependency moves reads of removed indexes without a revision.
-        long[] current = new long[2 * graphSeries.length];
+        Object[] current = new Object[STATE_FIELDS * graphSeries.length];
         for (int i = 0; i < graphSeries.length; i++) {
-            long revision = graphSeries[i].getBarHistoryRevision();
+            BarSeries series = graphSeries[i];
+            long revision = series.getBarHistoryRevision();
             if (revision < 0) {
                 return null;
             }
-            current[2 * i] = revision;
-            current[2 * i + 1] = graphSeries[i].getRemovedBarsCount();
+            int at = STATE_FIELDS * i;
+            current[at] = revision;
+            // Pruning a dependency moves reads of removed indexes without a revision.
+            current[at + 1] = series.getRemovedBarsCount();
+            current[at + 2] = series.getEndIndex();
+            if (series.isEmpty()) {
+                continue;
+            }
+            // A custom bar mutated directly publishes no revision, so its values are
+            // part of the state; the replay may already have stepped past it.
+            Bar bar = series.getLastBar();
+            try {
+                current[at + 3] = bar;
+                current[at + 4] = bar.getTrades();
+                current[at + 5] = bar.getOpenPrice();
+                current[at + 6] = bar.getHighPrice();
+                current[at + 7] = bar.getLowPrice();
+                current[at + 8] = bar.getClosePrice();
+                current[at + 9] = bar.getVolume();
+                current[at + 10] = bar.getAmount();
+            } catch (RuntimeException unreadable) {
+                return null;
+            }
         }
         return current;
     }
