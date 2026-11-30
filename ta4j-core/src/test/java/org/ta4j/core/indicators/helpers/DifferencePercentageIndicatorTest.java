@@ -9,6 +9,8 @@ import static org.assertj.core.api.Assertions.within;
 import org.junit.jupiter.api.Test;
 import org.ta4j.core.num.NaN;
 import org.ta4j.core.indicators.CachedIndicator;
+import java.math.MathContext;
+import java.math.RoundingMode;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.TimeUnit;
@@ -19,6 +21,8 @@ import org.ta4j.core.indicators.AbstractIndicator;
 import org.ta4j.core.indicators.AbstractIndicatorTest;
 import org.ta4j.core.indicators.StochasticIndicator;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
+import org.ta4j.core.num.DecimalNum;
+import org.ta4j.core.num.DecimalNumFactory;
 import org.ta4j.core.num.Num;
 import org.ta4j.core.num.NumFactory;
 
@@ -219,6 +223,42 @@ public class DifferencePercentageIndicatorTest extends AbstractIndicatorTest<Ind
 
         // A full rescan per bar would read about barCount^2 / 2 = 12.5M values.
         assertThat(reads.get()).isLessThan(50L * barCount);
+    }
+
+    @Test
+    public void replayDoesNotRejoinAnEqualValueWithDifferentPrecision() {
+        MathContext lowContext = new MathContext(2, RoundingMode.HALF_UP);
+        MathContext highContext = new MathContext(16, RoundingMode.HALF_UP);
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(DecimalNumFactory.getInstance(highContext))
+                .withData(1, 2, 3, 4, 5)
+                .build();
+        Num[] values = { DecimalNum.valueOf(90, lowContext), DecimalNum.valueOf(95, lowContext),
+                DecimalNum.valueOf(90, lowContext), DecimalNum.valueOf(60, highContext),
+                DecimalNum.valueOf(90, highContext) };
+        Indicator<Num> source = new AbstractIndicator<>(series) {
+            @Override
+            public Num getValue(int index) {
+                return values[index];
+            }
+
+            @Override
+            public int getCountOfUnstableBars() {
+                return 0;
+            }
+        };
+        Num threshold = DecimalNum.valueOf(8, highContext);
+        DifferencePercentageIndicator actual = new DifferencePercentageIndicator(source, threshold);
+        FullReplay expected = new FullReplay(source, threshold);
+        actual.getValue(2);
+        expected.getValue(2);
+        actual.setLastNotification(3);
+        expected.setLastNotification(3);
+        actual.setLastNotification(4);
+        expected.setLastNotification(4);
+
+        Num want = expected.getValue(3);
+        assertThat(want.doubleValue()).isCloseTo(-33.33333333333333, within(1e-12));
+        assertThat(actual.getValue(3).isEqual(want)).as("value %s", actual.getValue(3)).isTrue();
     }
 
     // The replay semantics before the incremental trajectory: every calculation

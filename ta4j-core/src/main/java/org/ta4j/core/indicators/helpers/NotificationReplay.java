@@ -12,6 +12,8 @@ import java.util.Set;
 
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.Indicator;
+import org.ta4j.core.num.DecimalNum;
+import org.ta4j.core.num.DoubleNum;
 import org.ta4j.core.num.Num;
 
 /**
@@ -134,7 +136,22 @@ final class NotificationReplay {
         length = offset + 1;
     }
 
-    private static boolean sameState(Num left, Num right) {
-        return left == right || (left != null && right != null && left.isEqual(right));
+    // Rejoin only when later steps compute identically from either state: equal
+    // values with different precision or rounding can cross a threshold
+    // differently.
+    static boolean sameState(Num left, Num right) {
+        if (left == right) {
+            return true;
+        }
+        if (left == null || right == null || left.getClass() != right.getClass()) {
+            return false;
+        }
+        if (left instanceof DecimalNum leftDecimal && right instanceof DecimalNum rightDecimal) {
+            return leftDecimal.getMathContext().equals(rightDecimal.getMathContext()) && left.isEqual(right);
+        }
+        if (left.getClass() == DoubleNum.class) {
+            return left.isEqual(right);
+        }
+        return false;
     }
 }
