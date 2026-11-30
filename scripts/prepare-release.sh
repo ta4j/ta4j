@@ -6,7 +6,7 @@ set -euo pipefail
 #
 # Responsibilities:
 #   - Validate tools
-#   - Update CHANGELOG.md (move "Unreleased" -> new release section)
+#   - Move Unreleased into the canonical per-release changelog
 #   - Update README.md version references
 #   - Generate standalone release notes file
 #
@@ -63,39 +63,20 @@ text = changelog.read_text()
 today = datetime.date.today().strftime("%Y-%m-%d")
 release_header = f"## {version} ({today})"
 
-# Find the "Unreleased" section
-m = list(re.finditer(r"^##\s*\[?Unreleased\]?", text, re.IGNORECASE | re.MULTILINE))
-if not m:
-    # No Unreleased section → create an empty one
-    sections = f"## Unreleased\n\n- _No changes yet._\n\n{release_header}\n\n_No changes recorded._\n"
-    changelog.write_text(sections)
-    outfile.parent.mkdir(exist_ok=True, parents=True)
-    outfile.write_text(f"{release_header}\n\n_No changes recorded._\n")
-    sys.exit(0)
+# Fail closed instead of dropping historical notes or overwriting an archive.
+if outfile.exists():
+    sys.exit(f"Error: release notes already exist: {outfile}")
+match = re.match(r"^##[ \t]+\[?Unreleased\]?[ \t]*\n", text)
+if not match or re.search(r"^##[ \t]+", text[match.end():], re.MULTILINE):
+    sys.exit("Error: CHANGELOG.md must contain only the Unreleased section")
 
-start = m[0].end()
-# Find next section after Unreleased
-next_sec = list(re.finditer(r"^##\s+", text[start:], re.MULTILINE))
-end = start + (next_sec[0].start() if next_sec else len(text[start:]))
-
-unreleased_block = text[start:end].strip()
-if not unreleased_block:
+unreleased_block = text[match.end():].strip()
+if not unreleased_block or unreleased_block == "- _No changes yet._":
     unreleased_block = "_No notable changes recorded._"
 
-# New changelog structure:
-#   1. Unreleased (reset)
-#   2. New release version section
-#   3. Everything after the old Unreleased section
-
-new_unreleased = "## Unreleased\n\n- _No changes yet._\n\n"
-new_release = f"{release_header}\n\n{unreleased_block}\n\n"
-
-new_text = new_unreleased + new_release + text[end:].lstrip()
-changelog.write_text(new_text)
-
-# Write standalone release notes
 outfile.parent.mkdir(exist_ok=True, parents=True)
 outfile.write_text(f"{release_header}\n\n{unreleased_block}\n")
+changelog.write_text("## Unreleased\n\n- _No changes yet._\n")
 
 PY
 }
@@ -131,6 +112,10 @@ require_readme_sentinels() {
   if [[ $missing -ne 0 ]]; then
     exit 1
   fi
+  if ! grep -Eq '\[!\[Release version\]\(https://img\.shields\.io/badge/Version-[0-9]+\.[0-9]+\.[0-9]+-blue\)\]\(https://github\.com/ta4j/ta4j/releases/tag/[0-9]+\.[0-9]+\.[0-9]+\)' README.md; then
+    echo "Error: missing release version badge" >&2
+    exit 1
+  fi
 }
 
 # -----------------------------------------------------------------------------
@@ -164,6 +149,7 @@ update_readme() {
   export SNAPSHOT_VERSION="$snapshot_version"
 
   perl -0777 -i -pe '
+    s{\[!\[Release version\]\(https://img\.shields\.io/badge/Version-[0-9]+\.[0-9]+\.[0-9]+-blue\)\]\(https://github\.com/ta4j/ta4j/releases/tag/[0-9]+\.[0-9]+\.[0-9]+\)}{[![Release version](https://img.shields.io/badge/Version-$ENV{VERSION}-blue)](https://github.com/ta4j/ta4j/releases/tag/$ENV{VERSION})}g;
     sub bump_version_tags {
       my ($block, $v) = @_;
       $block =~ s{(<version>)[^<]+(</version>)}{$1$v$2}g;

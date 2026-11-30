@@ -82,7 +82,7 @@ Code and docs:
 2. Keep README version references current.
 3. Run `scripts/docs-integrity-check.sh` and resolve failures before preparing a release.
    - This gate verifies canonical docs presence, link validity, command references, and TODO-free user-facing entry docs.
-4. Ensure release notes can be generated cleanly (`release/<version>.md`).
+4. Ensure release notes can be generated cleanly (`release/<version>.md`). `CHANGELOG.md` contains only the pending Unreleased section. Preparation moves it into the versioned file, resets Unreleased, and updates the exact README release badge and dependency versions. Existing versioned notes must never be overwritten by preparation. GitHub Release reads the versioned file from the release tag, not from the evolving default branch.
 5. Confirm release PRs are visible to release owner:
    - release PR must be labeled `release`.
    - release PR is auto-assigned to `RELEASE_OWNER` (default: `TheCookieLab`).
@@ -151,6 +151,7 @@ Secrets and variables:
 
 - `publish-release.yml` uses `-Pproduction-release` to publish the provider's ordinary main, sources, and Javadoc artifacts alongside the other modules. The strict release manifest requires these three provider JARs whenever the selected checkout declares the module in its root reactor: 10 JARs total, including the core tests JAR.
 - `github-release.yml` consumes the same exact manifest. Its workflow-support helper reads the selected release checkout's root POM, so a historical tag without the provider module still expects the original 7 JARs; stray provider outputs do not opt a module into publication.
+- New standard `ta4j-*` reactor modules automatically require their main, sources, and Javadoc JARs. Nonstandard packaging and extra classifiers require an explicit release contract. The independently versioned [ta4j-cli](https://github.com/ta4j/ta4j-cli) is not a reactor module and maintains its own releases.
 - `snapshot.yml` uses `-Psign-snapshots` to publish the provider's ordinary main and sources artifacts through the same deployment. Javadoc attachment is part of `production-release`, not the existing snapshot profile.
 - The exact external snapshot-consumption gate remains parent, core, and examples. Its `mavenConsumable=true` result is not proof that an optional provider or a native classifier was externally resolved, executed, or qualified.
 
