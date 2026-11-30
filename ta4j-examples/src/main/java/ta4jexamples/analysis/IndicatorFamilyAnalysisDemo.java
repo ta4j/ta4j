@@ -59,7 +59,7 @@ import ta4jexamples.datasources.JsonFileBarSeriesDataSource;
  * Shows indicator families splitting as the similarity threshold rises, on
  * weekly S&amp;P 500 data.
  *
- * @since 0.29.1
+ * @since 0.30.2
  */
 public final class IndicatorFamilyAnalysisDemo {
 
@@ -80,7 +80,7 @@ public final class IndicatorFamilyAnalysisDemo {
      * Runs the analysis demo.
      *
      * @param args ignored
-     * @since 0.29.1
+     * @since 0.30.2
      */
     public static void main(String[] args) {
         BarSeries series = loadSeries();

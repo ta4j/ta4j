@@ -14,7 +14,7 @@ import org.ta4j.core.num.Num;
  * Immutable, producer-owned output from {@link IndicatorFamilyManager}. All
  * lists and mappings preserve the manager's canonical order.
  *
- * @since 0.29.1
+ * @since 0.30.2
  */
 public final class IndicatorFamilyResult {
     private final Num similarityThreshold;
@@ -34,7 +34,7 @@ public final class IndicatorFamilyResult {
 
     /**
      * @return threshold enforced for every internal family pair.
-     * @since 0.29.1
+     * @since 0.30.2
      */
     public Num similarityThreshold() {
         return similarityThreshold;
@@ -43,7 +43,7 @@ public final class IndicatorFamilyResult {
     /**
      * @return first index where all pair metrics are stable, capped at
      *         {@link Integer#MAX_VALUE}
-     * @since 0.29.1
+     * @since 0.30.2
      */
     public int stableIndex() {
         return stableIndex;
@@ -51,7 +51,7 @@ public final class IndicatorFamilyResult {
 
     /**
      * @return indicator-to-family mapping.
-     * @since 0.29.1
+     * @since 0.30.2
      */
     public Map<String, String> familyByIndicator() {
         return familyByIndicator;
@@ -59,7 +59,7 @@ public final class IndicatorFamilyResult {
 
     /**
      * @return families in canonical order.
-     * @since 0.29.1
+     * @since 0.30.2
      */
     public List<Family> families() {
         return families;
@@ -67,7 +67,7 @@ public final class IndicatorFamilyResult {
 
     /**
      * @return pairs in canonical name order, including unavailable measurements.
-     * @since 0.29.1
+     * @since 0.30.2
      */
     public List<PairSimilarity> pairSimilarities() {
         return pairSimilarities;
@@ -96,7 +96,7 @@ public final class IndicatorFamilyResult {
     /**
      * One family of similar indicators.
      *
-     * @since 0.29.1
+     * @since 0.30.2
      */
     public static final class Family {
         private final String familyId;
@@ -116,7 +116,7 @@ public final class IndicatorFamilyResult {
 
         /**
          * @return deterministic family identifier.
-         * @since 0.29.1
+         * @since 0.30.2
          */
         public String familyId() {
             return familyId;
@@ -124,7 +124,7 @@ public final class IndicatorFamilyResult {
 
         /**
          * @return members in canonical name order.
-         * @since 0.29.1
+         * @since 0.30.2
          */
         public List<String> indicatorNames() {
             return indicatorNames;
@@ -133,7 +133,7 @@ public final class IndicatorFamilyResult {
         /**
          * @return member with strongest mean internal score; canonical name breaks
          *         ties.
-         * @since 0.29.1
+         * @since 0.30.2
          */
         public String representativeIndicatorName() {
             return representativeIndicatorName;
@@ -141,7 +141,7 @@ public final class IndicatorFamilyResult {
 
         /**
          * @return mean internal pair score; one for singletons.
-         * @since 0.29.1
+         * @since 0.30.2
          */
         public Num averageInternalSimilarity() {
             return averageInternalSimilarity;
@@ -150,7 +150,7 @@ public final class IndicatorFamilyResult {
         /**
          * @return weakest internal pair score, at least the threshold; one for
          *         singletons.
-         * @since 0.29.1
+         * @since 0.30.2
          */
         public Num minimumInternalSimilarity() {
             return minimumInternalSimilarity;
@@ -182,7 +182,7 @@ public final class IndicatorFamilyResult {
     /**
      * One pair measurement.
      *
-     * @since 0.29.1
+     * @since 0.30.2
      */
     public static final class PairSimilarity {
         private final String firstIndicatorName;
@@ -209,7 +209,7 @@ public final class IndicatorFamilyResult {
 
         /**
          * @return first canonical pair name.
-         * @since 0.29.1
+         * @since 0.30.2
          */
         public String firstIndicatorName() {
             return firstIndicatorName;
@@ -217,7 +217,7 @@ public final class IndicatorFamilyResult {
 
         /**
          * @return second canonical pair name.
-         * @since 0.29.1
+         * @since 0.30.2
          */
         public String secondIndicatorName() {
             return secondIndicatorName;
@@ -225,7 +225,7 @@ public final class IndicatorFamilyResult {
 
         /**
          * @return mean absolute score in [0, 1], or NaN when sampleCount is zero.
-         * @since 0.29.1
+         * @since 0.30.2
          */
         public Num similarity() {
             return similarity;
@@ -233,7 +233,7 @@ public final class IndicatorFamilyResult {
 
         /**
          * @return mean signed score, or NaN when unavailable.
-         * @since 0.29.1
+         * @since 0.30.2
          */
         public Num signedAverageSimilarity() {
             return signedAverageSimilarity;
@@ -241,7 +241,7 @@ public final class IndicatorFamilyResult {
 
         /**
          * @return latest valid signed score, or NaN when unavailable.
-         * @since 0.29.1
+         * @since 0.30.2
          */
         public Num latestSignedSimilarity() {
             return latestSignedSimilarity;
@@ -249,7 +249,7 @@ public final class IndicatorFamilyResult {
 
         /**
          * @return number of valid observed scores.
-         * @since 0.29.1
+         * @since 0.30.2
          */
         public int sampleCount() {
             return sampleCount;
@@ -257,7 +257,7 @@ public final class IndicatorFamilyResult {
 
         /**
          * @return minimum observed signed score, or NaN when unavailable.
-         * @since 0.29.1
+         * @since 0.30.2
          */
         public Num minimumSignedSimilarity() {
             return minimumSignedSimilarity;
@@ -265,7 +265,7 @@ public final class IndicatorFamilyResult {
 
         /**
          * @return maximum observed signed score, or NaN when unavailable.
-         * @since 0.29.1
+         * @since 0.30.2
          */
         public Num maximumSignedSimilarity() {
             return maximumSignedSimilarity;
