@@ -7,6 +7,7 @@ import java.util.Objects;
 import org.ta4j.core.Position;
 import org.ta4j.core.Trade;
 import org.ta4j.core.Trade.TradeType;
+import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.Num;
 
 /**
@@ -18,10 +19,12 @@ import org.ta4j.core.num.Num;
  *
  * <p>
  * A closed position uses its actual exit index. An open position uses the
- * supplied observation index and requires that overload. The price/amount
- * overload returns zero because it cannot determine a holding duration. These
- * legacy conventions are preserved. Calendar/mark-based borrowing requires an
- * explicitly supplied cost model with the relevant historical inputs.
+ * supplied observation index and incurs no cost before its entry. Before entry
+ * and for sides outside this model's applicability, a known entry price or
+ * amount supplies the numeric zero independently of recorded transaction fees.
+ * The price/amount overload returns zero because it cannot determine a holding
+ * duration. Calendar/mark-based borrowing requires an explicitly supplied cost
+ * model with the relevant historical inputs.
  *
  * <p>
  * By default borrowing costs apply to short positions only, preserving the
@@ -71,6 +74,7 @@ public class LinearBorrowingCostModel implements CostModel {
      * short positions only.
      *
      * @param feePerPeriod the coefficient (e.g. 0.0001 for 1bp per period)
+     * @throws IllegalArgumentException if {@code feePerPeriod} is not finite
      */
     public LinearBorrowingCostModel(double feePerPeriod) {
         this(feePerPeriod, Applicability.SHORT_ONLY);
@@ -81,11 +85,26 @@ public class LinearBorrowingCostModel implements CostModel {
      *
      * @param feePerPeriod  the coefficient (e.g. 0.0001 for 1bp per period)
      * @param applicability which position sides incur borrowing costs
+     * @throws IllegalArgumentException if {@code feePerPeriod} is not finite
      * @since 0.23.1
      */
     public LinearBorrowingCostModel(double feePerPeriod, Applicability applicability) {
-        this.feePerPeriod = feePerPeriod;
-        this.applicability = Objects.requireNonNull(applicability, "applicability must not be null");
+        this(new Config(feePerPeriod, applicability));
+    }
+
+    private LinearBorrowingCostModel(Config config) {
+        this.feePerPeriod = config.feePerPeriod();
+        this.applicability = config.applicability();
+    }
+
+    private record Config(double feePerPeriod, Applicability applicability) {
+
+        private Config {
+            if (!Double.isFinite(feePerPeriod)) {
+                throw new IllegalArgumentException("feePerPeriod must be finite");
+            }
+            Objects.requireNonNull(applicability, "applicability must not be null");
+        }
     }
 
     /**
@@ -106,7 +125,7 @@ public class LinearBorrowingCostModel implements CostModel {
             throw new IllegalArgumentException(
                     "Position is not closed. Final index of observation needs to be provided.");
         }
-        return calculate(position, position.getExit().getIndex());
+        return position.isNew() ? NaN.NaN : calculate(position, position.getExit().getIndex());
     }
 
     /**
@@ -115,14 +134,24 @@ public class LinearBorrowingCostModel implements CostModel {
     @Override
     public Num calculate(Position position, int currentIndex) {
         Trade entryTrade = position.getEntry();
+        if (entryTrade == null) {
+            return NaN.NaN;
+        }
         Trade exitTrade = position.getExit();
-        Num borrowingCost = position.getEntry().getNetPrice().getNumFactory().zero();
+        Num zeroSource = entryTrade.getPricePerAsset();
+        if (Num.isNaNOrNull(zeroSource)) {
+            zeroSource = entryTrade.getAmount();
+        }
+        Num borrowingCost = Num.isNaNOrNull(zeroSource) ? NaN.NaN : zeroSource.getNumFactory().zero();
 
-        if (entryTrade != null && entryTrade.getAmount() != null && appliesTo(entryTrade.getType())) {
+        if (entryTrade.getAmount() != null && appliesTo(entryTrade.getType())) {
             int tradingPeriods = 0;
             if (position.isClosed()) {
                 tradingPeriods = exitTrade.getIndex() - entryTrade.getIndex();
             } else if (position.isOpened()) {
+                if (currentIndex < entryTrade.getIndex()) {
+                    return borrowingCost;
+                }
                 tradingPeriods = currentIndex - entryTrade.getIndex();
             }
             borrowingCost = getHoldingCostForPeriods(tradingPeriods, position.getEntry().getValue());

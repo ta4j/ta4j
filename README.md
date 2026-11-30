@@ -39,7 +39,7 @@ ta4j requires **Java 25+**. Most applications need only `ta4j-core`:
 <dependency>
   <groupId>org.ta4j</groupId>
   <artifactId>ta4j-core</artifactId>
-  <version>0.29.0</version>
+  <version>0.30.1</version>
 </dependency>
 ```
 
@@ -65,7 +65,7 @@ Snapshot builds are published through the Sonatype Central snapshot repository:
 <dependency>
   <groupId>org.ta4j</groupId>
   <artifactId>ta4j-core</artifactId>
-  <version>0.29.1-SNAPSHOT</version>
+  <version>0.30.2-SNAPSHOT</version>
 </dependency>
 ```
 
@@ -79,7 +79,7 @@ Stable examples artifact:
 <dependency>
   <groupId>org.ta4j</groupId>
   <artifactId>ta4j-examples</artifactId>
-  <version>0.29.0</version>
+  <version>0.30.1</version>
 </dependency>
 ```
 
@@ -93,7 +93,7 @@ Snapshot examples artifact:
 <dependency>
   <groupId>org.ta4j</groupId>
   <artifactId>ta4j-examples</artifactId>
-  <version>0.29.1-SNAPSHOT</version>
+  <version>0.30.2-SNAPSHOT</version>
 </dependency>
 ```
 
@@ -386,6 +386,10 @@ LOG.info("Output: {}", strategyJson);
 <!-- END_SNIPPET: serialize-strategy -->
 
 Restore supported components with `Indicator.fromJson(series, json)` and `Strategy.fromJson(series, json)`. See [migration and version compatibility](https://ta4j.github.io/ta4j-wiki/Migration-and-Version-Compatibility.html) before persisting descriptors across releases.
+
+When restoring nested rules, a component that cannot be resolved may rule out a
+constructor. Linkage failures and runtime failures such as
+`NullPointerException` are not treated as constructor mismatches.
 
 </details>
 

@@ -620,8 +620,6 @@ public final class AccelerationRuntime {
      * @param estimatedScalarNanos    scalar-baseline estimate for the crossover
      *                                comparison, non-positive when unknown
      * @param peakDeviceBytesEstimate declared peak device memory in bytes
-     * @throws IllegalArgumentException if the range, output width, peak estimate or
-     *                                  determinism/tolerance pairing is invalid
      * @since 0.27.1
      */
     public record KernelRequest(Operation operation, int fromInclusive, int toInclusive, int outputsPerIndex,
@@ -630,6 +628,8 @@ public final class AccelerationRuntime {
         /**
          * Validates and defensively copies a kernel request.
          *
+         * @throws IllegalArgumentException if the range, output width, peak estimate or
+         *                                  determinism/tolerance pairing is invalid
          * @since 0.27.1
          */
         public KernelRequest {
