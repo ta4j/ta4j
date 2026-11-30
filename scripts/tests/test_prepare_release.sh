@@ -82,7 +82,7 @@ test_basic_flow() {
 EOF
 
   cat > README.md <<'EOF'
-[![Release version](https://img.shields.io/badge/Version-0.0.1-blue)](https://github.com/ta4j/ta4j/releases/tag/0.0.1)
+[![Release version](https://img.shields.io/github/v/release/ta4j/ta4j?display_name=tag&color=blue&label=Version)](https://github.com/ta4j/ta4j/releases/latest)
 <!-- TA4J_VERSION_BLOCK:core:stable:begin -->
 <dependency>
   <artifactId>ta4j-core</artifactId>
@@ -129,8 +129,10 @@ EOF
 
   expect_file_contains README.md "<version>1.3.0</version>" "README version should be updated"
   expect_file_contains README.md "<version>1.3.1-SNAPSHOT</version>" "README snapshot version should be incremented and preserved"
-  expect_file_contains README.md "https://img.shields.io/badge/Version-1.3.0-blue" "badge should change to exact release version"
-  expect_file_contains README.md "https://github.com/ta4j/ta4j/releases/tag/1.3.0" "badge should link to exact release"
+  expect_file_contains README.md '[![Release version](https://img.shields.io/github/v/release/ta4j/ta4j?display_name=tag&color=blue&label=Version)](https://github.com/ta4j/ta4j/releases/latest)' "badge must remain bound to published releases during candidate preparation"
+  if grep -Fq 'releases/tag/1.3.0' README.md || grep -Fq 'badge/Version-1.3.0' README.md; then
+    fail "a prepared candidate must not change the published version badge"
+  fi
   cp release/1.3.0.md original-notes.md
   if scripts/prepare-release.sh 1.3.0 >/dev/null 2>&1; then
     fail "existing release notes must not be overwritten"
@@ -155,7 +157,7 @@ test_missing_unreleased() {
 EOF
 
   cat > README.md <<'EOF'
-[![Release version](https://img.shields.io/badge/Version-0.0.1-blue)](https://github.com/ta4j/ta4j/releases/tag/0.0.1)
+[![Release version](https://img.shields.io/github/v/release/ta4j/ta4j?display_name=tag&color=blue&label=Version)](https://github.com/ta4j/ta4j/releases/latest)
 <!-- TA4J_VERSION_BLOCK:core:stable:begin -->
 <version>0.0.1</version>
 <!-- TA4J_VERSION_BLOCK:core:stable:end -->
@@ -189,7 +191,7 @@ test_empty_changelog() {
 
   printf '## Unreleased\n' > CHANGELOG.md
   cat > README.md <<'EOF'
-[![Release version](https://img.shields.io/badge/Version-0.0.1-blue)](https://github.com/ta4j/ta4j/releases/tag/0.0.1)
+[![Release version](https://img.shields.io/github/v/release/ta4j/ta4j?display_name=tag&color=blue&label=Version)](https://github.com/ta4j/ta4j/releases/latest)
 <!-- TA4J_VERSION_BLOCK:core:stable:begin -->
 <version>0.0.1</version>
 <!-- TA4J_VERSION_BLOCK:core:stable:end -->
@@ -229,7 +231,7 @@ test_snapshot_patch_increment() {
 EOF
 
   cat > README.md <<'EOF'
-[![Release version](https://img.shields.io/badge/Version-0.0.1-blue)](https://github.com/ta4j/ta4j/releases/tag/0.0.1)
+[![Release version](https://img.shields.io/github/v/release/ta4j/ta4j?display_name=tag&color=blue&label=Version)](https://github.com/ta4j/ta4j/releases/latest)
 <!-- TA4J_VERSION_BLOCK:core:stable:begin -->
 <dependency>
   <artifactId>ta4j-core</artifactId>
@@ -283,7 +285,7 @@ test_missing_readme_sentinel() {
 EOF
 
   cat > README.md <<'EOF'
-[![Release version](https://img.shields.io/badge/Version-0.0.1-blue)](https://github.com/ta4j/ta4j/releases/tag/0.0.1)
+[![Release version](https://img.shields.io/github/v/release/ta4j/ta4j?display_name=tag&color=blue&label=Version)](https://github.com/ta4j/ta4j/releases/latest)
 <!-- TA4J_VERSION_BLOCK:core:stable:begin -->
 <version>0.1</version>
 <!-- TA4J_VERSION_BLOCK:core:stable:end -->
@@ -312,7 +314,7 @@ test_invalid_release_version() {
 EOF
 
   cat > README.md <<'EOF'
-[![Release version](https://img.shields.io/badge/Version-0.0.1-blue)](https://github.com/ta4j/ta4j/releases/tag/0.0.1)
+[![Release version](https://img.shields.io/github/v/release/ta4j/ta4j?display_name=tag&color=blue&label=Version)](https://github.com/ta4j/ta4j/releases/latest)
 <!-- TA4J_VERSION_BLOCK:core:stable:begin -->
 <version>0.1</version>
 <!-- TA4J_VERSION_BLOCK:core:stable:end -->

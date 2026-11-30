@@ -112,7 +112,7 @@ require_readme_sentinels() {
   if [[ $missing -ne 0 ]]; then
     exit 1
   fi
-  if ! grep -Eq '\[!\[Release version\]\(https://img\.shields\.io/badge/Version-[0-9]+\.[0-9]+\.[0-9]+-blue\)\]\(https://github\.com/ta4j/ta4j/releases/tag/[0-9]+\.[0-9]+\.[0-9]+\)' README.md; then
+  if ! grep -Fq '[![Release version](https://img.shields.io/github/v/release/ta4j/ta4j?display_name=tag&color=blue&label=Version)](https://github.com/ta4j/ta4j/releases/latest)' README.md; then
     echo "Error: missing release version badge" >&2
     exit 1
   fi
@@ -149,7 +149,6 @@ update_readme() {
   export SNAPSHOT_VERSION="$snapshot_version"
 
   perl -0777 -i -pe '
-    s{\[!\[Release version\]\(https://img\.shields\.io/badge/Version-[0-9]+\.[0-9]+\.[0-9]+-blue\)\]\(https://github\.com/ta4j/ta4j/releases/tag/[0-9]+\.[0-9]+\.[0-9]+\)}{[![Release version](https://img.shields.io/badge/Version-$ENV{VERSION}-blue)](https://github.com/ta4j/ta4j/releases/tag/$ENV{VERSION})}g;
     sub bump_version_tags {
       my ($block, $v) = @_;
       $block =~ s{(<version>)[^<]+(</version>)}{$1$v$2}g;

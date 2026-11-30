@@ -82,7 +82,7 @@ Code and docs:
 2. Keep README version references current.
 3. Run `scripts/docs-integrity-check.sh` and resolve failures before preparing a release.
    - This gate verifies canonical docs presence, link validity, command references, and TODO-free user-facing entry docs.
-4. Ensure release notes can be generated cleanly (`release/<version>.md`). `CHANGELOG.md` contains only the pending Unreleased section. Preparation moves it into the versioned file, resets Unreleased, and updates the exact README release badge and dependency versions. Existing versioned notes must never be overwritten by preparation. GitHub Release reads the versioned file from the release tag, not from the evolving default branch.
+4. Ensure release notes can be generated cleanly (`release/<version>.md`). `CHANGELOG.md` contains only the pending Unreleased section. Preparation moves it into the versioned file, resets Unreleased, and updates README dependency versions. The README badge follows the latest published GitHub release and preparation leaves it unchanged, even when a candidate fails publication. Existing versioned notes must never be overwritten by preparation. GitHub Release reads the versioned file from the release tag, not from the evolving default branch.
 5. Confirm release PRs are visible to release owner:
    - release PR must be labeled `release`.
    - release PR is auto-assigned to `RELEASE_OWNER` (default: `TheCookieLab`).
