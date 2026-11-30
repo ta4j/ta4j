@@ -1754,7 +1754,7 @@ public abstract class CachedIndicator<T> extends AbstractIndicator<T> {
      */
     static final class TransientScope {
         private int depth;
-        private boolean tainted;
+        boolean tainted;
         private boolean retriesExhausted;
         private Map<CachedIndicator<?>, Map<Integer, Object>> values;
         // Entries in creation order; depths never decrease along the list because

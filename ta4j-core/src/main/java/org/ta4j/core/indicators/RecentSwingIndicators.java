@@ -613,8 +613,18 @@ public final class RecentSwingIndicators {
                 // cannot label stale pivots with the new revision.
                 final PivotMemo computed = new PivotMemo(clampedIndex, series.getBarHistoryRevision(),
                         series.getBeginIndex(), series.getEndIndex(), TerminalBar.capture(series), null);
-                result = calculate(clampedIndex);
-                if (computed.matches(series, clampedIndex)) {
+                final TransientScope scope = enterTransientScope();
+                final boolean outerTainted = scope.tainted;
+                scope.tainted = false;
+                final boolean tainted;
+                try {
+                    result = calculate(clampedIndex);
+                } finally {
+                    tainted = scope.tainted;
+                    scope.tainted = outerTainted || tainted;
+                    exitTransientScope(scope);
+                }
+                if (!tainted && computed.matches(series, clampedIndex)) {
                     final PivotMemo published = computed.withPivots(result);
                     if (atEnd) {
                         endMemo = published;
