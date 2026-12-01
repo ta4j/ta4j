@@ -1,0 +1,524 @@
+#!/usr/bin/env python3
+"""Route ta4j correctness events and apply scoped, idempotent GitHub actions."""
+
+import argparse
+import base64
+import hashlib
+from html import escape
+import io
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+from urllib.parse import quote, urlencode
+import zipfile
+
+REPO = "ta4j/ta4j"
+RELAY = ".github/workflows/codex-watch-events.yml"
+STATE = "automation/codex-watch-state"
+FIX_PREFIX = "automation/codex-watch-fixes/"
+SHA = re.compile(r"[0-9a-f]{40}\Z")
+ROOT = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+){0,9}\Z")
+JAVA = re.compile(r"ta4j-(?:core|examples)/src/(?:main|test)/java/(?:[A-Za-z0-9_]+/)*[A-Za-z0-9_]+\.java\Z")
+EVENTS = {"opened", "synchronize", "reopened", "ready_for_review", "edited", "closed"}
+SLICE = 8
+COMMIT = """
+mutation($input:CreateCommitOnBranchInput!) {
+  createCommitOnBranch(input:$input) { commit { oid signature { isValid } } }
+}
+"""
+
+
+class GitHubError(RuntimeError):
+    pass
+
+
+class SignatureError(GitHubError):
+    pass
+
+
+def gh(path, payload=None, pages=False, method=None, missing=False):
+    cmd = ["gh", "api", path]
+    if pages:
+        cmd += ["--paginate", "--slurp"]
+    if method:
+        cmd += ["--method", method]
+    data = None
+    if payload is not None:
+        cmd += ["--method", method or "POST", "--input", "-"] if not method else ["--input", "-"]
+        data = json.dumps(payload)
+    process = subprocess.run(cmd, input=data, capture_output=True, text=True, check=False)
+    if process.returncode:
+        if missing and re.search(r"\(HTTP 404\)", process.stderr):
+            return None
+        raise GitHubError(f"GitHub request failed ({process.stderr.strip()[:350]})")
+    return json.loads(process.stdout) if process.stdout.strip() else None
+
+
+def api(path, **kwargs):
+    return gh(f"repos/{REPO}/{path}", **kwargs)
+
+
+def rows(path):
+    return [item for page in api(path, pages=True) for item in page]
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, ensure_ascii=True, sort_keys=True).encode()).hexdigest()
+
+
+def ref(branch):
+    result = api(f"git/ref/heads/{quote(branch, safe='/')}", missing=True)
+    return result["object"]["sha"] if result else None
+
+
+def file_at(path, revision, missing=False):
+    result = api(f"contents/{quote(path, safe='/')}?ref={quote(revision, safe='')}", missing=missing)
+    if result is None:
+        return None
+    return base64.b64decode(result["content"]).decode()
+
+
+def pr(number):
+    if type(number) is not int or number < 1:
+        raise ValueError("Invalid PR number")
+    item = api(f"pulls/{number}")
+    if item["base"]["repo"]["full_name"] != REPO:
+        raise ValueError("Unexpected base repository")
+    return item
+
+
+def facts(item):
+    return {
+        "number": item["number"], "head": item["head"]["sha"],
+        "base": item["base"]["sha"], "base_ref": item["base"]["ref"],
+        "state": "merged" if item.get("merged") or item.get("merged_at") else item["state"],
+        "draft": item["draft"], "head_repo": (item["head"].get("repo") or {}).get("id"),
+        "head_ref": item["head"]["ref"],
+    }
+
+
+def from_relay(run, signal, item):
+    """Use a relay artifact only as a hint tied to GitHub's own run and PR."""
+    current = facts(item)
+    source_repo = (run.get("head_repository") or {}).get("id")
+    return (run["event"] == "pull_request" and run["conclusion"] == "success"
+            and run["path"].split("@", 1)[0] == RELAY
+            and signal["action"] in EVENTS and current["number"] == signal["pr"]
+            and SHA.fullmatch(signal["head"]) is not None
+            and signal["head"] == run["head_sha"] == current["head"]
+            and current["head_repo"] == source_repo
+            and current["head_ref"] == run["head_branch"])
+
+
+def relay_signal(run):
+    if (run["event"] != "pull_request" or run["conclusion"] != "success"
+            or run["path"].split("@", 1)[0] != RELAY):
+        return None
+    artifacts = api(f"actions/runs/{int(run['id'])}/artifacts?name=codex-pr-signal")["artifacts"]
+    if len(artifacts) != 1 or artifacts[0]["expired"] or artifacts[0]["size_in_bytes"] > 4096:
+        return None
+    data = subprocess.check_output(["gh", "api", f"repos/{REPO}/actions/artifacts/{int(artifacts[0]['id'])}/zip"], timeout=20)
+    if len(data) > 4096:
+        return None
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            entries = archive.infolist()
+            if len(entries) != 1 or entries[0].filename != "signal.json" or entries[0].file_size > 1024:
+                return None
+            signal = json.loads(archive.read(entries[0]))
+    except (ValueError, zipfile.BadZipFile, RuntimeError):
+        return None
+    if (not isinstance(signal, dict) or set(signal) != {"pr", "head", "action"}
+            or type(signal["pr"]) is not int or signal["pr"] < 1
+            or not isinstance(signal["head"], str) or not SHA.fullmatch(signal["head"])
+            or not isinstance(signal["action"], str) or signal["action"] not in EVENTS
+            or signal["head"] != run["head_sha"]):
+        return None
+    return signal
+
+
+def old_state(number):
+    state = ref(STATE)
+    data = file_at(f"pr/{number}.json", state, missing=True) if state else None
+    return json.loads(data) if data else {}
+
+
+def graph_commit(branch, expected, title, files):
+    additions = [{"path": path, "contents": base64.b64encode(contents.encode()).decode()}
+                 for path, contents in files.items()]
+    data = gh("graphql", payload={"query": COMMIT, "variables": {"input": {
+        "branch": {"repositoryNameWithOwner": REPO, "branchName": branch},
+        "expectedHeadOid": expected, "message": {"headline": title},
+        "fileChanges": {"additions": additions},
+    }}})
+    commit = data["data"]["createCommitOnBranch"]["commit"]
+    if not (commit["signature"] or {}).get("isValid"):
+        raise SignatureError("GitHub did not verify the signature")
+    return commit["oid"]
+
+
+def create_ref(branch, start):
+    try:
+        api("git/refs", payload={"ref": f"refs/heads/{branch}", "sha": start})
+    except GitHubError:
+        if not ref(branch):
+            raise
+
+
+def save_state(number, record):
+    path = f"pr/{number}.json"
+    if not ref(STATE):
+        create_ref(STATE, ref("master"))
+    for attempt in range(5):
+        cursor = ref(STATE)
+        try:
+            graph_commit(STATE, cursor, f"Checkpoint ta4j PR #{number}",
+                         {path: json.dumps(record, separators=(",", ":"), sort_keys=True) + "\n"})
+            return
+        except SignatureError:
+            raise
+        except GitHubError:
+            if ref(STATE) == cursor or attempt == 4:
+                raise
+
+
+def fingerprints(changes):
+    return {f["filename"]: digest([f["sha"], f["status"], f.get("previous_filename"), f.get("patch")])
+            for f in changes}
+
+
+def base_dependencies(prior, base):
+    if prior.get("base") == base:
+        return prior.get("dependencies", {})
+    return {path: digest(file_at(path, base, missing=True)) for path in prior.get("dependencies", {})}
+
+
+def pending_files(manifest, prior, deps, base_ref):
+    if (prior.get("base_ref") != base_ref
+            or deps != prior.get("dependencies", {})):
+        return list(manifest)
+    covered = prior.get("covered", {})
+    return [path for path, version in manifest.items() if covered.get(path) != version]
+
+
+def seed_data():
+    return json.loads(Path(".github/codex-watch-baseline.json").read_text())
+
+
+def reconcile_candidates():
+    seeds = seed_data()
+    recent = api("pulls?state=closed&sort=updated&direction=desc&per_page=25")
+    open_prs = rows("pulls?state=open&per_page=100")
+    items = {item["number"]: facts(item) for item in recent + open_prs}
+    for number in map(int, seeds):
+        if number not in items:
+            items[number] = facts(pr(number))
+    selected = []
+    for number, item in items.items():
+        if item["head_ref"].startswith(FIX_PREFIX):
+            continue
+        state = old_state(number)
+        if item["state"] != "open" and number not in map(int, seeds) and not state:
+            continue
+        if (not state.get("complete") or any(state.get(key) != item[key]
+                                             for key in ("head", "base", "base_ref", "state", "draft"))):
+            selected.append((state.get("run", 0), number))
+    return [number for _, number in sorted(selected)[:3]]
+
+
+def prepare(item, direction):
+    current = facts(item)
+    number = current["number"]
+    if current["head_ref"].startswith(FIX_PREFIX):
+        return None
+    prior = old_state(number)
+    if direction == "remediation":
+        dispositions = correction_dispositions(prior.get("links", {}))
+        if not prior or prior.get("dispositions", {}) == dispositions:
+            return None
+        return {"pr": current, "prior": prior, "probe": False, "dispositions": dispositions}
+    if direction == "edited" and prior.get("head") == current["head"] and prior.get("base_ref") == current["base_ref"]:
+        return None
+    same_snapshot = all(prior.get(key) == current[key]
+                        for key in ("head", "base", "base_ref", "state", "draft"))
+    if same_snapshot and (prior.get("complete") or direction != "reconcile"):
+        return None
+    merged_or_closed = current["state"] != "open"
+    if merged_or_closed and prior.get("state") == current["state"] and not prior.get("links") and not prior.get("retry"):
+        return None
+    if merged_or_closed and not prior.get("links") and not prior.get("retry") and str(number) not in seed_data():
+        return None
+    changes = [] if merged_or_closed else rows(f"pulls/{number}/files?per_page=100")
+    manifest = fingerprints(changes)
+    dependencies = base_dependencies(prior, current["base"])
+    if prior.get("base") != current["base"] and prior.get("base_ref") == current["base_ref"] and not dependencies and prior.get("covered"):
+        # The previous review supplied no dependency evidence for this base transition.
+        dependencies = {"pom.xml": digest(file_at("pom.xml", current["base"], missing=True))}
+    todo = pending_files(manifest, prior, dependencies, current["base_ref"])
+    attempted = prior.get("attempted", {})
+    todo.sort(key=lambda path: attempted.get(path) == manifest[path])
+    selected = set(todo[:SLICE])
+    covered = {path: manifest[path] for path in manifest if path not in todo}
+    complete = bool(merged_or_closed or (not todo and len(changes) < 3000))
+    if not todo and not merged_or_closed and prior.get("draft") == current["draft"]:
+        return {"pr": current, "prior": prior, "covered": covered, "dependencies": dependencies,
+                "complete": complete, "manifest": manifest, "probe": False}
+    reviews = rows(f"pulls/{number}/reviews?per_page=100")
+    comments = rows(f"pulls/{number}/comments?per_page=100")
+    approved = any(review["state"] == "APPROVED" and review["commit_id"] == current["head"]
+                   and review["author_association"] in {"OWNER", "MEMBER", "COLLABORATOR"} for review in reviews)
+    entries = [dict(metadata, patch=(metadata.get("patch") or "")[:12000],
+                    patch_complete=bool(metadata.get("patch")) and len(metadata["patch"]) <= 12000)
+               for metadata in changes if metadata["filename"] in selected]
+    related = related_evidence(number)
+    return {
+        "pr": current, "prior": prior, "manifest": manifest, "covered": covered,
+        "dependencies": dependencies, "complete": complete, "capped": len(changes) >= 3000,
+        "probe": bool(entries or merged_or_closed or prior.get("draft") != current["draft"]),
+        "master": ref("master"), "maintainer": item["author_association"] in {"OWNER", "MEMBER"}
+        or item["user"]["login"] == "TheCookieLab", "approved": approved,
+        "changes": entries, "seed": seed_data().get(str(number), {}), "related": related,
+        "reviews": [{k: x.get(k) for k in ("html_url", "state", "commit_id", "body")}
+                    | {"body": (x.get("body") or "")[:1800]} for x in reviews[-12:]],
+        "comments": [{k: x.get(k) for k in ("html_url", "path", "line")}
+                     | {"body": (x.get("body") or "")[:1500]} for x in comments[-12:]],
+    }
+
+
+def related_evidence(number):
+    query = """
+    query($number:Int!) {
+      repository(owner:"ta4j",name:"ta4j") { pullRequest(number:$number) {
+        reviewThreads(first:24) { nodes { isResolved comments(first:1) {
+          nodes { path url }
+        } } }
+        timelineItems(last:20,itemTypes:[CROSS_REFERENCED_EVENT]) { nodes {
+          ... on CrossReferencedEvent { source { ... on PullRequest {
+            number url title state headRefOid repository { nameWithOwner }
+          } } }
+        } }
+      } }
+    }
+    """
+    result = gh("graphql", payload={"query": query, "variables": {"number": number}})
+    entry = result["data"]["repository"]["pullRequest"]
+    return {"threads": entry["reviewThreads"]["nodes"],
+            "linked_prs": [node["source"] for node in entry["timelineItems"]["nodes"]
+                           if (node.get("source") or {}).get("repository", {}).get("nameWithOwner") == REPO]}
+
+
+def review_body(result):
+    finding = result["finding"]
+    return "\n\n".join([f"[{finding['severity']}] {finding['problem']}", f"Trigger: {finding['trigger']}",
+                       f"Expected: {finding['expected']}", f"Actual: {finding['actual']}",
+                       f"Impact: {finding['impact']}", f"Correction: {finding['correction']}",
+                       f"JUnit regression: {finding['regression']}"])
+
+
+def changed_right_line(patch, line):
+    right = None
+    for row in patch.splitlines():
+        if row.startswith("@@"):
+            match = re.search(r" \+(\d+)(?:,\d+)? @@", row)
+            right = int(match[1]) if match else None
+        elif right is not None and row.startswith(("+", " ")):
+            if row.startswith("+") and right == line:
+                return True
+            right += 1
+    return False
+
+
+def review(number, head, result, changes):
+    marker = f"<!-- ta4j-codex-watch:{result['root']} -->"
+    for old in rows(f"pulls/{number}/reviews?per_page=100"):
+        if old["user"]["login"] == "github-actions[bot]" and marker in (old.get("body") or ""):
+            return old["html_url"]
+    body = review_body(result)
+    details = {"commit_id": head, "event": "COMMENT", "body": f"{body}\\n\\n{marker}"}
+    finding = result["finding"]
+    for change in changes:
+        if change["filename"] == finding["path"] and changed_right_line(change["patch"], finding["line"]):
+            details["body"] = marker
+            details["comments"] = [{"path": finding["path"], "line": finding["line"],
+                                    "side": "RIGHT", "body": body}]
+            break
+    return api(f"pulls/{number}/reviews", payload=details)["html_url"]
+
+
+def correction(record, result):
+    number = record["pr"]["number"]
+    base = record["master"]
+    root = result["root"]
+    branch = f"{FIX_PREFIX}pr-{number}-{root}"
+    open_prs = api("pulls?" + urlencode({"state": "open", "head": f"ta4j:{branch}"}))
+    if open_prs:
+        return open_prs[0]["html_url"]
+    brief = result["finding"]["problem"].splitlines()[0][:65]
+    if ref("master") != base:
+        return None
+    files = {}
+    if not 1 <= len(result["edits"]) <= 5:
+        return None
+    for edit in result["edits"]:
+        path, before, after = edit["path"], edit["before"], edit["after"]
+        if not JAVA.fullmatch(path) or path in files or not before or before == after or max(len(before), len(after)) > 12000:
+            return None
+        original = file_at(path, base, missing=True)
+        if original is None or original.count(before) != 1:
+            return None
+        files[path] = original.replace(before, after, 1)
+    if not any("/src/test/" in path for path in files) or not any("/src/main/" in path for path in files):
+        return None
+    remote = ref(branch)
+    if remote is None:
+        create_ref(branch, base)
+        remote = ref(branch)
+    if remote == base:
+        graph_commit(branch, base, f"Fix ta4j correctness: {brief}", files)
+    elif any(file_at(path, remote, missing=True) != contents for path, contents in files.items()):
+        return None
+    return api("pulls", payload={"base": "master", "head": branch, "draft": True,
+               "title": f"Fix ta4j correctness: {brief}",
+               "body": f"Source: https://github.com/{REPO}/pull/{number}\n\n{review_body(result)}"
+                       "\n\nValidation: source and patch checked. JUnit and the repository gate still need to run."})["html_url"]
+
+
+
+def correction_dispositions(links):
+    dispositions = {}
+    for root, link in links.items():
+        match = re.fullmatch(r"https://github\.com/ta4j/ta4j/pull/(\d+)", link)
+        if match:
+            dispositions[root] = facts(pr(int(match[1])))["state"]
+    return dispositions
+
+def write_summary(message):
+    with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+        print(message, file=summary)
+
+
+def publish(record, result):
+    current = record["pr"]
+    number = current["number"]
+    prior = record["prior"]
+    if facts(pr(number)) != current or old_state(number) != prior:
+        return
+    if "dispositions" in record:
+        save_state(number, prior | {"dispositions": record["dispositions"]})
+        return
+    covered = dict(record["covered"])
+    trustworthy = {entry["filename"] for entry in record.get("changes", []) if entry["patch_complete"]}
+    if result:
+        for path in set(result["covered"]) & trustworthy:
+            covered[path] = record["manifest"][path]
+    dependencies = record["dependencies"]
+    if result:
+        for path in set(result["dependencies"]) | set(dependencies):
+            if (JAVA.fullmatch(path) or path == "pom.xml") and len(dependencies) < 16 and path not in dependencies:
+                dependencies[path] = digest(file_at(path, current["base"], missing=True))
+    links = dict(prior.get("links", {}))
+    dispositions = correction_dispositions(links) if result else prior.get("dispositions", {})
+    fallback = prior.get("fallback")
+    retry = False
+    notify = None
+    if result and result["route"] != "none":
+        finding = result["finding"]
+        if (finding["severity"] not in {"P0", "P1", "P2"}
+                or not all(finding[key].strip() for key in ("problem", "trigger", "expected", "actual",
+                                                            "impact", "correction", "regression"))):
+            raise ValueError("Actionable output needs a concrete, complete correctness finding")
+        root = result["root"]
+        if not ROOT.fullmatch(root) or len(root) > 68:
+            raise ValueError("Invalid finding identifier")
+        if root not in links:
+            link = None
+            blocker = result["fallback"]
+            try:
+                if result["route"] == "review" and current["state"] == "open" and not record["maintainer"] and not record["approved"]:
+                    link = review(number, current["head"], result, record["changes"])
+                if result["route"] == "fix" and (current["state"] == "merged" or record["maintainer"] or record["approved"]):
+                    link = correction(record, result)
+            except GitHubError as error:
+                retry = not isinstance(error, SignatureError)
+                blocker = f"{error}\n\n{blocker}".strip()
+            if link:
+                links[root] = link
+                if result["route"] == "fix":
+                    dispositions[root] = "open"
+                notify = f"{link}\n\n{result['finding']['problem']}\n\nValidation: static source review."
+            elif fallback != root:
+                fallback = root
+                prompt = f"Repository: {REPO}\nPR: https://github.com/{REPO}/pull/{number}\nExact head: {current['head']}\n\n{review_body(result)}\n\n{blocker}"
+                notify = f"<pre>{escape(prompt)}</pre>"
+    if retry:
+        covered = record["covered"]
+    store = current | {
+        "covered": covered, "dependencies": dependencies, "links": links, "fallback": fallback,
+        "attempted": {path: record["manifest"][path] for path in record["manifest"]
+                      if prior.get("attempted", {}).get(path) == record["manifest"][path]
+                      or path in {entry["filename"] for entry in record.get("changes", [])}},
+        "dispositions": dispositions, "retry": retry,
+        "complete": (not retry and not record.get("capped") and len(covered) == len(record["manifest"])),
+        "run": int(os.environ["GITHUB_RUN_ID"]),
+    }
+    save_state(number, store)
+    if notify:
+        write_summary(notify)
+
+
+def emit(name, value):
+    with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+        print(f"{name}={json.dumps(value, separators=(',', ':'))}", file=output)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("command", choices=("select", "prepare", "publish"))
+    parser.add_argument("--directory", type=Path, default=Path("."))
+    parser.add_argument("--pr", type=int)
+    parser.add_argument("--direction", default="")
+    opts = parser.parse_args()
+    path = opts.directory / "input.json"
+    if opts.command == "select":
+        numbers = []
+        direction = opts.direction
+        if opts.pr:
+            numbers = [opts.pr]
+        elif direction == "relay":
+            event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+            run = event["workflow_run"]
+            signal = relay_signal(run)
+            if signal:
+                item = pr(signal["pr"])
+                if from_relay(run, signal, item):
+                    branch = facts(item)["head_ref"]
+                    fix = re.fullmatch(re.escape(FIX_PREFIX) + r"pr-(\d+)-[a-z0-9-]+", branch)
+                    if not fix:
+                        numbers = [signal["pr"]]
+                        direction = signal["action"]
+                    elif signal["action"] == "closed" and item["state"] == "closed" and item["user"]["login"] == "github-actions[bot]":
+                        numbers = [int(fix[1])]
+                        direction = "remediation"
+        elif direction == "reconcile":
+            numbers = reconcile_candidates()
+        emit("numbers", numbers)
+        emit("direction", direction or "reconcile")
+    elif opts.command == "prepare":
+        record = prepare(pr(opts.pr), opts.direction)
+        emit("pending", record is not None)
+        emit("probe", bool(record and record["probe"]))
+        if record:
+            opts.directory.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(record, ensure_ascii=True))
+    elif opts.command == "publish":
+        result = opts.directory / "result.json"
+        record = json.loads(path.read_text())
+        if record["pr"]["number"] != opts.pr or record["probe"] != result.is_file():
+            raise ValueError("Publisher received a result for an unexpected pull request or run")
+        publish(record, json.loads(result.read_text()) if result.is_file() else None)
+
+
+if __name__ == "__main__":
+    main()

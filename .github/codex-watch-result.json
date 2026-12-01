@@ -1,0 +1,119 @@
+{
+  "type": "object",
+  "properties": {
+    "route": {
+      "type": "string",
+      "enum": [
+        "none",
+        "review",
+        "fix",
+        "fallback"
+      ]
+    },
+    "root": {
+      "type": "string"
+    },
+    "covered": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "dependencies": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "finding": {
+      "type": "object",
+      "properties": {
+        "problem": {
+          "type": "string"
+        },
+        "trigger": {
+          "type": "string"
+        },
+        "expected": {
+          "type": "string"
+        },
+        "actual": {
+          "type": "string"
+        },
+        "impact": {
+          "type": "string"
+        },
+        "correction": {
+          "type": "string"
+        },
+        "regression": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "line": {
+          "type": "integer"
+        },
+        "severity": {
+          "type": "string",
+          "enum": [
+            "",
+            "P0",
+            "P1",
+            "P2"
+          ]
+        }
+      },
+      "required": [
+        "problem",
+        "trigger",
+        "expected",
+        "actual",
+        "impact",
+        "correction",
+        "regression",
+        "path",
+        "line",
+        "severity"
+      ],
+      "additionalProperties": false
+    },
+    "edits": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "before": {
+            "type": "string"
+          },
+          "after": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "before",
+          "after"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "fallback": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "route",
+    "root",
+    "covered",
+    "dependencies",
+    "finding",
+    "edits",
+    "fallback"
+  ],
+  "additionalProperties": false
+}

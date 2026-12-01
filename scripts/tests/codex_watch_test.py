@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""Isolated correctness watch regressions. No network or model calls."""
+
+import io
+import json
+import sys
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+import zipfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import codex_watch as watch
+
+
+class CorrectnessWatchTests(unittest.TestCase):
+    head = "a" * 40
+    base = "b" * 40
+
+    def item(self, **updates):
+        return {
+            "number": 17, "state": "open", "draft": False,
+            "head": {"sha": self.head, "ref": "fork-branch", "repo": {"id": 81}},
+            "base": {"sha": self.base, "ref": "master", "repo": {"full_name": watch.REPO}},
+        } | updates
+
+    def run_info(self, **updates):
+        return {"id": 37, "event": "pull_request", "conclusion": "success", "path": watch.RELAY,
+                "head_repository": {"id": 81}, "head_sha": self.head, "head_branch": "fork-branch"} | updates
+
+    def archive(self, name, body):
+        result = io.BytesIO()
+        with zipfile.ZipFile(result, "w") as archive:
+            archive.writestr(name, body)
+        return result.getvalue()
+
+    def test_relay_rejects_spoofed_repo_and_stale_head(self):
+        signal = {"pr": 17, "head": self.head, "action": "opened"}
+        self.assertTrue(watch.from_relay(self.run_info(), signal, self.item()))
+        self.assertFalse(watch.from_relay(self.run_info(head_repository={"id": 99}), signal, self.item()))
+        self.assertFalse(watch.from_relay(self.run_info(head_sha=self.base), signal, self.item()))
+        self.assertFalse(watch.from_relay(self.run_info(path="other.yml"), signal, self.item()))
+
+    def test_untrusted_metadata_is_read_as_one_bounded_file(self):
+        artifact = {"artifacts": [{"id": 41, "expired": False, "size_in_bytes": 200}]}
+        signal = {"pr": 17, "head": self.head, "action": "opened"}
+        with patch.object(watch, "api", return_value=artifact):
+            with patch.object(watch.subprocess, "check_output",
+                              return_value=self.archive("signal.json", json.dumps(signal))):
+                self.assertEqual(signal, watch.relay_signal(self.run_info()))
+            with patch.object(watch.subprocess, "check_output",
+                              return_value=self.archive("../signal.json", json.dumps(signal))):
+                self.assertIsNone(watch.relay_signal(self.run_info()))
+            with patch.object(watch.subprocess, "check_output",
+                              return_value=self.archive("signal.json", json.dumps(signal | {"pr": True}))):
+                self.assertIsNone(watch.relay_signal(self.run_info()))
+
+    def test_incremental_coverage_changes_only_for_changed_inputs(self):
+        prior = {"covered": {"same": "1", "changed": "1"}, "base_ref": "master", "dependencies": {"path": "1"}}
+        manifest = {"same": "1", "changed": "2", "new": "1"}
+        self.assertEqual(["changed", "new"], watch.pending_files(manifest, prior, {"path": "1"}, "master"))
+        self.assertEqual(list(manifest), watch.pending_files(manifest, prior, {"path": "2"}, "master"))
+        self.assertEqual(list(manifest), watch.pending_files(manifest, prior, {"path": "1"}, "different"))
+
+    def test_replay_is_silent_but_reconciliation_can_continue_partial_coverage(self):
+        record = watch.facts(self.item()) | {"complete": False}
+        with patch.object(watch, "old_state", return_value=record), patch.object(watch, "rows") as fetch:
+            self.assertIsNone(watch.prepare(self.item(), "synchronize"))
+            fetch.assert_not_called()
+
+    def test_changed_line_anchors_only_additions(self):
+        code = "@@ -10,3 +12,4 @@\n context\n-previous\n+fix\n+next\n end"
+        self.assertFalse(watch.changed_right_line(code, 12))
+        self.assertTrue(watch.changed_right_line(code, 13))
+        self.assertTrue(watch.changed_right_line(code, 14))
+        self.assertFalse(watch.changed_right_line(code, 15))
+
+    def test_checkout_never_publishes_in_validation_mode(self):
+        workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/codex-watch.yml").read_text()
+        publish_input = workflow.split("      publish: >-", 1)[1]
+        self.assertNotIn("'pull_request'", publish_input)
+        self.assertIn("== 'active'", publish_input)
+        worker = (Path(__file__).resolve().parents[2] / ".github/workflows/codex-watch-worker.yml").read_text()
+        review, publish = worker.split("  publish:\n", 1)
+        self.assertIn("if: inputs.publish", publish)
+        self.assertIn("pull-requests: write", publish)
+        self.assertNotIn("pull-requests: write", review)
+
+    def test_creates_no_feedback_if_no_finding(self):
+        current = watch.facts(self.item())
+        record = {"pr": current, "prior": {}, "covered": {}, "dependencies": {}, "manifest": {}, "probe": False}
+        with patch.object(watch, "pr", return_value=self.item()), patch.object(watch, "old_state", return_value={}), \
+             patch.object(watch, "save_state") as saved, patch.object(watch, "review") as review, \
+             patch.object(watch, "correction") as fix, patch.object(watch, "write_summary") as summary, \
+             patch.dict(watch.os.environ, {"GITHUB_RUN_ID": "712"}):
+            watch.publish(record, None)
+            self.assertTrue(saved.call_args.args[1]["complete"])
+            self.assertEqual(712, saved.call_args.args[1]["run"])
+            review.assert_not_called()
+            fix.assert_not_called()
+            summary.assert_not_called()
+
+    def test_publish_ignores_stale_head(self):
+        snapshot = watch.facts(self.item()) | {"head": self.base}
+        with patch.object(watch, "pr", return_value=self.item()), patch.object(watch, "save_state") as save:
+            watch.publish({"pr": snapshot, "prior": {}}, None)
+            save.assert_not_called()
+
+    def test_checkpoint_retries_if_another_pr_advances_the_branch(self):
+        state = {"head": self.head, "complete": True}
+        with patch.object(watch, "ref", side_effect=[self.base, self.base, self.head, self.head]), \
+             patch.object(watch, "graph_commit", side_effect=[watch.GitHubError("stale"), "commit"]) as commit:
+            watch.save_state(17, state)
+        second_branch, second_parent, _, changed_files = commit.call_args.args
+        self.assertEqual(watch.STATE, second_branch)
+        self.assertEqual(self.head, second_parent)
+        self.assertEqual({"pr/17.json"}, set(changed_files))
+        self.assertEqual(state, json.loads(changed_files["pr/17.json"]))
+
+    def test_publication_is_always_non_blocking_and_idempotent(self):
+        result = {"root": "window-overflow",
+                  "finding": {"severity": "P2", "problem": "bad window", "trigger": "empty input",
+                              "expected": "NaN", "actual": "throws", "impact": "backtest fails",
+                              "correction": "guard input", "regression": "assert NaN",
+                              "path": "Foo.java", "line": 6}}
+        file = {"filename": "Foo.java", "patch": "@@ -5 +5,2 @@\n context\n+change"}
+        with patch.object(watch, "rows", return_value=[]), \
+             patch.object(watch, "api", return_value={"html_url": "https://example.test/review"}) as post:
+            watch.review(17, self.head, result, [file])
+        payload = post.call_args.kwargs["payload"]
+        self.assertEqual("COMMENT", payload["event"])
+        self.assertEqual(self.head, payload["commit_id"])
+        self.assertEqual(6, payload["comments"][0]["line"])
+        existing = {"user": {"login": "github-actions[bot]"}, "body": payload["body"],
+                    "html_url": "https://example.test/review"}
+        with patch.object(watch, "rows", return_value=[existing]), patch.object(watch, "api") as post:
+            self.assertEqual(existing["html_url"], watch.review(17, self.head, result, [file]))
+            post.assert_not_called()
+
+    def test_repository_configuration_cannot_be_a_corrective_edit(self):
+        record = {"pr": {"number": 17}, "master": self.base}
+        result = {"root": "regression", "finding": {"problem": "Example"},
+                  "edits": [{"path": ".github/workflows/ci.yml", "before": "original", "after": "changed"}]}
+        with patch.object(watch, "api", return_value=[]), patch.object(watch, "ref", return_value=self.base), \
+             patch.object(watch, "create_ref") as create:
+            self.assertIsNone(watch.correction(record, result))
+            create.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,38 @@
+name: Codex watch events
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, edited, closed]
+
+permissions: {}
+
+concurrency:
+  group: codex-watch-event-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  relay:
+    if: >-
+      github.repository == 'ta4j/ta4j' &&
+      (!startsWith(github.event.pull_request.head.ref, 'automation/codex-watch-fixes/') || github.event.action == 'closed') &&
+      (github.event.action != 'edited' || github.event.changes.base != null)
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Copy minimal event metadata
+        id: event
+        run: |
+          jq -c '{action, pr: .number, head: .pull_request.head.sha}
+            | select((.pr | type) == "number" and (.head | type) == "string")' \
+            "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/signal.json"
+          if [[ -s "$RUNNER_TEMP/signal.json" ]]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Transfer event metadata
+        if: steps.event.outputs.present == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: codex-pr-signal
+          path: ${{ runner.temp }}/signal.json
+          retention-days: 1
+          if-no-files-found: error
