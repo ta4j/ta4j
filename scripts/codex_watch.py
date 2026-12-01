@@ -305,6 +305,8 @@ def reconcile_candidates():
             selected.append((state.get("run", 0), number))
             continue
         pending_roots = bool(state.get("closure_recheck") or (item["state"] == "merged" and state.get("pending_roots")))
+        if item["state"] == "open" and state.get("pending_roots"):
+            pending_roots = pending_roots or any(fix_forward_authority(number, item["head"]))
         if ((state.get("blocked") or state.get("capped")) and not pending_roots and state.get("remaining") is False and not state.get("retry")
                 and all(state.get(key) == item[key] for key in ("head", "base", "base_ref", "state", "draft"))):
             continue
@@ -335,7 +337,11 @@ def prepare(item, direction, canary=False):
     if direction == "edited" and prior.get("head") == current["head"] and prior.get("base_ref") == current["base_ref"]:
         return None
     closure_recheck = sorted(prior.get("closure_recheck", []))
-    pending_roots = bool(closure_recheck or (current["state"] == "merged" and prior.get("pending_roots")))
+    new_authority = None
+    if direction == "reconcile" and current["state"] == "open" and prior.get("pending_roots"):
+        new_authority = fix_forward_authority(number, current["head"])
+    pending_roots = bool(closure_recheck or (current["state"] == "merged" and prior.get("pending_roots"))
+                         or (new_authority and any(new_authority)))
     if same_snapshot and ((prior.get("complete") and not prior.get("retry") and not pending_roots)
                           or direction != "reconcile"):
         return None
@@ -381,19 +387,21 @@ def prepare(item, direction, canary=False):
     record = {"pr": current, "prior": prior, "manifest": manifest, "covered": covered,
               "dependencies": dependencies, "blocked": blocked, "capped": capped,
               "remaining": bool(pending), "complete": not todo and not capped}
-    if not pending and not closure_recheck and status == "open" and (not prior or prior.get("draft") == current["draft"]):
+    if not pending and not pending_roots and status == "open" and (not prior or prior.get("draft") == current["draft"]):
         return record | {"probe": False}
     reviews = rows(f"pulls/{number}/reviews?per_page=100")
     comments = rows(f"pulls/{number}/comments?per_page=100")
-    approved = effective_approval(reviews, current["head"])
     entries = [dict(metadata, patch_complete=True) for metadata in changes if metadata["filename"] in selected]
     related = related_evidence(number)
     maintainer = item["author_association"] in MAINTAINER_ASSOCIATIONS or item["user"]["login"] == "TheCookieLab"
-    agreement = None
-    if status == "open" and not maintainer and not approved:
-        agreement = fix_forward_agreement(rows(f"issues/{number}/comments?per_page=100"))
+    if new_authority is not None:
+        approved, agreement = new_authority
+    elif status == "open" and not maintainer:
+        approved, agreement = fix_forward_authority(number, current["head"], reviews)
+    else:
+        approved, agreement = effective_approval(reviews, current["head"]), None
     return record | {
-        "probe": bool(entries or closure_recheck or status != "open" or prior.get("draft") != current["draft"]),
+        "probe": bool(entries or pending_roots or status != "open" or prior.get("draft") != current["draft"]),
         "recheck_root": closure_recheck[0] if closure_recheck else None,
         "master": ref("master"), "maintainer": maintainer, "approved": approved, "fix_forward": agreement,
         "changes": entries, "seed": seed, "related": related,
@@ -430,6 +438,14 @@ def fix_forward_agreement(comments):
         if lines:
             return comment["html_url"] if FIX_FORWARD.fullmatch(lines[-1]) else None
     return None
+
+
+def fix_forward_authority(number, head, reviews=None):
+    if reviews is None:
+        reviews = rows(f"pulls/{number}/reviews?per_page=100")
+    approved = effective_approval(reviews, head)
+    agreement = None if approved else fix_forward_agreement(rows(f"issues/{number}/comments?per_page=100"))
+    return approved, agreement
 
 
 def related_evidence(number):

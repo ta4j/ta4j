@@ -548,6 +548,26 @@ class CorrectnessWatchTests(unittest.TestCase):
         self.assertEqual(set(), watch.closed_corrections(prior, {"window": "merged"}))
         self.assertEqual(set(), watch.closed_corrections(prior | {"reconciled_roots": ["window"]}, {"window": "closed"}))
 
+    def test_reconciliation_revisits_covered_open_findings_only_with_authority(self):
+        item = self.item(author_association="NONE", user={"login": "contributor"})
+        prior = watch.facts(item) | {"complete": True, "pending_roots": ["window"], "run": 4}
+        with patch.object(watch, "checkpoint_numbers", return_value=set()), patch.object(watch, "old_state", return_value=prior), \
+             patch.object(watch, "api", return_value=[]), patch.object(watch, "rows", return_value=[item]), \
+             patch.object(watch, "seed_data", return_value={}), patch.object(watch, "snapshot_files", return_value=[]), \
+             patch.object(watch, "related_evidence", return_value={}), patch.object(watch, "ref", return_value=self.base):
+            with patch.object(watch, "fix_forward_authority", return_value=(False, None)):
+                self.assertEqual([], watch.reconcile_candidates())
+                self.assertIsNone(watch.prepare(item, "reconcile"))
+            for approval, agreement in ((True, None), (False, "https://example.test/agreement")):
+                with patch.object(watch, "fix_forward_authority", return_value=(approval, agreement)), \
+                     patch.object(watch, "rows", side_effect=lambda path: [item] if path.startswith("pulls?") else []):
+                    self.assertEqual([17], watch.reconcile_candidates())
+                    record = watch.prepare(item, "reconcile")
+                    self.assertTrue(record["probe"])
+                    self.assertEqual(approval, record["approved"])
+                    self.assertEqual(agreement, record["fix_forward"])
+                    self.assertIsNone(watch.prepare(item, "synchronize"))
+
     def test_repository_configuration_cannot_be_a_corrective_edit(self):
         record = {"pr": {"number": 17}, "master": self.base}
         result = {"root": "regression", "finding": {"problem": "Example"},
