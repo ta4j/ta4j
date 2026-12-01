@@ -14,7 +14,6 @@ jobs:
   relay:
     if: >-
       github.repository == 'ta4j/ta4j' &&
-      (!startsWith(github.event.pull_request.head.ref, 'automation/codex-watch-fixes/') || github.event.action == 'closed') &&
       (github.event.action != 'edited' || github.event.changes.base != null)
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -22,8 +21,16 @@ jobs:
       - name: Copy minimal event metadata
         id: event
         run: |
-          jq -c '{action, pr: .number, head: .pull_request.head.sha}
-            | select((.pr | type) == "number" and (.head | type) == "string")' \
+          jq -c '
+            def owned_correction:
+              (.pull_request.head.repo.full_name == .repository.full_name) and
+              (.pull_request.head.repo.id == .repository.id) and
+              (.pull_request.user.login == "github-actions[bot]") and
+              ((.pull_request.head.ref // "") |
+               test("^automation/codex-watch-fixes/pr-[1-9][0-9]*-[a-z0-9]+(-[a-z0-9]+){0,9}$"));
+            select(.action == "closed" or (owned_correction | not)) |
+            {action, pr: .number, head: .pull_request.head.sha} |
+            select((.pr | type) == "number" and (.head | type) == "string")' \
             "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/signal.json"
           if [[ -s "$RUNNER_TEMP/signal.json" ]]; then
             echo "present=true" >> "$GITHUB_OUTPUT"

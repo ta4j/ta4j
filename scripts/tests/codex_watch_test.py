@@ -22,7 +22,7 @@ class CorrectnessWatchTests(unittest.TestCase):
         return {
             "number": 17, "state": "open", "draft": False,
             "head": {"sha": self.head, "ref": "fork-branch", "repo": {"id": 81}},
-            "base": {"sha": self.base, "ref": "master", "repo": {"full_name": watch.REPO}},
+            "base": {"sha": self.base, "ref": "master", "repo": {"id": 82, "full_name": watch.REPO}},
         } | updates
 
     def run_info(self, **updates):
@@ -262,7 +262,7 @@ class CorrectnessWatchTests(unittest.TestCase):
         branch = f"{watch.FIX_PREFIX}pr-17-window"
         target = {"number": 117, "state": "OPEN", "headRefOid": self.head, "headRefName": branch}
         target_pr = self.item(number=117, user={"login": "github-actions[bot]"})
-        target_pr["head"] |= {"ref": branch, "repo": {"id": 81, "full_name": watch.REPO}}
+        target_pr["head"] |= {"ref": branch, "repo": {"id": 82, "full_name": watch.REPO}}
         record = {"related": {"linked_prs": [target]}}
         result = {"target_pr": 117}
         with patch.object(watch, "related_evidence", return_value={"linked_prs": [target]}), \
@@ -411,6 +411,30 @@ class CorrectnessWatchTests(unittest.TestCase):
              patch.object(watch, "ref", return_value=self.base):
             self.assertEqual([17], watch.reconcile_candidates())
             self.assertTrue(watch.prepare(item, "reconcile")["probe"])
+
+    def test_fork_cannot_opt_out_with_a_corrective_looking_branch(self):
+        item = self.item(author_association="NONE", user={"login": "contributor"})
+        item["head"]["ref"] = f"{watch.FIX_PREFIX}pr-99-window"
+        item["head"]["repo"] |= {"full_name": "contributor/ta4j"}
+        change = {"filename": "A.java", "sha": self.head, "status": "modified", "patch": "+a"}
+        self.assertEqual((17, "synchronize"), watch.relay_destination(item, "synchronize"))
+        self.assertEqual((17, "closed"), watch.relay_destination(item | {"state": "closed"}, "closed"))
+        with patch.object(watch, "checkpoint_numbers", return_value=set()), patch.object(watch, "old_state", return_value={}), \
+             patch.object(watch, "api", return_value=[]), patch.object(watch, "seed_data", return_value={}), \
+             patch.object(watch, "rows", return_value=[item]):
+            self.assertEqual([17], watch.reconcile_candidates())
+        with patch.object(watch, "old_state", return_value={}), patch.object(watch, "seed_data", return_value={}), \
+             patch.object(watch, "snapshot_files", return_value=[change]), patch.object(watch, "rows", return_value=[]), \
+             patch.object(watch, "related_evidence", return_value={}), patch.object(watch, "ref", return_value=self.base):
+            self.assertTrue(watch.prepare(item, "synchronize")["probe"])
+
+    def test_owned_correction_closure_routes_to_source(self):
+        item = self.item(number=117, state="closed", user={"login": "github-actions[bot]"})
+        item["head"] |= {"ref": f"{watch.FIX_PREFIX}pr-17-window", "repo": {"id": 82, "full_name": watch.REPO}}
+        self.assertEqual(17, watch.correction_source(item))
+        self.assertIsNone(watch.relay_destination(item, "synchronize"))
+        self.assertEqual((17, "remediation"), watch.relay_destination(item, "closed"))
+        self.assertIsNone(watch.prepare(item, "synchronize"))
 
     def test_repository_configuration_cannot_be_a_corrective_edit(self):
         record = {"pr": {"number": 17}, "master": self.base}

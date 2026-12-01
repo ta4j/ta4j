@@ -97,13 +97,33 @@ def pr(number):
     return item
 
 
+def correction_source(item):
+    head = item["head"]
+    head_repo = head.get("repo") or {}
+    base_repo = item["base"]["repo"]
+    if (head_repo.get("full_name") != REPO or head_repo.get("id") != base_repo.get("id")
+            or (item.get("user") or {}).get("login") != "github-actions[bot]"):
+        return None
+    match = re.fullmatch(re.escape(FIX_PREFIX) + r"pr-([1-9][0-9]*)-([a-z0-9]+(?:-[a-z0-9]+){0,9})", head["ref"])
+    return int(match[1]) if match and len(match[2]) <= 68 else None
+
+
+def relay_destination(item, action):
+    source = correction_source(item)
+    if source is None:
+        return item["number"], action
+    if action == "closed" and item["state"] == "closed":
+        return source, "remediation"
+    return None
+
+
 def facts(item):
     return {
         "number": item["number"], "head": item["head"]["sha"],
         "base": item["base"]["sha"], "base_ref": item["base"]["ref"],
         "state": "merged" if item.get("merged") or item.get("merged_at") else item["state"],
         "draft": item["draft"], "head_repo": (item["head"].get("repo") or {}).get("id"),
-        "head_ref": item["head"]["ref"],
+        "head_ref": item["head"]["ref"], "correction_source": correction_source(item),
     }
 
 
@@ -262,7 +282,7 @@ def reconcile_candidates():
         items[number] = facts(pr(number))
     selected = []
     for number, item in items.items():
-        if item["head_ref"].startswith(FIX_PREFIX):
+        if item["correction_source"] is not None:
             continue
         state = extra_states[number] if number in extra_states else old_state(number)
         if item["state"] != "open" and number not in seed_numbers and not state:
@@ -287,7 +307,7 @@ def reconcile_candidates():
 def prepare(item, direction, canary=False):
     current = facts(item)
     number = current["number"]
-    if current["head_ref"].startswith(FIX_PREFIX):
+    if current["correction_source"] is not None:
         return None
     prior = old_state(number, canary)
     same_snapshot = all(prior.get(key) == current[key]
@@ -475,8 +495,7 @@ def linked_review(number, record, result):
     snapshot = facts(target_pr)
     if (snapshot["state"] != "open" or snapshot["head"] != live["headRefOid"]
             or snapshot["head_ref"] != live["headRefName"]
-            or (target_pr["head"].get("repo") or {}).get("full_name") != REPO
-            or target_pr["user"]["login"] != "github-actions[bot]"):
+            or snapshot["correction_source"] != number):
         return None
     changes = snapshot_files(snapshot)
     for change in changes:
@@ -670,14 +689,10 @@ def main():
             if signal:
                 item = pr(signal["pr"])
                 if from_relay(run, signal, item):
-                    branch = facts(item)["head_ref"]
-                    fix = re.fullmatch(re.escape(FIX_PREFIX) + r"pr-(\d+)-[a-z0-9-]+", branch)
-                    if not fix:
-                        numbers = [signal["pr"]]
-                        direction = signal["action"]
-                    elif signal["action"] == "closed" and item["state"] == "closed" and item["user"]["login"] == "github-actions[bot]":
-                        numbers = [int(fix[1])]
-                        direction = "remediation"
+                    destination = relay_destination(item, signal["action"])
+                    if destination:
+                        number, direction = destination
+                        numbers = [number]
         elif direction == "reconcile":
             numbers = reconcile_candidates()
         if opts.only_pr is not None:
