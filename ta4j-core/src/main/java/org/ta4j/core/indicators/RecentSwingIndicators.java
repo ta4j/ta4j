@@ -3,6 +3,9 @@
  */
 package org.ta4j.core.indicators;
 
+import static org.ta4j.core.num.NaN.NaN;
+
+import java.util.ConcurrentModificationException;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -533,7 +536,14 @@ public final class RecentSwingIndicators {
         protected Num calculate(final int index) {
             final BarSeries series = getBarSeries();
             if (!series.isEmpty() && index >= series.getBeginIndex() && index <= series.getEndIndex()) {
-                final List<SwingPivot> detected = pivots.getValue(series.getEndIndex());
+                final List<SwingPivot> detected;
+                try {
+                    detected = readNonTransient(pivots::getValue, series.getEndIndex());
+                } catch (TransientValueException unavailable) {
+                    // Without the pivots this may or may not be a swing price.
+                    markResultTransient();
+                    return NaN;
+                }
                 for (int pivotIndex = detected.size() - 1; pivotIndex >= 0; pivotIndex--) {
                     final SwingPivot pivot = detected.get(pivotIndex);
                     if (pivot.type() == type && pivot.index() == index) {
@@ -646,7 +656,13 @@ public final class RecentSwingIndicators {
                 return List.of();
             }
             final int clampedIndex = Math.max(series.getBeginIndex(), Math.min(index, series.getEndIndex()));
-            return List.copyOf(detector.detectPivots(series, clampedIndex));
+            try {
+                return List.copyOf(detector.detectPivots(series, clampedIndex));
+            } catch (ConcurrentModificationException exhausted) {
+                // Detectors give up on history that keeps changing; a later read may succeed.
+                markResultTransient();
+                return List.of();
+            }
         }
 
         @Override

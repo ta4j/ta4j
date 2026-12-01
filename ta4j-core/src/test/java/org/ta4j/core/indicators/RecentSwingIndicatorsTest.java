@@ -9,7 +9,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import java.time.Duration;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
+import java.util.ConcurrentModificationException;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -113,12 +115,7 @@ public class RecentSwingIndicatorsTest extends AbstractIndicatorTest<Indicator<N
 
     @Test
     public void transientDetectorReadsAreNotMemoized() {
-        final BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).build();
-        series.barBuilder().openPrice(10).highPrice(10).lowPrice(10).closePrice(10).add();
-        series.barBuilder().openPrice(9).highPrice(9).lowPrice(7).closePrice(8).add();
-        series.barBuilder().openPrice(14).highPrice(18).lowPrice(12).closePrice(15).add();
-        series.barBuilder().openPrice(12).highPrice(12).lowPrice(11).closePrice(11).add();
-        series.barBuilder().openPrice(9).highPrice(10).lowPrice(9).closePrice(9).add();
+        final BarSeries series = fiveBarSwingFixture();
         final AtomicInteger failures = new AtomicInteger(1);
         final CachedIndicator<Num> flaky = new CachedIndicator<>(series) {
             @Override
@@ -146,6 +143,54 @@ public class RecentSwingIndicatorsTest extends AbstractIndicatorTest<Indicator<N
             // the first scan read a transient value
         }
 
+        assertThat(pair.highs().getLatestSwingIndex(4)).isEqualTo(2);
+    }
+
+    @Test
+    public void exhaustedDetectorReadsAreTransientUntilDetectionRecovers() {
+        assertExhaustedDetectorReadsRecover(fiveBarSwingFixture());
+    }
+
+    @Test
+    public void exhaustedRevisionlessDetectorReadsAreTransientUntilDetectionRecovers() {
+        assertExhaustedDetectorReadsRecover(revisionlessSeries(fiveBarSwingFixture()));
+    }
+
+    private void assertExhaustedDetectorReadsRecover(final BarSeries series) {
+        final AtomicBoolean exhausted = new AtomicBoolean(true);
+        final SwingDetector detector = (bars, index, degree) -> {
+            if (index < 4) {
+                return new SwingDetectorResult(List.of(), List.of());
+            }
+            if (exhausted.get()) {
+                throw new ConcurrentModificationException("history changed during each detection attempt");
+            }
+            return SwingDetectorResult.fromPivots(List.of(new SwingPivot(2, numOf(18), SwingPivotType.HIGH)), degree);
+        };
+        final Pair pair = RecentSwingIndicators.fromDetector(series, detector);
+        final CachedIndicator<Num> downstream = new CachedIndicator<>(pair.highs()) {
+            @Override
+            protected Num calculate(int index) {
+                return pair.highs().getValue(index);
+            }
+
+            @Override
+            public int getCountOfUnstableBars() {
+                return 0;
+            }
+        };
+
+        for (int read = 0; read < 2; read++) {
+            assertThat(pair.highs().getValue(4).isNaN()).isTrue();
+            assertThat(pair.highs().getPriceIndicator().getValue(2).isNaN()).isTrue();
+            assertThat(downstream.getValue(4).isNaN()).isTrue();
+        }
+
+        exhausted.set(false);
+
+        assertThat(downstream.getValue(4)).isEqualByComparingTo(numOf(18));
+        assertThat(pair.highs().getValue(4)).isEqualByComparingTo(numOf(18));
+        assertThat(pair.highs().getPriceIndicator().getValue(2)).isEqualByComparingTo(numOf(18));
         assertThat(pair.highs().getLatestSwingIndex(4)).isEqualTo(2);
     }
 
@@ -403,6 +448,16 @@ public class RecentSwingIndicatorsTest extends AbstractIndicatorTest<Indicator<N
     private SwingDetector fixedHighDetector(final int pivotIndex, final Number price) {
         return (series, index, degree) -> SwingDetectorResult
                 .fromPivots(List.of(new SwingPivot(pivotIndex, numOf(price), SwingPivotType.HIGH)), degree);
+    }
+
+    private BarSeries fiveBarSwingFixture() {
+        final BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).build();
+        series.barBuilder().openPrice(10).highPrice(10).lowPrice(10).closePrice(10).add();
+        series.barBuilder().openPrice(9).highPrice(9).lowPrice(7).closePrice(8).add();
+        series.barBuilder().openPrice(14).highPrice(18).lowPrice(12).closePrice(15).add();
+        series.barBuilder().openPrice(12).highPrice(12).lowPrice(11).closePrice(11).add();
+        series.barBuilder().openPrice(9).highPrice(10).lowPrice(9).closePrice(9).add();
+        return series;
     }
 
     private BarSeries seriesFromCloses(final double... closes) {
