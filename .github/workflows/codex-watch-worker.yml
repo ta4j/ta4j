@@ -12,6 +12,9 @@ on:
       publish:
         required: true
         type: boolean
+      canary:
+        required: true
+        type: boolean
     secrets:
       OPENAI_API_KEY:
         required: true
@@ -39,7 +42,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ inputs.pr }}
           DIRECTION: ${{ inputs.direction }}
-        run: python3 scripts/codex_watch.py prepare --pr "$PR" --direction "$DIRECTION" --directory "$GITHUB_WORKSPACE/.agents/codex-watch-run"
+          CANARY: ${{ inputs.canary }}
+        run: |
+          args=(--pr "$PR" --direction "$DIRECTION" --directory "$GITHUB_WORKSPACE/.agents/codex-watch-run")
+          if [[ "$CANARY" == 'true' ]]; then args+=(--canary); fi
+          python3 scripts/codex_watch.py prepare "${args[@]}"
       - name: Review in a fresh read-only Codex session
         if: steps.context.outputs.probe == 'true'
         uses: openai/codex-action@306c6a196a99dcc6582530c396a19d2672d5e9ec # v1
@@ -56,7 +63,7 @@ jobs:
           output-schema-file: .github/codex-watch-result.json
           prompt-file: .github/codex-watch-policy.md
       - name: Transfer result to the publisher
-        if: steps.context.outputs.pending == 'true' && inputs.publish
+        if: steps.context.outputs.pending == 'true' && (inputs.publish || inputs.canary)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: codex-watch-result-${{ inputs.pr }}
@@ -66,7 +73,7 @@ jobs:
 
   publish:
     needs: review
-    if: inputs.publish
+    if: inputs.publish || inputs.canary
     runs-on: ubuntu-latest
     timeout-minutes: 6
     permissions:
@@ -94,4 +101,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ inputs.pr }}
-        run: python3 scripts/codex_watch.py publish --pr "$PR" --directory "$RUNNER_TEMP/ta4j-watch"
+          CANARY: ${{ inputs.canary }}
+        run: |
+          args=(--pr "$PR" --directory "$RUNNER_TEMP/ta4j-watch")
+          if [[ "$CANARY" == 'true' ]]; then args+=(--canary); fi
+          python3 scripts/codex_watch.py publish "${args[@]}"

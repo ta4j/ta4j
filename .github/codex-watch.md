@@ -25,8 +25,11 @@ prior coverage and does not count it as reviewed.
 
 A non-active deployment previews one PR using **Codex correctness watch** →
 **Run workflow**, with `preview` set and ref `master`. The dedicated #1760
-branch also previews this worker on commit updates without publishing. Verify
-production event and checkpoint behavior and the source and remediation policy
-before replacing the hourly watch. Set the repository Actions variable
-`TA4J_CORRECTNESS_WATCH_MODE` to `active` when production is ready. Remove the
-variable and cancel any in-flight publisher jobs to roll back the deployment.
+branch also previews this worker on commit updates without publishing. For a live cutover exercise, set `TA4J_CORRECTNESS_WATCH_PREVIEW_PR` to
+one designated canary PR number and set `TA4J_CORRECTNESS_WATCH_MODE` to
+`preview`. Real events for that PR may persist one isolated record under
+`canary/<PR>.json` on the checkpoint branch. This mode suppresses every
+review and corrective PR write. Verify the event, checkpoint recovery on a
+new head and same-head replay. After the hourly task is paused, set the mode
+to `active` and remove the preview selector. Remove the mode variable and
+cancel in-flight publisher jobs to roll back.

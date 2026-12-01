@@ -139,9 +139,13 @@ def relay_signal(run):
     return signal
 
 
-def old_state(number):
+def state_path(number, canary=False):
+    return f"canary/{number}.json" if canary else f"pr/{number}.json"
+
+
+def old_state(number, canary=False):
     state = ref(STATE)
-    data = file_at(f"pr/{number}.json", state, missing=True) if state else None
+    data = file_at(state_path(number, canary), state, missing=True) if state else None
     return json.loads(data) if data else {}
 
 
@@ -167,8 +171,8 @@ def create_ref(branch, start):
             raise
 
 
-def save_state(number, record):
-    path = f"pr/{number}.json"
+def save_state(number, record, canary=False):
+    path = state_path(number, canary)
     if not ref(STATE):
         create_ref(STATE, ref("master"))
     for attempt in range(5):
@@ -228,12 +232,12 @@ def reconcile_candidates():
     return [number for _, number in sorted(selected)[:3]]
 
 
-def prepare(item, direction):
+def prepare(item, direction, canary=False):
     current = facts(item)
     number = current["number"]
     if current["head_ref"].startswith(FIX_PREFIX):
         return None
-    prior = old_state(number)
+    prior = old_state(number, canary)
     if direction == "remediation":
         dispositions = correction_dispositions(prior.get("links", {}))
         if not prior or prior.get("dispositions", {}) == dispositions:
@@ -388,8 +392,8 @@ def correction(record, result):
 
 def correction_dispositions(links):
     dispositions = {}
-    for root, link in links.items():
-        match = re.fullmatch(r"https://github\.com/ta4j/ta4j/pull/(\d+)", link)
+    for root, routes in links.items():
+        match = re.fullmatch(r"https://github\.com/ta4j/ta4j/pull/(\d+)", routes.get("fix", ""))
         if match:
             dispositions[root] = facts(pr(int(match[1])))["state"]
     return dispositions
@@ -399,14 +403,14 @@ def write_summary(message):
         print(message, file=summary)
 
 
-def publish(record, result):
+def publish(record, result, canary=False):
     current = record["pr"]
     number = current["number"]
     prior = record["prior"]
-    if facts(pr(number)) != current or old_state(number) != prior:
+    if facts(pr(number)) != current or old_state(number, canary) != prior:
         return
     if "dispositions" in record:
-        save_state(number, prior | {"dispositions": record["dispositions"]})
+        save_state(number, prior | {"dispositions": record["dispositions"]}, canary)
         return
     covered = dict(record["covered"])
     trustworthy = {entry["filename"] for entry in record.get("changes", []) if entry["patch_complete"]}
@@ -418,12 +422,12 @@ def publish(record, result):
         for path in set(result["dependencies"]) | set(dependencies):
             if (JAVA.fullmatch(path) or path == "pom.xml") and len(dependencies) < 16 and path not in dependencies:
                 dependencies[path] = digest(file_at(path, current["base"], missing=True))
-    links = dict(prior.get("links", {}))
+    links = {root: dict(routes) for root, routes in prior.get("links", {}).items()}
     dispositions = correction_dispositions(links) if result else prior.get("dispositions", {})
     fallback = prior.get("fallback")
     retry = False
     notify = None
-    if result and result["route"] != "none":
+    if result and not canary and result["route"] != "none":
         finding = result["finding"]
         if (finding["severity"] not in {"P0", "P1", "P2"}
                 or not all(finding[key].strip() for key in ("problem", "trigger", "expected", "actual",
@@ -432,7 +436,8 @@ def publish(record, result):
         root = result["root"]
         if not ROOT.fullmatch(root) or len(root) > 68:
             raise ValueError("Invalid finding identifier")
-        if root not in links:
+        route = result["route"]
+        if route not in links.get(root, {}):
             link = None
             blocker = result["fallback"]
             try:
@@ -444,7 +449,7 @@ def publish(record, result):
                 retry = not isinstance(error, SignatureError)
                 blocker = f"{error}\n\n{blocker}".strip()
             if link:
-                links[root] = link
+                links.setdefault(root, {})[route] = link
                 if result["route"] == "fix":
                     dispositions[root] = "open"
                 notify = f"{link}\n\n{result['finding']['problem']}\n\nValidation: static source review."
@@ -463,7 +468,7 @@ def publish(record, result):
         "complete": (not retry and not record.get("capped") and len(covered) == len(record["manifest"])),
         "run": int(os.environ["GITHUB_RUN_ID"]),
     }
-    save_state(number, store)
+    save_state(number, store, canary)
     if notify:
         write_summary(notify)
 
@@ -479,6 +484,8 @@ def main():
     parser.add_argument("--directory", type=Path, default=Path("."))
     parser.add_argument("--pr", type=int)
     parser.add_argument("--direction", default="")
+    parser.add_argument("--only-pr", type=int)
+    parser.add_argument("--canary", action="store_true")
     opts = parser.parse_args()
     path = opts.directory / "input.json"
     if opts.command == "select":
@@ -503,10 +510,12 @@ def main():
                         direction = "remediation"
         elif direction == "reconcile":
             numbers = reconcile_candidates()
+        if opts.only_pr is not None:
+            numbers = [number for number in numbers if number == opts.only_pr]
         emit("numbers", numbers)
         emit("direction", direction or "reconcile")
     elif opts.command == "prepare":
-        record = prepare(pr(opts.pr), opts.direction)
+        record = prepare(pr(opts.pr), opts.direction, opts.canary)
         emit("pending", record is not None)
         emit("probe", bool(record and record["probe"]))
         if record:
@@ -517,7 +526,7 @@ def main():
         record = json.loads(path.read_text())
         if record["pr"]["number"] != opts.pr or record["probe"] != result.is_file():
             raise ValueError("Publisher received a result for an unexpected pull request or run")
-        publish(record, json.loads(result.read_text()) if result.is_file() else None)
+        publish(record, json.loads(result.read_text()) if result.is_file() else None, opts.canary)
 
 
 if __name__ == "__main__":

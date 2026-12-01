@@ -100,6 +100,22 @@ class CorrectnessWatchTests(unittest.TestCase):
             fix.assert_not_called()
             summary.assert_not_called()
 
+    def test_canary_writes_only_an_isolated_checkpoint(self):
+        current = watch.facts(self.item())
+        record = {"pr": current, "prior": {}, "covered": {}, "dependencies": {}, "manifest": {}, "probe": True}
+        result = {"route": "fix", "root": "window-overflow", "covered": [], "dependencies": []}
+        with patch.object(watch, "pr", return_value=self.item()), patch.object(watch, "old_state", return_value={}), \
+             patch.object(watch, "save_state") as saved, patch.object(watch, "review") as review, \
+             patch.object(watch, "correction") as fix, patch.object(watch, "write_summary") as summary, \
+             patch.dict(watch.os.environ, {"GITHUB_RUN_ID": "712"}):
+            watch.publish(record, result, canary=True)
+            self.assertTrue(saved.call_args.args[2])
+            self.assertEqual("canary/17.json", watch.state_path(17, canary=True))
+            self.assertEqual({}, saved.call_args.args[1]["links"])
+            review.assert_not_called()
+            fix.assert_not_called()
+            summary.assert_not_called()
+
     def test_publish_ignores_stale_head(self):
         snapshot = watch.facts(self.item()) | {"head": self.base}
         with patch.object(watch, "pr", return_value=self.item()), patch.object(watch, "save_state") as save:
@@ -136,6 +152,31 @@ class CorrectnessWatchTests(unittest.TestCase):
         with patch.object(watch, "rows", return_value=[existing]), patch.object(watch, "api") as post:
             self.assertEqual(existing["html_url"], watch.review(17, self.head, result, [file]))
             post.assert_not_called()
+
+    def test_review_can_be_followed_by_one_corrective_pr_after_merge(self):
+        item = self.item(merged=True, state="closed")
+        current = watch.facts(item)
+        review_link = "https://github.com/ta4j/ta4j/pull/17#pullrequestreview-123"
+        fix_link = "https://github.com/ta4j/ta4j/pull/117"
+        prior = {"links": {"window-overflow": {"review": review_link}}}
+        record = {"pr": current, "prior": prior, "covered": {}, "dependencies": {},
+                  "manifest": {}, "maintainer": False, "approved": False}
+        result = {"route": "fix", "root": "window-overflow", "covered": [], "dependencies": [], "fallback": "",
+                  "finding": {"severity": "P2", "problem": "bad window", "trigger": "empty input",
+                              "expected": "NaN", "actual": "throws", "impact": "backtest fails",
+                              "correction": "guard input", "regression": "assert NaN"}}
+        with patch.object(watch, "pr", return_value=item), patch.object(watch, "old_state", return_value=prior), \
+             patch.object(watch, "save_state") as saved, patch.object(watch, "correction", return_value=fix_link) as fix, \
+             patch.object(watch, "write_summary"), patch.object(watch, "correction_dispositions", return_value={}), \
+             patch.dict(watch.os.environ, {"GITHUB_RUN_ID": "712"}):
+            watch.publish(record, result)
+            fixed = saved.call_args.args[1]
+            self.assertEqual({"review": review_link, "fix": fix_link}, fixed["links"]["window-overflow"])
+            fix.assert_called_once()
+            record["prior"] = fixed
+            with patch.object(watch, "old_state", return_value=fixed):
+                watch.publish(record, result)
+            fix.assert_called_once()
 
     def test_repository_configuration_cannot_be_a_corrective_edit(self):
         record = {"pr": {"number": 17}, "master": self.base}

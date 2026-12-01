@@ -26,7 +26,8 @@ jobs:
     if: >-
       github.repository == 'ta4j/ta4j' &&
       ((github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
-        vars.TA4J_CORRECTNESS_WATCH_MODE == 'active') ||
+        (vars.TA4J_CORRECTNESS_WATCH_MODE == 'active' ||
+         (vars.TA4J_CORRECTNESS_WATCH_MODE == 'preview' && vars.TA4J_CORRECTNESS_WATCH_PREVIEW_PR != ''))) ||
        (github.event_name == 'schedule' && vars.TA4J_CORRECTNESS_WATCH_MODE == 'active') ||
        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' &&
         github.actor == 'TheCookieLab' && (inputs.preview || vars.TA4J_CORRECTNESS_WATCH_MODE == 'active')) ||
@@ -52,9 +53,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           MANUAL_PR: ${{ inputs.pr }}
           CANARY_PR: ${{ github.event.pull_request.number }}
+          PREVIEW_PR: ${{ vars.TA4J_CORRECTNESS_WATCH_PREVIEW_PR }}
+          MODE: ${{ vars.TA4J_CORRECTNESS_WATCH_MODE }}
         run: |
           case "$GITHUB_EVENT_NAME" in
-            workflow_run) python3 scripts/codex_watch.py select --direction relay ;;
+            workflow_run)
+              if [[ "$MODE" == 'preview' ]]; then
+                python3 scripts/codex_watch.py select --direction relay --only-pr "$PREVIEW_PR"
+              else
+                python3 scripts/codex_watch.py select --direction relay
+              fi
+              ;;
             schedule) python3 scripts/codex_watch.py select --direction reconcile ;;
             workflow_dispatch) python3 scripts/codex_watch.py select --pr "$MANUAL_PR" ;;
             pull_request) python3 scripts/codex_watch.py select --pr "$CANARY_PR" ;;
@@ -79,5 +88,6 @@ jobs:
         ${{ vars.TA4J_CORRECTNESS_WATCH_MODE == 'active' &&
         (github.event_name == 'workflow_run' || github.event_name == 'schedule' ||
          (github.event_name == 'workflow_dispatch' && !inputs.preview)) }}
+      canary: ${{ github.event_name == 'workflow_run' && vars.TA4J_CORRECTNESS_WATCH_MODE == 'preview' }}
     secrets:
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
