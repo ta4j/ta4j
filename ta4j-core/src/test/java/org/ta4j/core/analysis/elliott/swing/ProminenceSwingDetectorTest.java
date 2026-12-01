@@ -16,6 +16,7 @@ import org.ta4j.core.Bar;
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.BarBuilder;
 import org.ta4j.core.BaseBarSeries;
+import org.ta4j.core.indicators.RecentSwingIndicators;
 import org.ta4j.core.indicators.elliott.ElliottDegree;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
 import org.ta4j.core.mocks.MockBarBuilderFactory;
@@ -104,6 +105,29 @@ class ProminenceSwingDetectorTest {
     }
 
     @Test
+    void exhaustedDetectionReachesRecentSwingIndicatorsAsUnavailableValues() {
+        RevisionlessSeries series = new RevisionlessSeries(series(10, 20, 10, 20, 10, 20, 10).getBarData());
+        ProminenceSwingConfig config = new ProminenceSwingConfig(3, 1, 0, 1, 0.0);
+        RecentSwingIndicators.Pair pair = RecentSwingIndicators.fromDetector(series,
+                new ProminenceSwingDetector(config));
+        Bar interior = series.getBar(2);
+        int end = series.getEndIndex();
+        series.mutateOnEveryUnlockedRead(4,
+                () -> interior.addPrice(series.numFactory().numOf(50 + series.mutationCount)));
+        assertThat(pair.highs().getValue(end).isNaN()).isTrue();
+        assertThat(pair.highs().getPriceIndicator().getValue(3).isNaN()).isTrue();
+        assertThat(series.mutationCount).isLessThanOrEqualTo(8 * SwingHistorySnapshot.MAX_DETECTION_ATTEMPTS);
+
+        series.mutateOnUnlockedRead(-1, null);
+        RecentSwingIndicators.Pair fresh = RecentSwingIndicators.fromDetector(series,
+                new ProminenceSwingDetector(config));
+        assertThat(pair.highs().getValue(end)).isEqualTo(fresh.highs().getValue(end));
+        assertThat(pair.highs().getLatestSwingIndex(end)).isEqualTo(fresh.highs().getLatestSwingIndex(end));
+        assertThat(pair.highs().getPriceIndicator().getValue(3))
+                .isEqualTo(fresh.highs().getPriceIndicator().getValue(3));
+    }
+
+    @Test
     void revalidatesRetainedValuesAfterUnlockedEvaluation() {
         RevisionlessSeries series = new RevisionlessSeries(series(10, 20, 10, 20, 10, 20, 10).getBarData());
         ProminenceSwingConfig config = new ProminenceSwingConfig(3, 1, 0, 1, 0.0);
@@ -189,10 +213,13 @@ class ProminenceSwingDetectorTest {
 
         private void armDetectorScope() {
             // Only the detector's own observation scopes re-arm a persistent
-            // mutation, so each detection attempt sees exactly one change while
+            // mutation (through any series view), so each detection attempt sees exactly
+            // one change while
             // the indicator graph's internal reads stay stable.
             if (StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE)
-                    .walk(frames -> frames.skip(2).findFirst())
+                    .walk(frames -> frames
+                            .dropWhile(frame -> BarSeries.class.isAssignableFrom(frame.getDeclaringClass()))
+                            .findFirst())
                     .map(frame -> frame.getDeclaringClass() == ProminenceSwingDetector.class)
                     .orElse(false)) {
                 armed = true;

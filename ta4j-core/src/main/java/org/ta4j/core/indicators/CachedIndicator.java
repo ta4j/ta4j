@@ -1676,7 +1676,11 @@ public abstract class CachedIndicator<T> extends AbstractIndicator<T> {
      * @since 0.29.1
      */
     protected static void markResultTransient() {
-        TRANSIENT_SCOPE.get().tainted = true;
+        TransientScope scope = TRANSIENT_SCOPE.get();
+        // Outside an evaluation the mark would leak into the next one.
+        if (scope.depth > 0) {
+            scope.tainted = true;
+        }
     }
 
     /**
