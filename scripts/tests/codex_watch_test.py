@@ -82,8 +82,8 @@ class CorrectnessWatchTests(unittest.TestCase):
         self.assertNotIn("'pull_request'", publish_input)
         self.assertIn("== 'active'", publish_input)
         worker = (Path(__file__).resolve().parents[2] / ".github/workflows/codex-watch-worker.yml").read_text()
-        review, publish = worker.split("  publish:\n", 1)
-        self.assertIn("if: inputs.publish", publish)
+        review, publish = worker.split("\n  publish:\n", 1)
+        self.assertIn("if: (inputs.publish || inputs.canary)", publish)
         self.assertIn("pull-requests: write", publish)
         self.assertNotIn("pull-requests: write", review)
 
@@ -210,11 +210,9 @@ class CorrectnessWatchTests(unittest.TestCase):
         first = {"filename": "A.java", "sha": self.head, "status": "modified", "patch": "+a"}
         second = {"filename": "B.java", "sha": self.base, "status": "modified", "patch": "+b"}
         prior = watch.facts(self.item()) | {"complete": False, "covered": watch.fingerprints([first])}
-        def fetch(path):
-            return [first, second] if "/files?" in path else []
         with patch.object(watch, "old_state", return_value=prior), patch.object(watch, "seed_data", return_value={}), \
-             patch.object(watch, "rows", side_effect=fetch), patch.object(watch, "related_evidence", return_value={}), \
-             patch.object(watch, "ref", return_value=self.base):
+             patch.object(watch, "snapshot_files", return_value=[first, second]), patch.object(watch, "rows", return_value=[]), \
+             patch.object(watch, "related_evidence", return_value={}), patch.object(watch, "ref", return_value=self.base):
             record = watch.prepare(item, "closed")
         self.assertEqual(["B.java"], [change["filename"] for change in record["changes"]])
         self.assertEqual(prior["covered"], record["covered"])
@@ -264,7 +262,8 @@ class CorrectnessWatchTests(unittest.TestCase):
         record = {"related": {"linked_prs": [target]}}
         result = {"target_pr": 117}
         with patch.object(watch, "related_evidence", return_value={"linked_prs": [target]}), \
-             patch.object(watch, "rows", return_value=[]), patch.object(watch, "review", return_value="review") as post:
+             patch.object(watch, "pr", return_value=self.item(number=117)), patch.object(watch, "snapshot_files", return_value=[]), \
+             patch.object(watch, "review", return_value="review") as post:
             self.assertEqual("review", watch.linked_review(17, record, result))
             post.assert_called_once_with(117, self.head, result, [])
         with patch.object(watch, "related_evidence", return_value={"linked_prs": [target | {"headRefOid": self.base}]}), \
@@ -272,6 +271,63 @@ class CorrectnessWatchTests(unittest.TestCase):
             self.assertIsNone(watch.linked_review(17, record, result))
             self.assertIsNone(watch.linked_review(17, record, {"target_pr": 118}))
             post.assert_not_called()
+
+    def test_manifest_uses_immutable_compare_coordinates(self):
+        with patch.object(watch, "api", return_value={"files": []}) as api:
+            self.assertEqual([], watch.snapshot_files({"base": self.base, "head": self.head}))
+            api.assert_called_once_with(f"compare/{self.base}...{self.head}")
+        with self.assertRaises(ValueError):
+            watch.snapshot_files({"base": "master", "head": self.head})
+
+    def test_blocked_and_short_comparisons_stay_incomplete_without_a_model_run(self):
+        item = self.item(changed_files=2)
+        large = {"filename": "Big.java", "sha": self.head, "status": "modified", "patch": "x" * (watch.PATCH_LIMIT + 1)}
+        with patch.object(watch, "old_state", return_value={}), patch.object(watch, "seed_data", return_value={}), \
+             patch.object(watch, "snapshot_files", return_value=[large]):
+            record = watch.prepare(item, "synchronize")
+        self.assertFalse(record["probe"])
+        self.assertTrue(record["capped"])
+        self.assertEqual(watch.fingerprints([large]), record["blocked"])
+        with patch.object(watch, "pr", return_value=item), patch.object(watch, "old_state", return_value={}), \
+             patch.object(watch, "save_state") as save, patch.dict(watch.os.environ, {"GITHUB_RUN_ID": "716"}):
+            watch.publish(record, None)
+        stored = save.call_args.args[1]
+        self.assertFalse(stored["complete"])
+        self.assertFalse(stored["remaining"])
+        with patch.object(watch, "old_state", return_value=stored), patch.object(watch, "seed_data", return_value={}), \
+             patch.object(watch, "api", return_value=[]), patch.object(watch, "rows", return_value=[item]):
+            self.assertEqual([], watch.reconcile_candidates())
+
+    def test_same_snapshot_reconciles_completed_corrective_pr_without_model(self):
+        item = self.item()
+        prior = watch.facts(item) | {"complete": True, "links": {"window": {"fix": "https://example.test"}},
+                                    "dispositions": {"window": "open"}}
+        with patch.object(watch, "old_state", return_value=prior), \
+             patch.object(watch, "correction_dispositions", return_value={"window": "merged"}):
+            record = watch.prepare(item, "reconcile")
+        self.assertFalse(record["probe"])
+        self.assertEqual({"window": "merged"}, record["dispositions"])
+
+    def test_recovery_accepts_only_exact_signed_correction_commit(self):
+        files = {"Foo.java": "corrected"}
+        commit = {"commit": {"verification": {"verified": True}},
+                  "parents": [{"sha": self.base}], "files": [{"filename": "Foo.java"}]}
+        with patch.object(watch, "api", return_value=commit), patch.object(watch, "file_at", return_value="corrected"):
+            self.assertTrue(watch.verified_correction(self.head, self.base, files))
+        with patch.object(watch, "api", return_value=commit | {"commit": {"verification": {"verified": False}}}):
+            self.assertFalse(watch.verified_correction(self.head, self.base, files))
+        with patch.object(watch, "api", return_value=commit | {"parents": [{"sha": self.head}]}):
+            self.assertFalse(watch.verified_correction(self.head, self.base, files))
+        with patch.object(watch, "api", return_value=commit | {"files": commit["files"] + [{"filename": "Extra.java"}]}):
+            self.assertFalse(watch.verified_correction(self.head, self.base, files))
+
+    def test_approval_must_still_be_effective_at_the_reviewed_head(self):
+        review = {"author_association": "MEMBER", "user": {"login": "maintainer"},
+                  "state": "APPROVED", "commit_id": self.head}
+        self.assertTrue(watch.effective_approval([review], self.head))
+        self.assertFalse(watch.effective_approval([review], self.base))
+        self.assertFalse(watch.effective_approval([review, review | {"state": "DISMISSED"}], self.head))
+        self.assertFalse(watch.effective_approval([review, review | {"state": "CHANGES_REQUESTED"}], self.head))
 
     def test_repository_configuration_cannot_be_a_corrective_edit(self):
         record = {"pr": {"number": 17}, "master": self.base}

@@ -23,6 +23,8 @@ ROOT = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+){0,9}\Z")
 JAVA = re.compile(r"ta4j-(?:core|examples)/src/(?:main|test)/java/(?:[A-Za-z0-9_]+/)*[A-Za-z0-9_]+\.java\Z")
 EVENTS = {"opened", "synchronize", "reopened", "ready_for_review", "edited", "closed"}
 SLICE = 8
+PATCH_LIMIT = 12000
+COMPARE_LIMIT = 300
 MAINTAINER_ASSOCIATIONS = {"OWNER", "MEMBER"}
 FIX_FORWARD = re.compile(
     r"^(?:@codex-watch fix-forward|(?:i approve|i agree to|approved|agreed|"
@@ -194,6 +196,13 @@ def save_state(number, record, canary=False):
                 raise
 
 
+def snapshot_files(snapshot):
+    base, head = snapshot["base"], snapshot["head"]
+    if not SHA.fullmatch(base) or not SHA.fullmatch(head):
+        raise ValueError("The review snapshot must identify exact commits")
+    return api(f"compare/{base}...{head}")["files"]
+
+
 def fingerprints(changes):
     return {f["filename"]: digest([f["sha"], f["status"], f.get("previous_filename"), f.get("patch")])
             for f in changes}
@@ -232,6 +241,17 @@ def reconcile_candidates():
         state = old_state(number)
         if item["state"] != "open" and number not in map(int, seeds) and not state:
             continue
+        links = state.get("links", {})
+        linked_change = any(
+            "fix" in routes and state.get("dispositions", {}).get(root) == "open"
+            for root, routes in links.items()
+        ) and correction_dispositions(links) != state.get("dispositions", {})
+        if linked_change:
+            selected.append((state.get("run", 0), number))
+            continue
+        if ((state.get("blocked") or state.get("capped")) and state.get("remaining") is False and not state.get("retry")
+                and all(state.get(key) == item[key] for key in ("head", "base", "base_ref", "state", "draft"))):
+            continue
         if (state.get("terminal") and not state.get("retry") and item["state"] != "open"
                 and state.get("head") == item["head"] and state.get("state") == item["state"]):
             continue
@@ -247,15 +267,20 @@ def prepare(item, direction, canary=False):
     if current["head_ref"].startswith(FIX_PREFIX):
         return None
     prior = old_state(number, canary)
-    if direction == "remediation":
-        dispositions = correction_dispositions(prior.get("links", {}))
-        if not prior or prior.get("dispositions", {}) == dispositions:
-            return None
-        return {"pr": current, "prior": prior, "probe": False, "dispositions": dispositions}
-    if direction == "edited" and prior.get("head") == current["head"] and prior.get("base_ref") == current["base_ref"]:
-        return None
     same_snapshot = all(prior.get(key) == current[key]
                         for key in ("head", "base", "base_ref", "state", "draft"))
+    check_links = direction == "reconcile" and same_snapshot and any(
+        "fix" in routes and prior.get("dispositions", {}).get(root) == "open"
+        for root, routes in prior.get("links", {}).items()
+    )
+    if direction == "remediation" or check_links:
+        dispositions = correction_dispositions(prior.get("links", {}))
+        if prior and prior.get("dispositions", {}) != dispositions:
+            return {"pr": current, "prior": prior, "probe": False, "dispositions": dispositions}
+        if direction == "remediation":
+            return None
+    if direction == "edited" and prior.get("head") == current["head"] and prior.get("base_ref") == current["base_ref"]:
+        return None
     if same_snapshot and (prior.get("complete") or direction != "reconcile"):
         return None
     status = current["state"]
@@ -271,36 +296,44 @@ def prepare(item, direction, canary=False):
     if status == "closed":
         changes = []
     else:
-        changes = rows(f"pulls/{number}/files?per_page=100")
+        compare_snapshot = current
+        merge_commit = item.get("merge_commit_sha")
+        if status == "merged" and merge_commit and SHA.fullmatch(merge_commit):
+            parents = api(f"commits/{merge_commit}")["parents"]
+            if parents:
+                compare_snapshot = current | {"base": parents[0]["sha"]}
+        changes = snapshot_files(compare_snapshot)
     manifest = fingerprints(changes)
     dependencies = base_dependencies(prior, current["base"])
     if prior.get("base") != current["base"] and prior.get("base_ref") == current["base_ref"] and not dependencies and prior.get("covered"):
         # The previous review supplied no dependency evidence for this base transition.
         dependencies = {"pom.xml": digest(file_at("pom.xml", current["base"], missing=True))}
     todo = pending_files(manifest, prior, dependencies, current["base_ref"])
+    blocked = {f["filename"]: manifest[f["filename"]] for f in changes
+               if not f.get("patch") or len(f["patch"]) > PATCH_LIMIT}
+    pending = [path for path in todo if path not in blocked]
     attempted = prior.get("attempted", {})
-    todo.sort(key=lambda path: attempted.get(path) == manifest[path])
-    selected = set(todo[:SLICE])
+    pending.sort(key=lambda path: attempted.get(path) == manifest[path])
+    selected = set(pending[:SLICE])
     covered = {path: manifest[path] for path in manifest if path not in todo}
-    complete = not todo and len(changes) < 3000
-    if not todo and status == "open" and prior.get("draft") == current["draft"]:
-        return {"pr": current, "prior": prior, "covered": covered, "dependencies": dependencies,
-                "complete": complete, "manifest": manifest, "probe": False}
+    capped = (status != "closed" and
+              (len(changes) < item.get("changed_files", 0)
+               or (len(changes) == COMPARE_LIMIT and "changed_files" not in item)))
+    record = {"pr": current, "prior": prior, "manifest": manifest, "covered": covered,
+              "dependencies": dependencies, "blocked": blocked, "capped": capped,
+              "remaining": bool(pending), "complete": not todo and not capped}
+    if not pending and status == "open" and (not prior or prior.get("draft") == current["draft"]):
+        return record | {"probe": False}
     reviews = rows(f"pulls/{number}/reviews?per_page=100")
     comments = rows(f"pulls/{number}/comments?per_page=100")
-    approved = any(review["state"] == "APPROVED" and review["commit_id"] == current["head"]
-                   and review["author_association"] in {"OWNER", "MEMBER", "COLLABORATOR"} for review in reviews)
-    entries = [dict(metadata, patch=(metadata.get("patch") or "")[:12000],
-                    patch_complete=bool(metadata.get("patch")) and len(metadata["patch"]) <= 12000)
-               for metadata in changes if metadata["filename"] in selected]
+    approved = effective_approval(reviews, current["head"])
+    entries = [dict(metadata, patch_complete=True) for metadata in changes if metadata["filename"] in selected]
     related = related_evidence(number)
     maintainer = item["author_association"] in MAINTAINER_ASSOCIATIONS or item["user"]["login"] == "TheCookieLab"
     agreement = None
     if status == "open" and not maintainer and not approved:
         agreement = fix_forward_agreement(rows(f"issues/{number}/comments?per_page=100"))
-    return {
-        "pr": current, "prior": prior, "manifest": manifest, "covered": covered,
-        "dependencies": dependencies, "complete": complete, "capped": len(changes) >= 3000,
+    return record | {
         "probe": bool(entries or status != "open" or prior.get("draft") != current["draft"]),
         "master": ref("master"), "maintainer": maintainer, "approved": approved, "fix_forward": agreement,
         "changes": entries, "seed": seed, "related": related,
@@ -309,6 +342,16 @@ def prepare(item, direction, canary=False):
         "comments": [{k: x.get(k) for k in ("html_url", "path", "line")}
                      | {"body": (x.get("body") or "")[:1500]} for x in comments[-12:]],
     }
+
+
+def effective_approval(reviews, head):
+    decisions = {}
+    for review in reviews:
+        user = (review.get("user") or {}).get("login")
+        if review["author_association"] in MAINTAINER_ASSOCIATIONS or user == "TheCookieLab":
+            if review["state"] in {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}:
+                decisions[user] = (review["state"], review["commit_id"])
+    return ("APPROVED", head) in decisions.values()
 
 
 def fix_forward_agreement(comments):
@@ -360,6 +403,8 @@ def review_body(result):
 
 
 def changed_right_line(patch, line):
+    if type(line) is not int or line < 1:
+        return False
     right = None
     for row in patch.splitlines():
         if row.startswith("@@"):
@@ -401,10 +446,21 @@ def linked_review(number, record, result):
                  if item["number"] == target and item["state"] == "OPEN"), None)
     if not live or live["headRefOid"] != expected["headRefOid"]:
         return None
-    changes = rows(f"pulls/{target}/files?per_page=100")
+    snapshot = facts(pr(target))
+    if snapshot["state"] != "open" or snapshot["head"] != live["headRefOid"]:
+        return None
+    changes = snapshot_files(snapshot)
     for change in changes:
         change["patch"] = change.get("patch") or ""
     return review(target, live["headRefOid"], result, changes)
+
+
+def verified_correction(head, base, files):
+    commit = api(f"commits/{head}")
+    return (commit["commit"]["verification"]["verified"]
+            and [parent["sha"] for parent in commit["parents"]] == [base]
+            and {change["filename"] for change in commit["files"]} == set(files)
+            and all(file_at(path, head, missing=True) == contents for path, contents in files.items()))
 
 
 def correction(record, result):
@@ -437,7 +493,7 @@ def correction(record, result):
         remote = ref(branch)
     if remote == base:
         graph_commit(branch, base, f"Fix ta4j correctness: {brief}", files)
-    elif any(file_at(path, remote, missing=True) != contents for path, contents in files.items()):
+    elif not verified_correction(remote, base, files):
         return None
     return api("pulls", payload={"base": "master", "head": branch, "draft": True,
                "title": f"Fix ta4j correctness: {brief}",
@@ -500,15 +556,18 @@ def publish(record, result, canary=False):
             link = None
             blocker = result["fallback"]
             agreed = record.get("fix_forward")
+            approved = record.get("approved") and effective_approval(
+                rows(f"pulls/{number}/reviews?per_page=100"), current["head"]
+            )
             if agreed:
                 comments = rows(f"issues/{number}/comments?per_page=100")
                 agreed = fix_forward_agreement(comments) == agreed
             try:
                 if route == "review" and result.get("target_pr"):
                     link = linked_review(number, record, result)
-                elif route == "review" and current["state"] == "open" and not record["maintainer"] and not record["approved"] and not agreed:
+                elif route == "review" and current["state"] == "open" and not record["maintainer"] and not approved and not agreed:
                     link = review(number, current["head"], result, record["changes"])
-                if result["route"] == "fix" and (current["state"] == "merged" or record["maintainer"] or record["approved"] or agreed):
+                if result["route"] == "fix" and (current["state"] == "merged" or record["maintainer"] or approved or agreed):
                     link = correction(record, result)
             except GitHubError as error:
                 retry = not isinstance(error, SignatureError)
@@ -534,7 +593,9 @@ def publish(record, result, canary=False):
         "attempted": (prior.get("attempted", {}) if closed else
                       {path: version for path, version in record["manifest"].items()
                        if prior.get("attempted", {}).get(path) == version or path in attempted}),
+        "blocked": record.get("blocked", {}), "capped": record.get("capped", False),
         "dispositions": dispositions, "retry": retry, "complete": complete,
+        "remaining": bool(set(record["manifest"]) - set(covered) - set(record.get("blocked", {}))),
         "terminal": not retry and (closed or (current["state"] == "merged" and complete)),
         "run": int(os.environ["GITHUB_RUN_ID"]),
     }
