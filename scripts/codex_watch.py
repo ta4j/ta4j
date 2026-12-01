@@ -350,7 +350,11 @@ def prepare(item, direction, canary=False):
     unresolved = bool(prior.get("links") or prior.get("retry") or seed.get("links"))
     if status != "open" and prior.get("terminal") and same_snapshot and not prior.get("retry") and not pending_roots:
         return None
-    keep_coverage = status == "merged" and (bool(seed) or (bool(prior) and not prior.get("complete")))
+    inputs_changed = any(prior.get(key) != current[key] for key in ("head", "base", "base_ref"))
+    keep_coverage = status == "merged" and (
+        bool(seed) or (bool(prior) and (not prior.get("complete") or inputs_changed))
+        or (direction == "closed" and not prior)
+    )
     if status != "open" and not unresolved and not keep_coverage:
         if not prior and not seed:
             return None
@@ -387,8 +391,11 @@ def prepare(item, direction, canary=False):
     record = {"pr": current, "prior": prior, "manifest": manifest, "covered": covered,
               "dependencies": dependencies, "blocked": blocked, "capped": capped,
               "remaining": bool(pending), "complete": not todo and not capped}
-    if not pending and not pending_roots and status == "open" and (not prior or prior.get("draft") == current["draft"]):
-        return record | {"probe": False}
+    if not pending and not pending_roots:
+        if status == "open" and (not prior or prior.get("draft") == current["draft"]):
+            return record | {"probe": False}
+        if status == "merged" and not unresolved:
+            return record | {"probe": False}
     reviews = rows(f"pulls/{number}/reviews?per_page=100")
     comments = rows(f"pulls/{number}/comments?per_page=100")
     entries = [dict(metadata, patch_complete=True) for metadata in changes if metadata["filename"] in selected]

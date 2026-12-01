@@ -568,6 +568,24 @@ class CorrectnessWatchTests(unittest.TestCase):
                     self.assertEqual(agreement, record["fix_forward"])
                     self.assertIsNone(watch.prepare(item, "synchronize"))
 
+    def test_merge_after_new_head_never_seals_old_complete_coverage(self):
+        item = self.item(state="closed", merged=True, author_association="NONE", user={"login": "contributor"})
+        current = watch.facts(item)
+        original = {"filename": "A.java", "sha": "d" * 40, "status": "modified", "patch": "+old"}
+        latest = original | {"sha": self.head, "patch": "+new"}
+        prior = current | {"head": "c" * 40, "state": "open", "complete": True,
+                           "covered": watch.fingerprints([original])}
+        with patch.object(watch, "old_state", return_value=prior), patch.object(watch, "seed_data", return_value={}), \
+             patch.object(watch, "snapshot_files", return_value=[latest]) as comparison, \
+             patch.object(watch, "rows", return_value=[]), patch.object(watch, "related_evidence", return_value={}), \
+             patch.object(watch, "ref", return_value=self.base):
+            record = watch.prepare(item, "closed")
+        comparison.assert_called_once_with(current)
+        self.assertTrue(record["probe"])
+        self.assertFalse(record["complete"])
+        self.assertFalse(record.get("seal_terminal", False))
+        self.assertEqual(watch.fingerprints([latest]), record["manifest"])
+
     def test_repository_configuration_cannot_be_a_corrective_edit(self):
         record = {"pr": {"number": 17}, "master": self.base}
         result = {"root": "regression", "finding": {"problem": "Example"},
