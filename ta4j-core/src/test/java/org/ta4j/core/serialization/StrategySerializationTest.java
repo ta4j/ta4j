@@ -31,6 +31,7 @@ import org.ta4j.core.indicators.RSIIndicator;
 import org.ta4j.core.indicators.helpers.ClosePriceIndicator;
 import org.ta4j.core.indicators.helpers.CrossIndicator;
 import org.ta4j.core.indicators.helpers.FixedBooleanIndicator;
+import org.ta4j.core.rules.named.NamedRule;
 import org.ta4j.core.rules.AndRule;
 import org.ta4j.core.rules.BooleanIndicatorRule;
 import org.ta4j.core.rules.CrossedDownIndicatorRule;
@@ -42,6 +43,8 @@ import org.ta4j.core.rules.StopLossRule;
 import org.ta4j.core.rules.UnderIndicatorRule;
 import org.ta4j.core.strategy.named.NamedStrategy;
 import org.ta4j.core.strategy.named.NamedStrategyFixture;
+
+import ta4jtest.external.RuleHolder;
 
 public class StrategySerializationTest {
 
@@ -1403,6 +1406,27 @@ public class StrategySerializationTest {
         assertThrows(IllegalArgumentException.class, () -> StrategySerialization.fromJson(series, json));
         Strategy restored = StrategySerialization.fromTrustedJson(series, json);
         assertThat(restored.toJson()).isEqualTo(json);
+    }
+
+    @Test
+    public void registeredNestedNamedRuleRoundTripsThroughCanonicalJson() {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3, 4).build();
+        Class<RuleHolder.RegisteredRule> type = RuleHolder.RegisteredRule.class;
+        Strategy original = new BaseStrategy("Registered", RuleHolder.RegisteredRule.create(),
+                RuleHolder.RegisteredRule.create());
+        String json = original.toJson();
+
+        NamedRule.registerImplementation(type);
+        try {
+            Strategy restored = StrategySerialization.fromJson(series, json);
+            assertThat(restored.getEntryRule()).isExactlyInstanceOf(type);
+            assertThat(restored.getExitRule()).isExactlyInstanceOf(type);
+            assertThat(restored.toJson()).isEqualTo(json);
+        } finally {
+            NamedRule.unregisterImplementation(type);
+        }
+
+        assertThrows(IllegalArgumentException.class, () -> StrategySerialization.fromJson(series, json));
     }
 
     @Test

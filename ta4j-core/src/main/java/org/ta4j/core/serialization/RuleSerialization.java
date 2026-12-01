@@ -378,17 +378,26 @@ public final class RuleSerialization {
      * @return the registered type, or {@code null} if none matches exactly
      */
     private static Class<? extends Rule> registeredNamedRule(String type) {
-        String simpleName = type.substring(type.lastIndexOf('.') + 1);
-        if (simpleName.isEmpty()) {
-            return null;
+        String afterPackage = type.substring(type.lastIndexOf('.') + 1);
+        // Nested types describe with binary names but register under simple names;
+        // a top-level name may itself contain '$', so both candidates are tried.
+        String afterNesting = afterPackage.substring(afterPackage.lastIndexOf('$') + 1);
+        for (String candidate : new String[] { afterPackage, afterNesting }) {
+            if (candidate.isEmpty()) {
+                continue;
+            }
+            Class<? extends NamedRule> registered = NamedRule.lookup(candidate)
+                    .filter(match -> match.getName().equals(type) || match.getSimpleName().equals(type))
+                    .orElse(null);
+            if (registered != null) {
+                return registered;
+            }
         }
-        return NamedRule.lookup(simpleName)
-                .filter(candidate -> candidate.getName().equals(type) || candidate.getSimpleName().equals(type))
-                .orElse(null);
+        return null;
     }
 
     private static boolean isRegisteredNamedRule(Class<? extends Rule> ruleType) {
-        return NamedRule.class.isAssignableFrom(ruleType) && registeredNamedRule(ruleType.getName()) == ruleType;
+        return NamedRule.lookup(ruleType.getSimpleName()).orElse(null) == ruleType;
     }
 
     private static final class DeserializationMatch {

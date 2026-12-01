@@ -43,6 +43,7 @@ import org.ta4j.core.rules.DayOfWeekRule;
 import org.ta4j.core.rules.FixedRule;
 import org.ta4j.core.rules.NotRule;
 import org.ta4j.core.rules.OrRule;
+import org.ta4j.core.rules.named.NamedRule;
 import org.ta4j.core.rules.InSlopeRule;
 import org.ta4j.core.rules.OverIndicatorRule;
 import org.ta4j.core.rules.TrailingFixedAmountStopGainRule;
@@ -50,6 +51,8 @@ import org.ta4j.core.rules.TrailingFixedAmountStopLossRule;
 import org.ta4j.core.rules.UnderIndicatorRule;
 import org.ta4j.core.rules.VoteRule;
 import org.ta4j.core.rules.XorRule;
+
+import ta4jtest.external.RuleHolder;
 
 /**
  * Comprehensive tests for rule serialization and deserialization.
@@ -1122,6 +1125,41 @@ public class RuleSerializationTest {
         assertThrows(IllegalArgumentException.class, () -> RuleSerialization.fromDescriptor(series, descriptor));
         assertThat(RuleSerialization.fromTrustedDescriptor(series, descriptor))
                 .isInstanceOf(ta4jtest.external.ExternalRules.TrustedRule.class);
+    }
+
+    @Test
+    public void registeredNestedNamedRuleRoundTripsByBinaryName() {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3, 4).build();
+        Class<RuleHolder.RegisteredRule> type = RuleHolder.RegisteredRule.class;
+        Rule original = RuleHolder.RegisteredRule.create();
+        ComponentDescriptor descriptor = RuleSerialization.describe(original);
+        assertThat(descriptor.getType()).isEqualTo("ta4jtest.external.RuleHolder$RegisteredRule");
+
+        NamedRule.registerImplementation(type);
+        try {
+            assertThat(NamedRule.lookup("RegisteredRule")).contains(type);
+            Rule restored = RuleSerialization.fromDescriptor(series, descriptor);
+            assertThat(restored).isExactlyInstanceOf(type);
+            assertThat(restored.getName()).isEqualTo(original.getName());
+            assertThat(restored.isSatisfied(2)).isTrue();
+            assertThat(restored.isSatisfied(3)).isFalse();
+
+            // Only the package-private no-arg constructor matches a bare type.
+            assertThat(RuleSerialization.fromDescriptor(series, ComponentDescriptor.typeOnly(type.getName())))
+                    .isExactlyInstanceOf(type);
+
+            for (String impostor : List.of("ta4jtest.other.RuleHolder$RegisteredRule",
+                    "ta4jtest.external.Other$RegisteredRule", "ta4jtest.external.RegisteredRule",
+                    "RuleHolder$RegisteredRule")) {
+                assertThrows(IllegalArgumentException.class,
+                        () -> RuleSerialization.fromDescriptor(series, ComponentDescriptor.typeOnly(impostor)),
+                        impostor);
+            }
+        } finally {
+            NamedRule.unregisterImplementation(type);
+        }
+
+        assertThrows(IllegalArgumentException.class, () -> RuleSerialization.fromDescriptor(series, descriptor));
     }
 
     @Test
