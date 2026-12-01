@@ -386,6 +386,32 @@ class CorrectnessWatchTests(unittest.TestCase):
                 watch.publish(record | {"prior": recorded}, result)
             review.assert_called_once()
 
+    def test_base_move_keeps_invalidating_without_dependency_evidence(self):
+        item = self.item(author_association="MEMBER", user={"login": "owner"})
+        change = {"filename": "A.java", "sha": self.head, "status": "modified", "patch": "+a"}
+        covered = watch.fingerprints([change])
+        prior = watch.facts(item) | {"base": "c" * 40, "complete": True, "covered": covered}
+        for old in (prior, prior | {"dependencies": {"pom.xml": watch.digest("same")},
+                                    "dependency_unknown": ["A.java"]}):
+            with patch.object(watch, "old_state", return_value=old), patch.object(watch, "seed_data", return_value={}), \
+                 patch.object(watch, "snapshot_files", return_value=[change]), patch.object(watch, "rows", return_value=[]), \
+                 patch.object(watch, "related_evidence", return_value={}), patch.object(watch, "ref", return_value=self.base), \
+                 patch.object(watch, "file_at", return_value="same"):
+                record = watch.prepare(item, "synchronize")
+            self.assertTrue(record["probe"])
+            self.assertEqual({}, record["covered"])
+            self.assertEqual(["A.java"], [part["filename"] for part in record["changes"]])
+
+    def test_completed_closed_pr_with_pending_publication_is_reconciled(self):
+        item = self.item(state="closed", author_association="MEMBER", user={"login": "owner"})
+        prior = watch.facts(item) | {"retry": True, "complete": True, "terminal": False, "run": 4}
+        with patch.object(watch, "checkpoint_numbers", return_value=set()), patch.object(watch, "old_state", return_value=prior), \
+             patch.object(watch, "api", return_value=[item]), patch.object(watch, "rows", return_value=[]), \
+             patch.object(watch, "seed_data", return_value={}), patch.object(watch, "related_evidence", return_value={}), \
+             patch.object(watch, "ref", return_value=self.base):
+            self.assertEqual([17], watch.reconcile_candidates())
+            self.assertTrue(watch.prepare(item, "reconcile")["probe"])
+
     def test_repository_configuration_cannot_be_a_corrective_edit(self):
         record = {"pr": {"number": 17}, "master": self.base}
         result = {"root": "regression", "finding": {"problem": "Example"},

@@ -278,7 +278,7 @@ def reconcile_candidates():
         if (state.get("terminal") and not state.get("retry") and item["state"] != "open"
                 and state.get("head") == item["head"] and state.get("state") == item["state"]):
             continue
-        if (not state.get("complete") or any(state.get(key) != item[key]
+        if (state.get("retry") or not state.get("complete") or any(state.get(key) != item[key]
                                              for key in ("head", "base", "base_ref", "state", "draft"))):
             selected.append((state.get("run", 0), number))
     return [number for _, number in sorted(selected)[:3]]
@@ -301,7 +301,7 @@ def prepare(item, direction, canary=False):
             return None
     if direction == "edited" and prior.get("head") == current["head"] and prior.get("base_ref") == current["base_ref"]:
         return None
-    if same_snapshot and (prior.get("complete") or direction != "reconcile"):
+    if same_snapshot and ((prior.get("complete") and not prior.get("retry")) or direction != "reconcile"):
         return None
     status = current["state"]
     seed = seed_data().get(str(number), {})
@@ -325,10 +325,13 @@ def prepare(item, direction, canary=False):
         changes = snapshot_files(compare_snapshot)
     manifest = fingerprints(changes)
     dependencies = base_dependencies(prior, current["base"])
-    if prior.get("base") != current["base"] and prior.get("base_ref") == current["base_ref"] and not dependencies and prior.get("covered"):
-        # The previous review supplied no dependency evidence for this base transition.
-        dependencies = {"pom.xml": digest(file_at("pom.xml", current["base"], missing=True))}
-    todo = pending_files(manifest, prior, dependencies, current["base_ref"])
+    coverage = prior
+    if prior.get("base") != current["base"]:
+        unknown = set(prior.get("dependency_unknown", []))
+        stable = {path: version for path, version in prior.get("covered", {}).items()
+                  if prior.get("dependencies") and path not in unknown}
+        coverage = prior | {"covered": stable}
+    todo = pending_files(manifest, coverage, dependencies, current["base_ref"])
     blocked = {f["filename"]: manifest[f["filename"]] for f in changes
                if not f.get("patch") or len(f["patch"]) > PATCH_LIMIT}
     pending = [path for path in todo if path not in blocked]
@@ -558,11 +561,17 @@ def publish(record, result, canary=False):
     if result:
         for path in set(result["covered"]) & trustworthy:
             covered[path] = record["manifest"][path]
+    unknown = set(prior.get("dependency_unknown", []))
     dependencies = dict(record["dependencies"])
     if result:
-        for path in dict.fromkeys(result["dependencies"][:16]):
-            if (JAVA.fullmatch(path) or path == "pom.xml") and path not in dependencies:
-                dependencies[path] = digest(file_at(path, current["base"], missing=True))
+        reported = {path for path in result["dependencies"][:16] if JAVA.fullmatch(path) or path == "pom.xml"}
+        reviewed = set(result["covered"]) & trustworthy
+        if reported:
+            unknown.difference_update(reviewed)
+        else:
+            unknown.update(reviewed)
+        for path in sorted(reported - dependencies.keys()):
+            dependencies[path] = digest(file_at(path, current["base"], missing=True))
     links = {root: dict(routes) for root, routes in prior.get("links", {}).items()}
     dispositions = correction_dispositions(links) if result else prior.get("dispositions", {})
     fallback = prior.get("fallback")
@@ -617,6 +626,7 @@ def publish(record, result, canary=False):
     attempted = {entry["filename"] for entry in record.get("changes", [])}
     store = current | {
         "covered": prior.get("covered", {}) if closed else covered, "dependencies": dependencies,
+        "dependency_unknown": sorted(unknown if closed else unknown & covered.keys()),
         "links": links, "fallback": fallback,
         "attempted": (prior.get("attempted", {}) if closed else
                       {path: version for path, version in record["manifest"].items()
