@@ -1163,6 +1163,36 @@ public class RuleSerializationTest {
     }
 
     @Test
+    public void registeredNestedNamedRuleWithDollarInSimpleNameRoundTrips() {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3, 4).build();
+        Class<RuleHolder.Dollar$Rule> type = RuleHolder.Dollar$Rule.class;
+        Rule original = RuleHolder.Dollar$Rule.create();
+        ComponentDescriptor descriptor = RuleSerialization.describe(original);
+        assertThat(descriptor.getType()).isEqualTo("ta4jtest.external.RuleHolder$Dollar$Rule");
+
+        NamedRule.registerImplementation(type);
+        try {
+            assertThat(NamedRule.lookup("Dollar$Rule")).contains(type);
+            Rule restored = RuleSerialization.fromDescriptor(series, descriptor);
+            assertThat(restored).isExactlyInstanceOf(type);
+            assertThat(restored.getName()).isEqualTo(original.getName());
+            assertThat(restored.isSatisfied(3)).isTrue();
+            assertThat(restored.isSatisfied(2)).isFalse();
+
+            for (String impostor : List.of("ta4jtest.other.RuleHolder$Dollar$Rule",
+                    "ta4jtest.external.Other$Dollar$Rule", "ta4jtest.external.RuleHolder$Rule")) {
+                assertThrows(IllegalArgumentException.class,
+                        () -> RuleSerialization.fromDescriptor(series, ComponentDescriptor.typeOnly(impostor)),
+                        impostor);
+            }
+        } finally {
+            NamedRule.unregisterImplementation(type);
+        }
+
+        assertThrows(IllegalArgumentException.class, () -> RuleSerialization.fromDescriptor(series, descriptor));
+    }
+
+    @Test
     public void untrustedDescriptorCannotUseNonPublicConstructors() {
         BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3).build();
         // The private constructor skips the validation the public constructor

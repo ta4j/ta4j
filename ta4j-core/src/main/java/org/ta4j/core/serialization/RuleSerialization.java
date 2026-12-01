@@ -378,22 +378,24 @@ public final class RuleSerialization {
      * @return the registered type, or {@code null} if none matches exactly
      */
     private static Class<? extends Rule> registeredNamedRule(String type) {
-        String afterPackage = type.substring(type.lastIndexOf('.') + 1);
-        // Nested types describe with binary names but register under simple names;
-        // a top-level name may itself contain '$', so both candidates are tried.
-        String afterNesting = afterPackage.substring(afterPackage.lastIndexOf('$') + 1);
-        for (String candidate : new String[] { afterPackage, afterNesting }) {
-            if (candidate.isEmpty()) {
-                continue;
+        // Nested types describe with binary names but register under simple names,
+        // and a simple name may itself contain '$', so every '$' boundary is tried.
+        String candidate = type.substring(type.lastIndexOf('.') + 1);
+        while (true) {
+            if (!candidate.isEmpty()) {
+                Class<? extends NamedRule> registered = NamedRule.lookup(candidate)
+                        .filter(match -> match.getName().equals(type) || match.getSimpleName().equals(type))
+                        .orElse(null);
+                if (registered != null) {
+                    return registered;
+                }
             }
-            Class<? extends NamedRule> registered = NamedRule.lookup(candidate)
-                    .filter(match -> match.getName().equals(type) || match.getSimpleName().equals(type))
-                    .orElse(null);
-            if (registered != null) {
-                return registered;
+            int boundary = candidate.indexOf('$');
+            if (boundary < 0) {
+                return null;
             }
+            candidate = candidate.substring(boundary + 1);
         }
-        return null;
     }
 
     private static boolean isRegisteredNamedRule(Class<? extends Rule> ruleType) {

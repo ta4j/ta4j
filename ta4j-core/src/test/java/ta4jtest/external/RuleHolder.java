@@ -33,4 +33,25 @@ public final class RuleHolder {
             return index % 2 == 0;
         }
     }
+
+    /** Declared with a literal '$', so its binary name is ambiguous. */
+    public static final class Dollar$Rule extends NamedRule {
+
+        Dollar$Rule() {
+            super(Dollar$Rule.class);
+        }
+
+        public Dollar$Rule(BarSeries series, String... parameters) {
+            super(Dollar$Rule.class, parameters);
+        }
+
+        public static Dollar$Rule create() {
+            return new Dollar$Rule();
+        }
+
+        @Override
+        public boolean isSatisfied(int index, TradingRecord tradingRecord) {
+            return index % 2 == 1;
+        }
+    }
 }
