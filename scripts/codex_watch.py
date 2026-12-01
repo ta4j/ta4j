@@ -288,7 +288,7 @@ def reconcile_candidates():
     extra_states = {}
     for number in (seed_numbers | checkpoint_numbers()) - items.keys():
         state = old_state(number)
-        if number not in seed_numbers and state.get("terminal") and not state.get("retry") and not tracked_corrections(state):
+        if number not in seed_numbers and state.get("terminal") and not state.get("retry") and not state.get("closure_recheck") and not tracked_corrections(state):
             continue
         extra_states[number] = state
         items[number] = facts(pr(number))
@@ -304,7 +304,7 @@ def reconcile_candidates():
         if linked_change:
             selected.append((state.get("run", 0), number))
             continue
-        pending_roots = item["state"] == "merged" and bool(state.get("pending_roots"))
+        pending_roots = bool(state.get("closure_recheck") or (item["state"] == "merged" and state.get("pending_roots")))
         if ((state.get("blocked") or state.get("capped")) and not pending_roots and state.get("remaining") is False and not state.get("retry")
                 and all(state.get(key) == item[key] for key in ("head", "base", "base_ref", "state", "draft"))):
             continue
@@ -334,7 +334,8 @@ def prepare(item, direction, canary=False):
             return None
     if direction == "edited" and prior.get("head") == current["head"] and prior.get("base_ref") == current["base_ref"]:
         return None
-    pending_roots = current["state"] == "merged" and bool(prior.get("pending_roots"))
+    closure_recheck = sorted(prior.get("closure_recheck", []))
+    pending_roots = bool(closure_recheck or (current["state"] == "merged" and prior.get("pending_roots")))
     if same_snapshot and ((prior.get("complete") and not prior.get("retry") and not pending_roots)
                           or direction != "reconcile"):
         return None
@@ -380,7 +381,7 @@ def prepare(item, direction, canary=False):
     record = {"pr": current, "prior": prior, "manifest": manifest, "covered": covered,
               "dependencies": dependencies, "blocked": blocked, "capped": capped,
               "remaining": bool(pending), "complete": not todo and not capped}
-    if not pending and status == "open" and (not prior or prior.get("draft") == current["draft"]):
+    if not pending and not closure_recheck and status == "open" and (not prior or prior.get("draft") == current["draft"]):
         return record | {"probe": False}
     reviews = rows(f"pulls/{number}/reviews?per_page=100")
     comments = rows(f"pulls/{number}/comments?per_page=100")
@@ -392,7 +393,8 @@ def prepare(item, direction, canary=False):
     if status == "open" and not maintainer and not approved:
         agreement = fix_forward_agreement(rows(f"issues/{number}/comments?per_page=100"))
     return record | {
-        "probe": bool(entries or status != "open" or prior.get("draft") != current["draft"]),
+        "probe": bool(entries or closure_recheck or status != "open" or prior.get("draft") != current["draft"]),
+        "recheck_root": closure_recheck[0] if closure_recheck else None,
         "master": ref("master"), "maintainer": maintainer, "approved": approved, "fix_forward": agreement,
         "changes": entries, "seed": seed, "related": related,
         "reviews": [{k: x.get(k) for k in ("html_url", "state", "commit_id", "body")}
@@ -573,6 +575,13 @@ def correction_dispositions(links):
             dispositions[root] = facts(pr(int(match[1])))["state"]
     return dispositions
 
+def closed_corrections(prior, dispositions):
+    accepted = set(prior.get("reconciled_roots", []))
+    return {root for root, status in dispositions.items()
+            if status == "closed" and prior.get("dispositions", {}).get(root) == "open"
+            and root not in accepted}
+
+
 def write_summary(message):
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
         print(message, file=summary)
@@ -588,7 +597,10 @@ def publish(record, result, canary=False):
         save_state(number, prior | current | {"terminal": True, "run": int(os.environ["GITHUB_RUN_ID"])}, canary)
         return
     if "dispositions" in record:
-        save_state(number, prior | {"dispositions": record["dispositions"]}, canary)
+        recheck = set(prior.get("closure_recheck", [])) | closed_corrections(prior, record["dispositions"])
+        save_state(number, prior | {"dispositions": record["dispositions"],
+                                    "closure_recheck": sorted(recheck),
+                                    "terminal": prior.get("terminal", False) and not recheck}, canary)
         return
     covered = dict(record["covered"])
     trustworthy = {entry["filename"] for entry in record.get("changes", []) if entry["patch_complete"]}
@@ -610,6 +622,8 @@ def publish(record, result, canary=False):
     links = {root: dict(routes) for root, routes in prior.get("links", {}).items()}
     dispositions = correction_dispositions(links) if result else prior.get("dispositions", {})
     reconciled = set(prior.get("reconciled_roots", []))
+    recheck = set(prior.get("closure_recheck", [])) | closed_corrections(prior, dispositions)
+    recheck_root = record.get("recheck_root")
     if result and not canary:
         reconciled.update(set(result.get("reconciled_roots", [])) & links.keys())
     retry = False
@@ -629,10 +643,14 @@ def publish(record, result, canary=False):
                                                                 "impact", "correction", "regression"))):
                 raise ValueError("Actionable output needs a concrete, complete correctness finding")
         target = result.get("target_pr") or number
+        rechecking = root == recheck_root and root in recheck
         receipt_key = f"review:{target}" if route == "review" else route
-        if receipt_key not in links.get(root, {}):
+        if rechecking or receipt_key not in links.get(root, {}):
             link = None
             blocker = result["fallback"]
+            if rechecking and route == "fix":
+                blocker = ("The prior corrective PR closed without merging. Check the maintainer disposition and "
+                           "route the still-valid defect to an authorized replacement. " + blocker).strip()
             agreed = record.get("fix_forward")
             approved = route != "fallback" and record.get("approved") and effective_approval(
                 rows(f"pulls/{number}/reviews?per_page=100"), current["head"]
@@ -645,7 +663,7 @@ def publish(record, result, canary=False):
                     link = linked_review(number, record, result)
                 elif route == "review" and current["state"] == "open" and not record["maintainer"] and not approved and not agreed:
                     link = review(number, current["head"], result, record["changes"])
-                if result["route"] == "fix" and (current["state"] == "merged" or record["maintainer"] or approved or agreed):
+                if route == "fix" and not rechecking and (current["state"] == "merged" or record["maintainer"] or approved or agreed):
                     link = correction(record, result)
             except GitHubError as error:
                 retry = not isinstance(error, SignatureError)
@@ -655,13 +673,28 @@ def publish(record, result, canary=False):
                 if result["route"] == "fix":
                     dispositions[root] = "open"
                 notify = f"{link}\n\n{result['finding']['problem']}\n\nValidation: static source review."
-            elif "fallback" not in links.get(root, {}):
+            elif ("closure_fallback" if rechecking else "fallback") not in links.get(root, {}):
+                fallback_key = "closure_fallback" if rechecking else "fallback"
                 run_url = f"https://github.com/{REPO}/actions/runs/{int(os.environ['GITHUB_RUN_ID'])}"
-                links.setdefault(root, {})["fallback"] = run_url
+                links.setdefault(root, {})[fallback_key] = run_url
                 evidence = "" if route == "fallback" else review_body(result) + "\n\n"
                 detail = blocker or "The workflow could not publish the scoped action. Verify the current head and deliver the correction with the required regression tests."
                 prompt = f"Repository: {REPO}\nPR: https://github.com/{REPO}/pull/{number}\nExact head: {current['head']}\n\n{evidence}{detail}"
                 notify = f"<pre>{escape(prompt)}</pre>"
+    if result and not canary and recheck_root in recheck and not retry:
+        routed = result.get("root") == recheck_root and result["route"] != "none"
+        if routed or recheck_root in reconciled:
+            recheck.discard(recheck_root)
+        elif result["route"] == "none":
+            recheck.discard(recheck_root)
+            run_url = f"https://github.com/{REPO}/actions/runs/{int(os.environ['GITHUB_RUN_ID'])}"
+            links.setdefault(recheck_root, {})["closure_fallback"] = run_url
+            previous = links[recheck_root].get("fix", "")
+            assignment = (f"Revalidate {recheck_root} at https://github.com/{REPO}/pull/{number} "
+                          f"and exact head {current['head']}. The prior correction closed unmerged: {previous}. "
+                          "Check the maintainer disposition and confirm the defect on master. If it still applies, "
+                          "route the minimal signed correction with focused regression evidence under the existing policy.")
+            notify = f"<pre>{escape(assignment)}</pre>"
     if retry:
         covered = record["covered"]
     closed = current["state"] == "closed"
@@ -675,13 +708,14 @@ def publish(record, result, canary=False):
         "covered": prior.get("covered", {}) if closed else covered, "dependencies": dependencies,
         "dependency_unknown": sorted(unknown if closed else unknown & covered.keys()),
         "links": links, "pending_roots": pending_roots, "reconciled_roots": sorted(reconciled),
+        "closure_recheck": sorted(recheck),
         "attempted": (prior.get("attempted", {}) if closed else
                       {path: version for path, version in record["manifest"].items()
                        if prior.get("attempted", {}).get(path) == version or path in attempted}),
         "blocked": record.get("blocked", {}), "capped": record.get("capped", False),
         "dispositions": dispositions, "retry": retry, "complete": complete,
         "remaining": bool(set(record["manifest"]) - set(covered) - set(record.get("blocked", {}))),
-        "terminal": not retry and (closed or (current["state"] == "merged" and complete and not pending_roots)),
+        "terminal": not retry and not recheck and (closed or (current["state"] == "merged" and complete and not pending_roots)),
         "run": int(os.environ["GITHUB_RUN_ID"]),
     }
     save_state(number, store, canary)

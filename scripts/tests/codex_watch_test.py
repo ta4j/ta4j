@@ -501,6 +501,53 @@ class CorrectnessWatchTests(unittest.TestCase):
             self.assertEqual([17], watch.reconcile_candidates())
             self.assertTrue(watch.prepare(item, "reconcile")["probe"])
 
+    def test_closing_unmerged_correction_rechecks_the_root_once_without_reopening(self):
+        item = self.item(state="closed", merged=True, author_association="NONE", user={"login": "contributor"})
+        current = watch.facts(item)
+        prior = current | {"complete": True, "terminal": True, "links": {
+            "window": {"fix": "https://github.com/ta4j/ta4j/pull/117"}},
+            "dispositions": {"window": "open"}}
+        with patch.object(watch, "pr", return_value=item), patch.object(watch, "old_state", return_value=prior), \
+             patch.object(watch, "correction_dispositions", return_value={"window": "closed"}), \
+             patch.object(watch, "save_state") as save:
+            disposition = watch.prepare(item, "remediation")
+            self.assertFalse(disposition["probe"])
+            watch.publish(disposition, None)
+        queued = save.call_args.args[1]
+        self.assertEqual(["window"], queued["closure_recheck"])
+        self.assertFalse(queued["terminal"])
+        with patch.object(watch, "pr", return_value=item), patch.object(watch, "old_state", return_value=queued), \
+             patch.object(watch, "correction_dispositions", return_value={"window": "closed"}), \
+             patch.object(watch, "checkpoint_numbers", return_value=set()), patch.object(watch, "api", return_value=[item]), \
+             patch.object(watch, "rows", return_value=[]), patch.object(watch, "seed_data", return_value={}), \
+             patch.object(watch, "snapshot_files", return_value=[]), patch.object(watch, "related_evidence", return_value={}), \
+             patch.object(watch, "ref", return_value=self.base):
+            self.assertEqual([17], watch.reconcile_candidates())
+            record = watch.prepare(item, "reconcile")
+            self.assertTrue(record["probe"])
+            self.assertEqual("window", record["recheck_root"])
+            result = {"route": "fix", "root": "window", "covered": [], "dependencies": [], "fallback": "",
+                      "finding": {"severity": "P2", "problem": "Window", "trigger": "empty", "expected": "NaN",
+                                  "actual": "throws", "impact": "backtest fails", "correction": "guard input",
+                                  "regression": "Assert NaN"}}
+            with patch.object(watch, "save_state") as state, patch.object(watch, "correction") as fix, \
+                 patch.object(watch, "write_summary") as summary, patch.dict(watch.os.environ, {"GITHUB_RUN_ID": "721"}):
+                watch.publish(record, result)
+                fix.assert_not_called()
+                summary.assert_called_once()
+            resolved = state.call_args.args[1]
+            self.assertEqual([], resolved["closure_recheck"])
+            self.assertTrue(resolved["terminal"])
+            self.assertIn("closure_fallback", resolved["links"]["window"])
+            self.assertEqual(prior["links"]["window"]["fix"], resolved["links"]["window"]["fix"])
+            with patch.object(watch, "old_state", return_value=resolved):
+                self.assertIsNone(watch.prepare(item, "reconcile"))
+
+    def test_merged_or_accepted_fix_does_not_enqueue_recheck(self):
+        prior = {"dispositions": {"window": "open"}}
+        self.assertEqual(set(), watch.closed_corrections(prior, {"window": "merged"}))
+        self.assertEqual(set(), watch.closed_corrections(prior | {"reconciled_roots": ["window"]}, {"window": "closed"}))
+
     def test_repository_configuration_cannot_be_a_corrective_edit(self):
         record = {"pr": {"number": 17}, "master": self.base}
         result = {"root": "regression", "finding": {"problem": "Example"},
