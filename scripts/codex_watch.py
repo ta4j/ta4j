@@ -23,6 +23,12 @@ ROOT = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+){0,9}\Z")
 JAVA = re.compile(r"ta4j-(?:core|examples)/src/(?:main|test)/java/(?:[A-Za-z0-9_]+/)*[A-Za-z0-9_]+\.java\Z")
 EVENTS = {"opened", "synchronize", "reopened", "ready_for_review", "edited", "closed"}
 SLICE = 8
+MAINTAINER_ASSOCIATIONS = {"OWNER", "MEMBER"}
+FIX_FORWARD = re.compile(
+    r"^(?:@codex-watch fix-forward|(?:i approve|i agree to|approved|agreed|"
+    r"(?:please )?proceed with|use|we agree to)(?:: +| +)(?:(?:a|the) +)?fix[- ]forward)[.!]?$",
+    re.IGNORECASE | re.MULTILINE,
+)
 COMMIT = """
 mutation($input:CreateCommitOnBranchInput!) {
   createCommitOnBranch(input:$input) { commit { oid signature { isValid } } }
@@ -226,6 +232,9 @@ def reconcile_candidates():
         state = old_state(number)
         if item["state"] != "open" and number not in map(int, seeds) and not state:
             continue
+        if (state.get("terminal") and not state.get("retry") and item["state"] != "open"
+                and state.get("head") == item["head"] and state.get("state") == item["state"]):
+            continue
         if (not state.get("complete") or any(state.get(key) != item[key]
                                              for key in ("head", "base", "base_ref", "state", "draft"))):
             selected.append((state.get("run", 0), number))
@@ -249,12 +258,20 @@ def prepare(item, direction, canary=False):
                         for key in ("head", "base", "base_ref", "state", "draft"))
     if same_snapshot and (prior.get("complete") or direction != "reconcile"):
         return None
-    merged_or_closed = current["state"] != "open"
-    if merged_or_closed and prior.get("state") == current["state"] and not prior.get("links") and not prior.get("retry"):
+    status = current["state"]
+    seed = seed_data().get(str(number), {})
+    unresolved = bool(prior.get("links") or prior.get("retry") or seed.get("links"))
+    if status != "open" and prior.get("terminal") and same_snapshot and not prior.get("retry"):
         return None
-    if merged_or_closed and not prior.get("links") and not prior.get("retry") and str(number) not in seed_data():
-        return None
-    changes = [] if merged_or_closed else rows(f"pulls/{number}/files?per_page=100")
+    keep_coverage = status == "merged" and (bool(seed) or (bool(prior) and not prior.get("complete")))
+    if status != "open" and not unresolved and not keep_coverage:
+        if not prior and not seed:
+            return None
+        return {"pr": current, "prior": prior, "probe": False, "seal_terminal": True}
+    if status == "closed":
+        changes = []
+    else:
+        changes = rows(f"pulls/{number}/files?per_page=100")
     manifest = fingerprints(changes)
     dependencies = base_dependencies(prior, current["base"])
     if prior.get("base") != current["base"] and prior.get("base_ref") == current["base_ref"] and not dependencies and prior.get("covered"):
@@ -265,8 +282,8 @@ def prepare(item, direction, canary=False):
     todo.sort(key=lambda path: attempted.get(path) == manifest[path])
     selected = set(todo[:SLICE])
     covered = {path: manifest[path] for path in manifest if path not in todo}
-    complete = bool(merged_or_closed or (not todo and len(changes) < 3000))
-    if not todo and not merged_or_closed and prior.get("draft") == current["draft"]:
+    complete = not todo and len(changes) < 3000
+    if not todo and status == "open" and prior.get("draft") == current["draft"]:
         return {"pr": current, "prior": prior, "covered": covered, "dependencies": dependencies,
                 "complete": complete, "manifest": manifest, "probe": False}
     reviews = rows(f"pulls/{number}/reviews?per_page=100")
@@ -277,18 +294,39 @@ def prepare(item, direction, canary=False):
                     patch_complete=bool(metadata.get("patch")) and len(metadata["patch"]) <= 12000)
                for metadata in changes if metadata["filename"] in selected]
     related = related_evidence(number)
+    maintainer = item["author_association"] in MAINTAINER_ASSOCIATIONS or item["user"]["login"] == "TheCookieLab"
+    agreement = None
+    if status == "open" and not maintainer and not approved:
+        agreement = fix_forward_agreement(rows(f"issues/{number}/comments?per_page=100"))
     return {
         "pr": current, "prior": prior, "manifest": manifest, "covered": covered,
         "dependencies": dependencies, "complete": complete, "capped": len(changes) >= 3000,
-        "probe": bool(entries or merged_or_closed or prior.get("draft") != current["draft"]),
-        "master": ref("master"), "maintainer": item["author_association"] in {"OWNER", "MEMBER"}
-        or item["user"]["login"] == "TheCookieLab", "approved": approved,
-        "changes": entries, "seed": seed_data().get(str(number), {}), "related": related,
+        "probe": bool(entries or status != "open" or prior.get("draft") != current["draft"]),
+        "master": ref("master"), "maintainer": maintainer, "approved": approved, "fix_forward": agreement,
+        "changes": entries, "seed": seed, "related": related,
         "reviews": [{k: x.get(k) for k in ("html_url", "state", "commit_id", "body")}
                     | {"body": (x.get("body") or "")[:1800]} for x in reviews[-12:]],
         "comments": [{k: x.get(k) for k in ("html_url", "path", "line")}
                      | {"body": (x.get("body") or "")[:1500]} for x in comments[-12:]],
     }
+
+
+def fix_forward_agreement(comments):
+    for comment in reversed(comments):
+        if (comment["author_association"] not in MAINTAINER_ASSOCIATIONS
+                and comment["user"]["login"] != "TheCookieLab"):
+            continue
+        inside_code = False
+        lines = []
+        for line in (comment.get("body") or "").splitlines():
+            line = line.strip()
+            if line.startswith(("```", "~~~")):
+                inside_code = not inside_code
+            elif not inside_code and not line.startswith(">") and re.search(r"\bfix[- ]forward\b", line, flags=re.I):
+                lines.append(line)
+        if lines:
+            return comment["html_url"] if FIX_FORWARD.fullmatch(lines[-1]) else None
+    return None
 
 
 def related_evidence(number):
@@ -351,6 +389,24 @@ def review(number, head, result, changes):
     return api(f"pulls/{number}/reviews", payload=details)["html_url"]
 
 
+def linked_review(number, record, result):
+    target = result.get("target_pr", 0)
+    if type(target) is not int or target < 1 or target == number:
+        return None
+    expected = next((item for item in record.get("related", {}).get("linked_prs", [])
+                     if item["number"] == target and item["state"] == "OPEN"), None)
+    if not expected:
+        return None
+    live = next((item for item in related_evidence(number)["linked_prs"]
+                 if item["number"] == target and item["state"] == "OPEN"), None)
+    if not live or live["headRefOid"] != expected["headRefOid"]:
+        return None
+    changes = rows(f"pulls/{target}/files?per_page=100")
+    for change in changes:
+        change["patch"] = change.get("patch") or ""
+    return review(target, live["headRefOid"], result, changes)
+
+
 def correction(record, result):
     number = record["pr"]["number"]
     base = record["master"]
@@ -409,6 +465,9 @@ def publish(record, result, canary=False):
     prior = record["prior"]
     if facts(pr(number)) != current or old_state(number, canary) != prior:
         return
+    if record.get("seal_terminal"):
+        save_state(number, prior | current | {"terminal": True, "run": int(os.environ["GITHUB_RUN_ID"])}, canary)
+        return
     if "dispositions" in record:
         save_state(number, prior | {"dispositions": record["dispositions"]}, canary)
         return
@@ -417,10 +476,10 @@ def publish(record, result, canary=False):
     if result:
         for path in set(result["covered"]) & trustworthy:
             covered[path] = record["manifest"][path]
-    dependencies = record["dependencies"]
+    dependencies = dict(record["dependencies"])
     if result:
-        for path in set(result["dependencies"]) | set(dependencies):
-            if (JAVA.fullmatch(path) or path == "pom.xml") and len(dependencies) < 16 and path not in dependencies:
+        for path in dict.fromkeys(result["dependencies"][:16]):
+            if (JAVA.fullmatch(path) or path == "pom.xml") and path not in dependencies:
                 dependencies[path] = digest(file_at(path, current["base"], missing=True))
     links = {root: dict(routes) for root, routes in prior.get("links", {}).items()}
     dispositions = correction_dispositions(links) if result else prior.get("dispositions", {})
@@ -440,10 +499,16 @@ def publish(record, result, canary=False):
         if route not in links.get(root, {}):
             link = None
             blocker = result["fallback"]
+            agreed = record.get("fix_forward")
+            if agreed:
+                comments = rows(f"issues/{number}/comments?per_page=100")
+                agreed = fix_forward_agreement(comments) == agreed
             try:
-                if result["route"] == "review" and current["state"] == "open" and not record["maintainer"] and not record["approved"]:
+                if route == "review" and result.get("target_pr"):
+                    link = linked_review(number, record, result)
+                elif route == "review" and current["state"] == "open" and not record["maintainer"] and not record["approved"] and not agreed:
                     link = review(number, current["head"], result, record["changes"])
-                if result["route"] == "fix" and (current["state"] == "merged" or record["maintainer"] or record["approved"]):
+                if result["route"] == "fix" and (current["state"] == "merged" or record["maintainer"] or record["approved"] or agreed):
                     link = correction(record, result)
             except GitHubError as error:
                 retry = not isinstance(error, SignatureError)
@@ -459,13 +524,18 @@ def publish(record, result, canary=False):
                 notify = f"<pre>{escape(prompt)}</pre>"
     if retry:
         covered = record["covered"]
+    closed = current["state"] == "closed"
+    complete = (prior.get("complete", False) if closed
+                else not retry and not record.get("capped") and len(covered) == len(record["manifest"]))
+    attempted = {entry["filename"] for entry in record.get("changes", [])}
     store = current | {
-        "covered": covered, "dependencies": dependencies, "links": links, "fallback": fallback,
-        "attempted": {path: record["manifest"][path] for path in record["manifest"]
-                      if prior.get("attempted", {}).get(path) == record["manifest"][path]
-                      or path in {entry["filename"] for entry in record.get("changes", [])}},
-        "dispositions": dispositions, "retry": retry,
-        "complete": (not retry and not record.get("capped") and len(covered) == len(record["manifest"])),
+        "covered": prior.get("covered", {}) if closed else covered, "dependencies": dependencies,
+        "links": links, "fallback": fallback,
+        "attempted": (prior.get("attempted", {}) if closed else
+                      {path: version for path, version in record["manifest"].items()
+                       if prior.get("attempted", {}).get(path) == version or path in attempted}),
+        "dispositions": dispositions, "retry": retry, "complete": complete,
+        "terminal": not retry and (closed or (current["state"] == "merged" and complete)),
         "run": int(os.environ["GITHUB_RUN_ID"]),
     }
     save_state(number, store, canary)
@@ -474,8 +544,9 @@ def publish(record, result, canary=False):
 
 
 def emit(name, value):
+    encoded = value if isinstance(value, str) else json.dumps(value, separators=(",", ":"))
     with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-        print(f"{name}={json.dumps(value, separators=(',', ':'))}", file=output)
+        print(f"{name}={encoded}", file=output)
 
 
 def main():

@@ -4,6 +4,7 @@
 import io
 import json
 import sys
+import tempfile
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -177,6 +178,100 @@ class CorrectnessWatchTests(unittest.TestCase):
             with patch.object(watch, "old_state", return_value=fixed):
                 watch.publish(record, result)
             fix.assert_called_once()
+
+    def test_directions_are_literal_workflow_outputs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "outputs"
+            with patch.dict(watch.os.environ, {"GITHUB_OUTPUT": str(path)}):
+                watch.emit("numbers", [17])
+                watch.emit("direction", "remediation")
+                watch.emit("probe", False)
+            self.assertEqual(["numbers=[17]", "direction=remediation", "probe=false"], path.read_text().splitlines())
+
+    def test_terminal_noop_preserves_coverage_and_stops_consuming_queue_slots(self):
+        item = self.item(state="closed")
+        prior = watch.facts(self.item()) | {"complete": True, "covered": {"A.java": "fingerprint"}}
+        with patch.object(watch, "old_state", return_value=prior), patch.object(watch, "seed_data", return_value={}):
+            record = watch.prepare(item, "closed")
+            self.assertFalse(record["probe"])
+            with patch.object(watch, "pr", return_value=item), patch.object(watch, "save_state") as save, \
+                 patch.dict(watch.os.environ, {"GITHUB_RUN_ID": "712"}):
+                watch.publish(record, None)
+        stored = save.call_args.args[1]
+        self.assertEqual(prior["covered"], stored["covered"])
+        self.assertEqual("closed", stored["state"])
+        self.assertTrue(stored["terminal"])
+        with patch.object(watch, "old_state", return_value=stored), patch.object(watch, "seed_data", return_value={}), \
+             patch.object(watch, "api", return_value=[item]), patch.object(watch, "rows", return_value=[]):
+            self.assertEqual([], watch.reconcile_candidates())
+
+    def test_merge_does_not_discard_unfinished_coverage(self):
+        item = self.item(state="closed", merged=True, author_association="NONE", user={"login": "contributor"})
+        first = {"filename": "A.java", "sha": self.head, "status": "modified", "patch": "+a"}
+        second = {"filename": "B.java", "sha": self.base, "status": "modified", "patch": "+b"}
+        prior = watch.facts(self.item()) | {"complete": False, "covered": watch.fingerprints([first])}
+        def fetch(path):
+            return [first, second] if "/files?" in path else []
+        with patch.object(watch, "old_state", return_value=prior), patch.object(watch, "seed_data", return_value={}), \
+             patch.object(watch, "rows", side_effect=fetch), patch.object(watch, "related_evidence", return_value={}), \
+             patch.object(watch, "ref", return_value=self.base):
+            record = watch.prepare(item, "closed")
+        self.assertEqual(["B.java"], [change["filename"] for change in record["changes"]])
+        self.assertEqual(prior["covered"], record["covered"])
+        self.assertFalse(record["complete"])
+        with patch.object(watch, "pr", return_value=item), patch.object(watch, "old_state", return_value=prior), \
+             patch.object(watch, "save_state") as saves, patch.dict(watch.os.environ, {"GITHUB_RUN_ID": "713"}):
+            watch.publish(record, {"route": "none", "covered": [], "dependencies": []})
+            self.assertFalse(saves.call_args.args[1]["complete"])
+
+    def test_fix_forward_agreement_requires_an_affirmative_maintainer_comment(self):
+        comment = {"body": "Please proceed with a fix-forward.", "html_url": "https://example.test/comment",
+                   "author_association": "MEMBER", "user": {"login": "maintainer"}}
+        self.assertEqual(comment["html_url"], watch.fix_forward_agreement([comment]))
+        self.assertIsNone(watch.fix_forward_agreement([comment | {"author_association": "CONTRIBUTOR"}]))
+        self.assertIsNone(watch.fix_forward_agreement([comment | {"body": "Please proceed with a fix-forward if approved."}]))
+        self.assertIsNone(watch.fix_forward_agreement([comment | {"body": "> Please proceed with a fix-forward."}]))
+        self.assertIsNone(watch.fix_forward_agreement([comment, comment | {"body": "Do not proceed with fix-forward."}]))
+        self.assertIsNone(watch.fix_forward_agreement([comment | {"body": "```\nPlease proceed with a fix-forward.\n```"}]))
+        item = self.item()
+        record = {"pr": watch.facts(item), "prior": {}, "covered": {}, "dependencies": {}, "manifest": {},
+                  "maintainer": False, "approved": False, "fix_forward": comment["html_url"]}
+        result = {"route": "fix", "root": "window-overflow", "covered": [], "dependencies": [], "fallback": "",
+                  "finding": {"severity": "P2", "problem": "bad window", "trigger": "empty input",
+                              "expected": "NaN", "actual": "throws", "impact": "backtest fails",
+                              "correction": "guard input", "regression": "assert NaN"}}
+        with patch.object(watch, "pr", return_value=item), patch.object(watch, "old_state", return_value={}), \
+             patch.object(watch, "rows", return_value=[comment]), patch.object(watch, "save_state"), \
+             patch.object(watch, "correction", return_value="https://example.test/fix") as fix, \
+             patch.object(watch, "write_summary"), patch.dict(watch.os.environ, {"GITHUB_RUN_ID": "714"}):
+            watch.publish(record, result)
+            fix.assert_called_once()
+
+    def test_accumulated_slices_retain_dependency_hashes(self):
+        item = self.item()
+        directory = "ta4j-core/src/main/java/org/ta4j/core/"
+        earlier = {f"{directory}Earlier{i}.java": str(i) for i in range(16)}
+        additional = f"{directory}Next.java"
+        record = {"pr": watch.facts(item), "prior": {}, "covered": {}, "dependencies": earlier, "manifest": {}}
+        with patch.object(watch, "pr", return_value=item), patch.object(watch, "old_state", return_value={}), \
+             patch.object(watch, "file_at", return_value="new contents"), patch.object(watch, "save_state") as save, \
+             patch.dict(watch.os.environ, {"GITHUB_RUN_ID": "715"}):
+            watch.publish(record, {"route": "none", "covered": [], "dependencies": [additional]})
+        self.assertEqual(earlier | {additional: watch.digest("new contents")}, save.call_args.args[1]["dependencies"])
+
+    def test_linked_remediation_routes_feedback_only_at_the_confirmed_head(self):
+        target = {"number": 117, "state": "OPEN", "headRefOid": self.head}
+        record = {"related": {"linked_prs": [target]}}
+        result = {"target_pr": 117}
+        with patch.object(watch, "related_evidence", return_value={"linked_prs": [target]}), \
+             patch.object(watch, "rows", return_value=[]), patch.object(watch, "review", return_value="review") as post:
+            self.assertEqual("review", watch.linked_review(17, record, result))
+            post.assert_called_once_with(117, self.head, result, [])
+        with patch.object(watch, "related_evidence", return_value={"linked_prs": [target | {"headRefOid": self.base}]}), \
+             patch.object(watch, "review") as post:
+            self.assertIsNone(watch.linked_review(17, record, result))
+            self.assertIsNone(watch.linked_review(17, record, {"target_pr": 118}))
+            post.assert_not_called()
 
     def test_repository_configuration_cannot_be_a_corrective_edit(self):
         record = {"pr": {"number": 17}, "master": self.base}
