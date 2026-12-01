@@ -1,6 +1,9 @@
 ## Unreleased
 
-- _No changes yet._
+### Breaking
+
+- **Untrusted analysis-criterion JSON only restores ta4j criteria (`CF-756`)**: `AnalysisCriterion.fromJson(...)`, `AnalysisCriterionSerialization.fromJson(...)` and `fromDescriptor(...)` now reject fully qualified class names outside the `org.ta4j.core.criteria` package tree before the class is loaded, initialized or constructed. Shorthand expressions still build any criterion type produced by an alias registered in the supplied `NamedAssetRegistry`. To restore custom criteria from data you control, call the new `AnalysisCriterionSerialization.fromTrustedJson(...)` or `fromTrustedDescriptor(...)`.
+- **Resource limits on descriptor-reachable parameters (`CF-756`)**: settings that previously allowed unbounded CPU or memory now fail fast with `IllegalArgumentException`. LPPL profiles accept at most 100,000 grid points, 10,000 optimizer evaluations and 100,000,000 model evaluations per fit; `RWIHighIndicator` and `RWILowIndicator` accept `barCount` up to 1,000; Monte Carlo forecasts accept at most 10,000 horizon bars, 1,000,000 paths and 1,000,000,000 path steps; `OnlineChangePointForecastStateIndicator` accepts `maximumRunLength` up to 10,000; and trend-line indicators accept at most 512 swing points and 130,816 candidate pairs. Defaults are unchanged and stay well inside every limit.
 
 ## 0.30.1 (2026-11-30)
 
@@ -37,6 +40,7 @@ This release includes the changes originally prepared for 0.30.0, which was not 
 - **Distinguish undefined calculations from valid returns**: `PercentageChangeIndicator` rejects underflowed growth factors without moving the threshold baseline. `PeriodicalGrowthRateIndicator` counts bars exactly, updates earlier values once their period completes, and returns `NaN` from `getTotalReturn()` for undefined complete periods or aggregate underflow or overflow.
 - **Clearer nested rule reconstruction failures**: unexpected runtime failures are no longer reported as a missing compatible constructor when restoring nested components, including a `ChainRule` link.
 - **Keep named asset descriptors compact**: Very large or small thresholds retain scientific notation instead of expanding into strings of zeros. Invalid exponents report the argument location.
+- **Lower memory and CPU on long histories (`CF-756`)**: detector-backed recent-swing pairs no longer cache a full pivot list for every scanned bar, `MutualInformationIndicator` stores only occupied bins instead of a `binCount²` matrix, RWI indicators share one true-range source across their ATR helpers, and `ElliottScenarioGenerator` is linear rather than quadratic in the number of swings with unchanged results.
 - **Open position cost basis excludes future aggregate entry fills**: `OpenPositionCostBasisCriterion` now sums only entry fills visible at the logical series end, so an aggregate entry with later fills no longer inflates the cost basis when evaluated on an earlier series window.
 - **NaN-priced trade fill fees default to zero**: `TradeFill` now derives an omitted fee from the amount's number factory when the price is `NaN`, so the default fee is a real zero instead of `NaN`.
 
