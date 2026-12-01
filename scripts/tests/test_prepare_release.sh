@@ -341,6 +341,47 @@ EOF
 }
 
 # -----------------------------------------------------------------------------
+test_repository_release_preparation() {
+  echo "Running test_repository_release_preparation"
+  run_test
+
+  # Exercise the real pending changelog and README without touching the checkout.
+  cp "$ROOT/CHANGELOG.md" "$ROOT/README.md" .
+  cp -R "$ROOT/release" release
+  local version
+  version=$(python3 - "$ROOT/pom.xml" <<'PY'
+import sys
+from pathlib import Path
+import xml.etree.ElementTree as ET
+
+root = ET.parse(sys.argv[1]).getroot()
+major, minor, patch = map(int, root.find("{*}version").text.removesuffix("-SNAPSHOT").split("."))
+while Path(f"release/{major}.{minor}.{patch}.md").exists():
+    patch += 1
+print(f"{major}.{minor}.{patch}")
+PY
+)
+  scripts/prepare-release.sh "$version" >/dev/null
+
+  python3 - "$ROOT" "$version" <<'PY'
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1])
+version = sys.argv[2]
+pending = (root / "CHANGELOG.md").read_text().split("\n", 1)[1].strip()
+if not pending or pending == "- _No changes yet._":
+    pending = "_No notable changes recorded._"
+notes = Path(f"release/{version}.md").read_text()
+assert notes.split("\n", 1)[1].strip() == pending, "Pending changes were not archived intact"
+assert Path("CHANGELOG.md").read_text() == "## Unreleased\n\n- _No changes yet._\n"
+for archive in (root / "release").glob("*.md"):
+    assert (Path("release") / archive.name).read_bytes() == archive.read_bytes(), archive.name
+PY
+  finish_test
+  pass "test_repository_release_preparation"
+}
+
 main() {
   test_basic_flow
   test_missing_unreleased
@@ -348,6 +389,7 @@ main() {
   test_snapshot_patch_increment
   test_missing_readme_sentinel
   test_invalid_release_version
+  test_repository_release_preparation
 
   echo "All tests passed."
 }
