@@ -586,6 +586,32 @@ class CorrectnessWatchTests(unittest.TestCase):
         self.assertFalse(record.get("seal_terminal", False))
         self.assertEqual(watch.fingerprints([latest]), record["manifest"])
 
+    def test_completed_open_pr_retries_a_transient_publication_after_fallback(self):
+        item = self.item(author_association="NONE", user={"login": "contributor"})
+        current = watch.facts(item)
+        prior = current | {"complete": True, "retry": True, "retry_root": "window",
+                           "links": {"window": {"fallback": "https://github.com/ta4j/ta4j/actions/runs/111"}}}
+        approval = {"author_association": "MEMBER", "user": {"login": "maintainer"},
+                    "state": "APPROVED", "commit_id": self.head}
+        with patch.object(watch, "old_state", return_value=prior), patch.object(watch, "seed_data", return_value={}), \
+             patch.object(watch, "snapshot_files", return_value=[]), patch.object(watch, "rows", return_value=[approval]), \
+             patch.object(watch, "related_evidence", return_value={}), patch.object(watch, "ref", return_value=self.base):
+            record = watch.prepare(item, "reconcile")
+        self.assertTrue(record["probe"])
+        with patch.object(watch, "pr", return_value=item), patch.object(watch, "old_state", return_value=prior), \
+             patch.object(watch, "save_state") as state, patch.object(watch, "correction", return_value="https://example.test/fix") as fix, \
+             patch.object(watch, "rows", return_value=[approval]), patch.object(watch, "write_summary"), \
+             patch.dict(watch.os.environ, {"GITHUB_RUN_ID": "722"}):
+            watch.publish(record, {"route": "none", "covered": [], "dependencies": []})
+            self.assertTrue(state.call_args.args[1]["retry"])
+            result = {"route": "fix", "root": "window", "covered": [], "dependencies": [], "fallback": "",
+                      "finding": {"severity": "P2", "problem": "Window", "trigger": "empty", "expected": "NaN",
+                                  "actual": "throws", "impact": "backtest fails", "correction": "guard input", "regression": "Assert NaN"}}
+            watch.publish(record, result)
+            fix.assert_called_once()
+            self.assertFalse(state.call_args.args[1]["retry"])
+            self.assertIsNone(state.call_args.args[1]["retry_root"])
+
     def test_repository_configuration_cannot_be_a_corrective_edit(self):
         record = {"pr": {"number": 17}, "master": self.base}
         result = {"root": "regression", "finding": {"problem": "Example"},

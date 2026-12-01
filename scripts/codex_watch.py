@@ -338,9 +338,9 @@ def prepare(item, direction, canary=False):
         return None
     closure_recheck = sorted(prior.get("closure_recheck", []))
     new_authority = None
-    if direction == "reconcile" and current["state"] == "open" and prior.get("pending_roots"):
+    if direction == "reconcile" and current["state"] == "open" and (prior.get("pending_roots") or prior.get("retry")):
         new_authority = fix_forward_authority(number, current["head"])
-    pending_roots = bool(closure_recheck or (current["state"] == "merged" and prior.get("pending_roots"))
+    pending_roots = bool(prior.get("retry") or closure_recheck or (current["state"] == "merged" and prior.get("pending_roots"))
                          or (new_authority and any(new_authority)))
     if same_snapshot and ((prior.get("complete") and not prior.get("retry") and not pending_roots)
                           or direction != "reconcile"):
@@ -649,7 +649,10 @@ def publish(record, result, canary=False):
     recheck_root = record.get("recheck_root")
     if result and not canary:
         reconciled.update(set(result.get("reconciled_roots", [])) & links.keys())
-    retry = False
+    retry = bool(prior.get("retry"))
+    retry_root = prior.get("retry_root")
+    if retry_root in reconciled:
+        retry, retry_root = False, None
     notify = None
     if result and not canary and result["route"] != "none":
         route = result["route"]
@@ -667,8 +670,11 @@ def publish(record, result, canary=False):
                 raise ValueError("Actionable output needs a concrete, complete correctness finding")
         target = result.get("target_pr") or number
         rechecking = root == recheck_root and root in recheck
+        retrying = retry and root == retry_root
+        if retrying:
+            retry, retry_root = False, None
         receipt_key = f"review:{target}" if route == "review" else route
-        if rechecking or receipt_key not in links.get(root, {}):
+        if rechecking or retrying or receipt_key not in links.get(root, {}):
             link = None
             blocker = result["fallback"]
             if rechecking and route == "fix":
@@ -689,7 +695,8 @@ def publish(record, result, canary=False):
                 if route == "fix" and not rechecking and (current["state"] == "merged" or record["maintainer"] or approved or agreed):
                     link = correction(record, result)
             except GitHubError as error:
-                retry = not isinstance(error, SignatureError)
+                if not isinstance(error, SignatureError):
+                    retry, retry_root = True, root
                 blocker = f"{error}\n\n{blocker}".strip()
             if link:
                 links.setdefault(root, {})[receipt_key] = link
@@ -736,7 +743,7 @@ def publish(record, result, canary=False):
                       {path: version for path, version in record["manifest"].items()
                        if prior.get("attempted", {}).get(path) == version or path in attempted}),
         "blocked": record.get("blocked", {}), "capped": record.get("capped", False),
-        "dispositions": dispositions, "retry": retry, "complete": complete,
+        "dispositions": dispositions, "retry": retry, "retry_root": retry_root, "complete": complete,
         "remaining": bool(set(record["manifest"]) - set(covered) - set(record.get("blocked", {}))),
         "terminal": not retry and not recheck and (closed or (current["state"] == "merged" and complete and not pending_roots)),
         "run": int(os.environ["GITHUB_RUN_ID"]),
