@@ -159,7 +159,7 @@ class CorrectnessWatchTests(unittest.TestCase):
         current = watch.facts(item)
         review_link = "https://github.com/ta4j/ta4j/pull/17#pullrequestreview-123"
         fix_link = "https://github.com/ta4j/ta4j/pull/117"
-        prior = {"links": {"window-overflow": {"review": review_link}}}
+        prior = {"links": {"window-overflow": {"review:17": review_link}}}
         record = {"pr": current, "prior": prior, "covered": {}, "dependencies": {},
                   "manifest": {}, "maintainer": False, "approved": False}
         result = {"route": "fix", "root": "window-overflow", "covered": [], "dependencies": [], "fallback": "",
@@ -172,7 +172,7 @@ class CorrectnessWatchTests(unittest.TestCase):
              patch.dict(watch.os.environ, {"GITHUB_RUN_ID": "712"}):
             watch.publish(record, result)
             fixed = saved.call_args.args[1]
-            self.assertEqual({"review": review_link, "fix": fix_link}, fixed["links"]["window-overflow"])
+            self.assertEqual({"review:17": review_link, "fix": fix_link}, fixed["links"]["window-overflow"])
             fix.assert_called_once()
             record["prior"] = fixed
             with patch.object(watch, "old_state", return_value=fixed):
@@ -202,7 +202,8 @@ class CorrectnessWatchTests(unittest.TestCase):
         self.assertEqual("closed", stored["state"])
         self.assertTrue(stored["terminal"])
         with patch.object(watch, "old_state", return_value=stored), patch.object(watch, "seed_data", return_value={}), \
-             patch.object(watch, "api", return_value=[item]), patch.object(watch, "rows", return_value=[]):
+             patch.object(watch, "api", return_value=[item]), patch.object(watch, "rows", return_value=[]), \
+             patch.object(watch, "checkpoint_numbers", return_value=set()):
             self.assertEqual([], watch.reconcile_candidates())
 
     def test_merge_does_not_discard_unfinished_coverage(self):
@@ -295,7 +296,8 @@ class CorrectnessWatchTests(unittest.TestCase):
         self.assertFalse(stored["complete"])
         self.assertFalse(stored["remaining"])
         with patch.object(watch, "old_state", return_value=stored), patch.object(watch, "seed_data", return_value={}), \
-             patch.object(watch, "api", return_value=[]), patch.object(watch, "rows", return_value=[item]):
+             patch.object(watch, "api", return_value=[]), patch.object(watch, "rows", return_value=[item]), \
+             patch.object(watch, "checkpoint_numbers", return_value=set()):
             self.assertEqual([], watch.reconcile_candidates())
 
     def test_same_snapshot_reconciles_completed_corrective_pr_without_model(self):
@@ -328,6 +330,38 @@ class CorrectnessWatchTests(unittest.TestCase):
         self.assertFalse(watch.effective_approval([review], self.base))
         self.assertFalse(watch.effective_approval([review, review | {"state": "DISMISSED"}], self.head))
         self.assertFalse(watch.effective_approval([review, review | {"state": "CHANGES_REQUESTED"}], self.head))
+
+    def test_reconciliation_recovers_an_older_merged_checkpoint(self):
+        item = self.item(merged=True, state="closed")
+        prior = watch.facts(self.item()) | {"complete": False, "run": 4}
+        with patch.object(watch, "checkpoint_numbers", return_value={17}), patch.object(watch, "api", return_value=[]), \
+             patch.object(watch, "rows", return_value=[]), patch.object(watch, "seed_data", return_value={}), \
+             patch.object(watch, "old_state", return_value=prior), patch.object(watch, "pr", return_value=item) as pr:
+            self.assertEqual([17], watch.reconcile_candidates())
+            pr.assert_called_once_with(17)
+
+    def test_linked_review_has_a_distinct_receipt_from_source_review(self):
+        item = self.item()
+        repo_url = "https://github.com/ta4j/ta4j/pull/"
+        source = repo_url + "17#pullrequestreview-123"
+        target = repo_url + "117#pullrequestreview-456"
+        prior = {"links": {"window": {"review:17": source}}}
+        record = {"pr": watch.facts(item), "prior": prior, "covered": {}, "dependencies": {},
+                  "manifest": {}, "maintainer": False, "approved": False}
+        result = {"route": "review", "target_pr": 117, "root": "window", "covered": [],
+                  "dependencies": [], "fallback": "",
+                  "finding": {"severity": "P2", "problem": "window", "trigger": "empty",
+                              "expected": "NaN", "actual": "throws", "impact": "backtest fails",
+                              "correction": "guard input", "regression": "assert NaN"}}
+        with patch.object(watch, "pr", return_value=item), patch.object(watch, "old_state", return_value=prior), \
+             patch.object(watch, "save_state") as save, patch.object(watch, "linked_review", return_value=target) as review, \
+             patch.object(watch, "write_summary"), patch.dict(watch.os.environ, {"GITHUB_RUN_ID": "717"}):
+            watch.publish(record, result)
+            recorded = save.call_args.args[1]
+            self.assertEqual({"review:17": source, "review:117": target}, recorded["links"]["window"])
+            with patch.object(watch, "old_state", return_value=recorded):
+                watch.publish(record | {"prior": recorded}, result)
+            review.assert_called_once()
 
     def test_repository_configuration_cannot_be_a_corrective_edit(self):
         record = {"pr": {"number": 17}, "master": self.base}

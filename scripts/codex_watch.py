@@ -226,26 +226,49 @@ def seed_data():
     return json.loads(Path(".github/codex-watch-baseline.json").read_text())
 
 
+def checkpoint_numbers():
+    branch = ref(STATE)
+    if not branch:
+        return set()
+    tree_oid = api(f"git/commits/{branch}")["tree"]["sha"]
+    root = api(f"git/trees/{tree_oid}")["tree"]
+    folder = next((entry for entry in root if entry["path"] == "pr" and entry["type"] == "tree"), None)
+    if not folder:
+        return set()
+    checkpoints = api(f"git/trees/{folder['sha']}")
+    if checkpoints.get("truncated"):
+        raise GitHubError("Checkpoint tree was truncated")
+    return {int(entry["path"].removesuffix(".json")) for entry in checkpoints["tree"]
+            if entry["type"] == "blob" and re.fullmatch(r"[1-9][0-9]*\.json", entry["path"])}
+
+
+def tracked_corrections(state):
+    return any("fix" in routes and state.get("dispositions", {}).get(root) == "open"
+               for root, routes in state.get("links", {}).items())
+
+
 def reconcile_candidates():
     seeds = seed_data()
     recent = api("pulls?state=closed&sort=updated&direction=desc&per_page=25")
     open_prs = rows("pulls?state=open&per_page=100")
     items = {item["number"]: facts(item) for item in recent + open_prs}
-    for number in map(int, seeds):
-        if number not in items:
-            items[number] = facts(pr(number))
+    seed_numbers = set(map(int, seeds))
+    extra_states = {}
+    for number in (seed_numbers | checkpoint_numbers()) - items.keys():
+        state = old_state(number)
+        if number not in seed_numbers and state.get("terminal") and not state.get("retry") and not tracked_corrections(state):
+            continue
+        extra_states[number] = state
+        items[number] = facts(pr(number))
     selected = []
     for number, item in items.items():
         if item["head_ref"].startswith(FIX_PREFIX):
             continue
-        state = old_state(number)
-        if item["state"] != "open" and number not in map(int, seeds) and not state:
+        state = extra_states[number] if number in extra_states else old_state(number)
+        if item["state"] != "open" and number not in seed_numbers and not state:
             continue
         links = state.get("links", {})
-        linked_change = any(
-            "fix" in routes and state.get("dispositions", {}).get(root) == "open"
-            for root, routes in links.items()
-        ) and correction_dispositions(links) != state.get("dispositions", {})
+        linked_change = tracked_corrections(state) and correction_dispositions(links) != state.get("dispositions", {})
         if linked_change:
             selected.append((state.get("run", 0), number))
             continue
@@ -269,10 +292,7 @@ def prepare(item, direction, canary=False):
     prior = old_state(number, canary)
     same_snapshot = all(prior.get(key) == current[key]
                         for key in ("head", "base", "base_ref", "state", "draft"))
-    check_links = direction == "reconcile" and same_snapshot and any(
-        "fix" in routes and prior.get("dispositions", {}).get(root) == "open"
-        for root, routes in prior.get("links", {}).items()
-    )
+    check_links = direction == "reconcile" and same_snapshot and tracked_corrections(prior)
     if direction == "remediation" or check_links:
         dispositions = correction_dispositions(prior.get("links", {}))
         if prior and prior.get("dispositions", {}) != dispositions:
@@ -552,7 +572,9 @@ def publish(record, result, canary=False):
         if not ROOT.fullmatch(root) or len(root) > 68:
             raise ValueError("Invalid finding identifier")
         route = result["route"]
-        if route not in links.get(root, {}):
+        target = result.get("target_pr") or number
+        receipt_key = f"review:{target}" if route == "review" else route
+        if receipt_key not in links.get(root, {}):
             link = None
             blocker = result["fallback"]
             agreed = record.get("fix_forward")
@@ -573,7 +595,7 @@ def publish(record, result, canary=False):
                 retry = not isinstance(error, SignatureError)
                 blocker = f"{error}\n\n{blocker}".strip()
             if link:
-                links.setdefault(root, {})[route] = link
+                links.setdefault(root, {})[receipt_key] = link
                 if result["route"] == "fix":
                     dispositions[root] = "open"
                 notify = f"{link}\n\n{result['finding']['problem']}\n\nValidation: static source review."
