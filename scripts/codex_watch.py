@@ -401,7 +401,7 @@ def related_evidence(number):
         } } }
         timelineItems(last:20,itemTypes:[CROSS_REFERENCED_EVENT]) { nodes {
           ... on CrossReferencedEvent { source { ... on PullRequest {
-            number url title state headRefOid repository { nameWithOwner }
+            number url title state headRefOid headRefName repository { nameWithOwner }
           } } }
         } }
       } }
@@ -443,7 +443,7 @@ def review(number, head, result, changes):
         if old["user"]["login"] == "github-actions[bot]" and marker in (old.get("body") or ""):
             return old["html_url"]
     body = review_body(result)
-    details = {"commit_id": head, "event": "COMMENT", "body": f"{body}\\n\\n{marker}"}
+    details = {"commit_id": head, "event": "COMMENT", "body": f"{body}\n\n{marker}"}
     finding = result["finding"]
     for change in changes:
         if change["filename"] == finding["path"] and changed_right_line(change["patch"], finding["line"]):
@@ -458,16 +458,22 @@ def linked_review(number, record, result):
     target = result.get("target_pr", 0)
     if type(target) is not int or target < 1 or target == number:
         return None
+    prefix = f"{FIX_PREFIX}pr-{number}-"
     expected = next((item for item in record.get("related", {}).get("linked_prs", [])
-                     if item["number"] == target and item["state"] == "OPEN"), None)
+                     if item["number"] == target and item["state"] == "OPEN"
+                     and item.get("headRefName", "").startswith(prefix)), None)
     if not expected:
         return None
     live = next((item for item in related_evidence(number)["linked_prs"]
                  if item["number"] == target and item["state"] == "OPEN"), None)
-    if not live or live["headRefOid"] != expected["headRefOid"]:
+    if not live or any(live[key] != expected[key] for key in ("headRefOid", "headRefName")):
         return None
-    snapshot = facts(pr(target))
-    if snapshot["state"] != "open" or snapshot["head"] != live["headRefOid"]:
+    target_pr = pr(target)
+    snapshot = facts(target_pr)
+    if (snapshot["state"] != "open" or snapshot["head"] != live["headRefOid"]
+            or snapshot["head_ref"] != live["headRefName"]
+            or (target_pr["head"].get("repo") or {}).get("full_name") != REPO
+            or target_pr["user"]["login"] != "github-actions[bot]"):
         return None
     changes = snapshot_files(snapshot)
     for change in changes:

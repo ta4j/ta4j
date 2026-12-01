@@ -259,11 +259,14 @@ class CorrectnessWatchTests(unittest.TestCase):
         self.assertEqual(earlier | {additional: watch.digest("new contents")}, save.call_args.args[1]["dependencies"])
 
     def test_linked_remediation_routes_feedback_only_at_the_confirmed_head(self):
-        target = {"number": 117, "state": "OPEN", "headRefOid": self.head}
+        branch = f"{watch.FIX_PREFIX}pr-17-window"
+        target = {"number": 117, "state": "OPEN", "headRefOid": self.head, "headRefName": branch}
+        target_pr = self.item(number=117, user={"login": "github-actions[bot]"})
+        target_pr["head"] |= {"ref": branch, "repo": {"id": 81, "full_name": watch.REPO}}
         record = {"related": {"linked_prs": [target]}}
         result = {"target_pr": 117}
         with patch.object(watch, "related_evidence", return_value={"linked_prs": [target]}), \
-             patch.object(watch, "pr", return_value=self.item(number=117)), patch.object(watch, "snapshot_files", return_value=[]), \
+             patch.object(watch, "pr", return_value=target_pr), patch.object(watch, "snapshot_files", return_value=[]), \
              patch.object(watch, "review", return_value="review") as post:
             self.assertEqual("review", watch.linked_review(17, record, result))
             post.assert_called_once_with(117, self.head, result, [])
@@ -272,6 +275,26 @@ class CorrectnessWatchTests(unittest.TestCase):
             self.assertIsNone(watch.linked_review(17, record, result))
             self.assertIsNone(watch.linked_review(17, record, {"target_pr": 118}))
             post.assert_not_called()
+
+    def test_non_inline_review_uses_real_newlines(self):
+        result = {"root": "window", "finding": {"path": "", "line": 0, "severity": "P2",
+                  "problem": "Window overflow", "trigger": "Empty input", "expected": "NaN",
+                  "actual": "Throws", "impact": "Backtest fails", "correction": "Guard input",
+                  "regression": "Assert NaN"}}
+        with patch.object(watch, "rows", return_value=[]), \
+             patch.object(watch, "api", return_value={"html_url": "https://example.test/review"}) as api:
+            watch.review(17, self.head, result, [])
+        body = api.call_args.kwargs["payload"]["body"]
+        self.assertTrue(body.endswith("Assert NaN\n\n<!-- ta4j-codex-watch:window -->"))
+
+    def test_linked_review_rejects_other_branches_before_loading_a_target(self):
+        for branch in ("feature/cross-reference", f"{watch.FIX_PREFIX}pr-99-window"):
+            target = {"number": 117, "state": "OPEN", "headRefOid": self.head, "headRefName": branch}
+            record = {"related": {"linked_prs": [target]}}
+            with patch.object(watch, "pr") as read, patch.object(watch, "review") as post:
+                self.assertIsNone(watch.linked_review(17, record, {"target_pr": 117}))
+                read.assert_not_called()
+                post.assert_not_called()
 
     def test_manifest_uses_immutable_compare_coordinates(self):
         with patch.object(watch, "api", return_value={"files": []}) as api:
