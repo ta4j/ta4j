@@ -228,10 +228,22 @@ def fingerprints(changes):
             for f in changes}
 
 
+def repository_path(path):
+    return (re.fullmatch(r"[A-Za-z0-9._/ -]{1,300}", path) is not None
+            and all(part not in {"", ".", ".."} for part in path.split("/")))
+
+
+def dependency_fingerprint(path, revision):
+    result = api(f"contents/{quote(path, safe='/')}?ref={quote(revision, safe='')}", missing=True)
+    if isinstance(result, list):
+        return digest(sorted((entry["name"], entry["sha"]) for entry in result))
+    return result["sha"] if result else None
+
+
 def base_dependencies(prior, base):
     if prior.get("base") == base:
         return prior.get("dependencies", {})
-    return {path: digest(file_at(path, base, missing=True)) for path in prior.get("dependencies", {})}
+    return {path: dependency_fingerprint(path, base) for path in prior.get("dependencies", {})}
 
 
 def pending_files(manifest, prior, deps, base_ref):
@@ -292,13 +304,14 @@ def reconcile_candidates():
         if linked_change:
             selected.append((state.get("run", 0), number))
             continue
-        if ((state.get("blocked") or state.get("capped")) and state.get("remaining") is False and not state.get("retry")
+        pending_roots = item["state"] == "merged" and bool(state.get("pending_roots"))
+        if ((state.get("blocked") or state.get("capped")) and not pending_roots and state.get("remaining") is False and not state.get("retry")
                 and all(state.get(key) == item[key] for key in ("head", "base", "base_ref", "state", "draft"))):
             continue
-        if (state.get("terminal") and not state.get("retry") and item["state"] != "open"
+        if (state.get("terminal") and not state.get("retry") and not pending_roots and item["state"] != "open"
                 and state.get("head") == item["head"] and state.get("state") == item["state"]):
             continue
-        if (state.get("retry") or not state.get("complete") or any(state.get(key) != item[key]
+        if (state.get("retry") or pending_roots or not state.get("complete") or any(state.get(key) != item[key]
                                              for key in ("head", "base", "base_ref", "state", "draft"))):
             selected.append((state.get("run", 0), number))
     return [number for _, number in sorted(selected)[:3]]
@@ -321,12 +334,14 @@ def prepare(item, direction, canary=False):
             return None
     if direction == "edited" and prior.get("head") == current["head"] and prior.get("base_ref") == current["base_ref"]:
         return None
-    if same_snapshot and ((prior.get("complete") and not prior.get("retry")) or direction != "reconcile"):
+    pending_roots = current["state"] == "merged" and bool(prior.get("pending_roots"))
+    if same_snapshot and ((prior.get("complete") and not prior.get("retry") and not pending_roots)
+                          or direction != "reconcile"):
         return None
     status = current["state"]
     seed = seed_data().get(str(number), {})
     unresolved = bool(prior.get("links") or prior.get("retry") or seed.get("links"))
-    if status != "open" and prior.get("terminal") and same_snapshot and not prior.get("retry"):
+    if status != "open" and prior.get("terminal") and same_snapshot and not prior.get("retry") and not pending_roots:
         return None
     keep_coverage = status == "merged" and (bool(seed) or (bool(prior) and not prior.get("complete")))
     if status != "open" and not unresolved and not keep_coverage:
@@ -583,39 +598,46 @@ def publish(record, result, canary=False):
     unknown = set(prior.get("dependency_unknown", []))
     dependencies = dict(record["dependencies"])
     if result:
-        reported = {path for path in result["dependencies"][:16] if JAVA.fullmatch(path) or path == "pom.xml"}
+        requested = set(result["dependencies"])
+        reported = {path for path in result["dependencies"][:16] if repository_path(path)}
         reviewed = set(result["covered"]) & trustworthy
-        if reported:
+        if reported and reported == requested:
             unknown.difference_update(reviewed)
         else:
             unknown.update(reviewed)
         for path in sorted(reported - dependencies.keys()):
-            dependencies[path] = digest(file_at(path, current["base"], missing=True))
+            dependencies[path] = dependency_fingerprint(path, current["base"])
     links = {root: dict(routes) for root, routes in prior.get("links", {}).items()}
     dispositions = correction_dispositions(links) if result else prior.get("dispositions", {})
-    fallback = prior.get("fallback")
+    reconciled = set(prior.get("reconciled_roots", []))
+    if result and not canary:
+        reconciled.update(set(result.get("reconciled_roots", [])) & links.keys())
     retry = False
     notify = None
     if result and not canary and result["route"] != "none":
-        finding = result["finding"]
-        if (finding["severity"] not in {"P0", "P1", "P2"}
-                or not all(finding[key].strip() for key in ("problem", "trigger", "expected", "actual",
-                                                            "impact", "correction", "regression"))):
-            raise ValueError("Actionable output needs a concrete, complete correctness finding")
+        route = result["route"]
         root = result["root"]
         if not ROOT.fullmatch(root) or len(root) > 68:
             raise ValueError("Invalid finding identifier")
-        route = result["route"]
+        if route == "fallback":
+            if not result["fallback"].strip():
+                raise ValueError("A remediation handoff needs a self-contained assignment")
+        else:
+            finding = result["finding"]
+            if (finding["severity"] not in {"P0", "P1", "P2"}
+                    or not all(finding[key].strip() for key in ("problem", "trigger", "expected", "actual",
+                                                                "impact", "correction", "regression"))):
+                raise ValueError("Actionable output needs a concrete, complete correctness finding")
         target = result.get("target_pr") or number
         receipt_key = f"review:{target}" if route == "review" else route
         if receipt_key not in links.get(root, {}):
             link = None
             blocker = result["fallback"]
             agreed = record.get("fix_forward")
-            approved = record.get("approved") and effective_approval(
+            approved = route != "fallback" and record.get("approved") and effective_approval(
                 rows(f"pulls/{number}/reviews?per_page=100"), current["head"]
             )
-            if agreed:
+            if route != "fallback" and agreed:
                 comments = rows(f"issues/{number}/comments?per_page=100")
                 agreed = fix_forward_agreement(comments) == agreed
             try:
@@ -633,9 +655,12 @@ def publish(record, result, canary=False):
                 if result["route"] == "fix":
                     dispositions[root] = "open"
                 notify = f"{link}\n\n{result['finding']['problem']}\n\nValidation: static source review."
-            elif fallback != root:
-                fallback = root
-                prompt = f"Repository: {REPO}\nPR: https://github.com/{REPO}/pull/{number}\nExact head: {current['head']}\n\n{review_body(result)}\n\n{blocker}"
+            elif "fallback" not in links.get(root, {}):
+                run_url = f"https://github.com/{REPO}/actions/runs/{int(os.environ['GITHUB_RUN_ID'])}"
+                links.setdefault(root, {})["fallback"] = run_url
+                evidence = "" if route == "fallback" else review_body(result) + "\n\n"
+                detail = blocker or "The workflow could not publish the scoped action. Verify the current head and deliver the correction with the required regression tests."
+                prompt = f"Repository: {REPO}\nPR: https://github.com/{REPO}/pull/{number}\nExact head: {current['head']}\n\n{evidence}{detail}"
                 notify = f"<pre>{escape(prompt)}</pre>"
     if retry:
         covered = record["covered"]
@@ -643,17 +668,20 @@ def publish(record, result, canary=False):
     complete = (prior.get("complete", False) if closed
                 else not retry and not record.get("capped") and len(covered) == len(record["manifest"]))
     attempted = {entry["filename"] for entry in record.get("changes", [])}
+    pending_roots = sorted(root for root, routes in links.items()
+                           if f"review:{number}" in routes and not ({"fix", "fallback"} & routes.keys())
+                           and root not in reconciled)
     store = current | {
         "covered": prior.get("covered", {}) if closed else covered, "dependencies": dependencies,
         "dependency_unknown": sorted(unknown if closed else unknown & covered.keys()),
-        "links": links, "fallback": fallback,
+        "links": links, "pending_roots": pending_roots, "reconciled_roots": sorted(reconciled),
         "attempted": (prior.get("attempted", {}) if closed else
                       {path: version for path, version in record["manifest"].items()
                        if prior.get("attempted", {}).get(path) == version or path in attempted}),
         "blocked": record.get("blocked", {}), "capped": record.get("capped", False),
         "dispositions": dispositions, "retry": retry, "complete": complete,
         "remaining": bool(set(record["manifest"]) - set(covered) - set(record.get("blocked", {}))),
-        "terminal": not retry and (closed or (current["state"] == "merged" and complete)),
+        "terminal": not retry and (closed or (current["state"] == "merged" and complete and not pending_roots)),
         "run": int(os.environ["GITHUB_RUN_ID"]),
     }
     save_state(number, store, canary)

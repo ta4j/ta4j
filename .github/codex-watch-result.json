@@ -107,6 +107,12 @@
     },
     "target_pr": {
       "type": "integer"
+    },
+    "reconciled_roots": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
     }
   },
   "required": [
@@ -117,7 +123,8 @@
     "finding",
     "edits",
     "fallback",
-    "target_pr"
+    "target_pr",
+    "reconciled_roots"
   ],
   "additionalProperties": false
 }

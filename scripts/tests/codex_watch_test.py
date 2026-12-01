@@ -253,10 +253,10 @@ class CorrectnessWatchTests(unittest.TestCase):
         additional = f"{directory}Next.java"
         record = {"pr": watch.facts(item), "prior": {}, "covered": {}, "dependencies": earlier, "manifest": {}}
         with patch.object(watch, "pr", return_value=item), patch.object(watch, "old_state", return_value={}), \
-             patch.object(watch, "file_at", return_value="new contents"), patch.object(watch, "save_state") as save, \
+             patch.object(watch, "dependency_fingerprint", return_value="new contents"), patch.object(watch, "save_state") as save, \
              patch.dict(watch.os.environ, {"GITHUB_RUN_ID": "715"}):
             watch.publish(record, {"route": "none", "covered": [], "dependencies": [additional]})
-        self.assertEqual(earlier | {additional: watch.digest("new contents")}, save.call_args.args[1]["dependencies"])
+        self.assertEqual(earlier | {additional: "new contents"}, save.call_args.args[1]["dependencies"])
 
     def test_linked_remediation_routes_feedback_only_at_the_confirmed_head(self):
         branch = f"{watch.FIX_PREFIX}pr-17-window"
@@ -391,12 +391,12 @@ class CorrectnessWatchTests(unittest.TestCase):
         change = {"filename": "A.java", "sha": self.head, "status": "modified", "patch": "+a"}
         covered = watch.fingerprints([change])
         prior = watch.facts(item) | {"base": "c" * 40, "complete": True, "covered": covered}
-        for old in (prior, prior | {"dependencies": {"pom.xml": watch.digest("same")},
+        for old in (prior, prior | {"dependencies": {"pom.xml": "same"},
                                     "dependency_unknown": ["A.java"]}):
             with patch.object(watch, "old_state", return_value=old), patch.object(watch, "seed_data", return_value={}), \
                  patch.object(watch, "snapshot_files", return_value=[change]), patch.object(watch, "rows", return_value=[]), \
                  patch.object(watch, "related_evidence", return_value={}), patch.object(watch, "ref", return_value=self.base), \
-                 patch.object(watch, "file_at", return_value="same"):
+                 patch.object(watch, "dependency_fingerprint", return_value="same"):
                 record = watch.prepare(item, "synchronize")
             self.assertTrue(record["probe"])
             self.assertEqual({}, record["covered"])
@@ -435,6 +435,71 @@ class CorrectnessWatchTests(unittest.TestCase):
         self.assertIsNone(watch.relay_destination(item, "synchronize"))
         self.assertEqual((17, "remediation"), watch.relay_destination(item, "closed"))
         self.assertIsNone(watch.prepare(item, "synchronize"))
+
+    def test_fallback_can_deliver_an_assignment_without_publishable_finding_fields(self):
+        item = self.item()
+        record = {"pr": watch.facts(item), "prior": {}, "covered": {}, "dependencies": {}, "manifest": {}}
+        result = {"route": "fallback", "root": "needs-design", "finding": {}, "covered": [],
+                  "dependencies": [], "fallback": "Confirm the window contract and open a signed fix with JUnit evidence."}
+        with patch.object(watch, "pr", return_value=item), patch.object(watch, "old_state", return_value={}), \
+             patch.object(watch, "save_state") as state, patch.object(watch, "write_summary") as summary, \
+             patch.object(watch, "review") as post, patch.object(watch, "correction") as fix, \
+             patch.dict(watch.os.environ, {"GITHUB_RUN_ID": "718"}):
+            watch.publish(record, result)
+            new_state = state.call_args.args[1]
+            self.assertIn(result["fallback"], summary.call_args.args[0])
+            self.assertIn("\nExact head:", summary.call_args.args[0])
+            post.assert_not_called()
+            fix.assert_not_called()
+            self.assertIn("fallback", new_state["links"]["needs-design"])
+            with patch.object(watch, "old_state", return_value=new_state):
+                watch.publish(record | {"prior": new_state}, result)
+            summary.assert_called_once()
+
+    def test_unrecorded_dependency_paths_do_not_hide_non_java_base_changes(self):
+        script = "scripts/release/release_helpers.sh"
+        item = self.item(author_association="MEMBER", user={"login": "owner"})
+        change = {"filename": "A.java", "sha": self.head, "status": "modified", "patch": "+a", "patch_complete": True}
+        record = {"pr": watch.facts(item), "prior": {}, "covered": {}, "dependencies": {},
+                  "manifest": watch.fingerprints([change]), "changes": [change]}
+        result = {"route": "none", "covered": ["A.java"], "dependencies": ["pom.xml", script]}
+        with patch.object(watch, "pr", return_value=item), patch.object(watch, "old_state", return_value={}), \
+             patch.object(watch, "dependency_fingerprint", side_effect=lambda path, base: path), \
+             patch.object(watch, "save_state") as save, patch.dict(watch.os.environ, {"GITHUB_RUN_ID": "719"}):
+            watch.publish(record, result)
+        state = save.call_args.args[1]
+        self.assertEqual({"pom.xml", script}, state["dependencies"].keys())
+        self.assertEqual([], state["dependency_unknown"])
+        with patch.object(watch, "dependency_fingerprint", side_effect=lambda path, base: "changed" if path == script else path):
+            deps = watch.base_dependencies(state, "c" * 40)
+        self.assertEqual(["A.java"], watch.pending_files(record["manifest"], state, deps, "master"))
+        self.assertFalse(watch.repository_path("../foreign.txt"))
+
+    def test_merged_pr_remains_eligible_until_all_prior_reviewed_roots_are_reconciled(self):
+        item = self.item(state="closed", merged=True, author_association="NONE", user={"login": "contributor"})
+        source = "https://github.com/ta4j/ta4j/pull/17#pullrequestreview-"
+        prior = {"links": {"a": {"review:17": source + "1"}, "b": {"review:17": source + "2"}}}
+        record = {"pr": watch.facts(item), "prior": prior, "covered": {}, "dependencies": {},
+                  "manifest": {}, "maintainer": False, "approved": False}
+        result = {"route": "fix", "root": "a", "covered": [], "dependencies": [], "fallback": "",
+                  "finding": {"severity": "P2", "problem": "Window", "trigger": "empty", "expected": "NaN",
+                              "actual": "throws", "impact": "backtest fails", "correction": "guard input", "regression": "Assert NaN"}}
+        with patch.object(watch, "pr", return_value=item), patch.object(watch, "old_state", return_value=prior), \
+             patch.object(watch, "correction_dispositions", return_value={}), patch.object(watch, "save_state") as save, \
+             patch.object(watch, "correction", return_value="https://github.com/ta4j/ta4j/pull/117"), \
+             patch.object(watch, "write_summary"), patch.dict(watch.os.environ, {"GITHUB_RUN_ID": "720"}):
+            watch.publish(record, result)
+        pending = save.call_args.args[1]
+        self.assertTrue(pending["complete"])
+        self.assertFalse(pending["terminal"])
+        self.assertEqual(["b"], pending["pending_roots"])
+        with patch.object(watch, "old_state", return_value=pending), patch.object(watch, "checkpoint_numbers", return_value=set()), \
+             patch.object(watch, "api", return_value=[item]), patch.object(watch, "rows", return_value=[]), \
+             patch.object(watch, "seed_data", return_value={}), patch.object(watch, "snapshot_files", return_value=[]), \
+             patch.object(watch, "related_evidence", return_value={}), patch.object(watch, "ref", return_value=self.base), \
+             patch.object(watch, "correction_dispositions", return_value={"a": "open"}):
+            self.assertEqual([17], watch.reconcile_candidates())
+            self.assertTrue(watch.prepare(item, "reconcile")["probe"])
 
     def test_repository_configuration_cannot_be_a_corrective_edit(self):
         record = {"pr": {"number": 17}, "master": self.base}
