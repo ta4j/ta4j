@@ -1153,8 +1153,9 @@ public class CachedBufferTest {
         AtomicReference<String> violation = new AtomicReference<>();
         // The writer starts mutating only once every reader has completed a probe,
         // then keeps mutating (bounded) until every reader has completed a probe
-        // that a write overlapped (the write stamp changed while it ran), so the
-        // test cannot pass with readers that never overlapped the writes.
+        // of read-only queries that a write overlapped (the write stamp changed
+        // while they ran), so the test cannot pass with readers that never
+        // overlapped the writes.
         CountDownLatch readersProbing = new CountDownLatch(readers);
         CountDownLatch readersProbedDuringMutation = new CountDownLatch(readers);
         ExecutorService executor = Executors.newFixedThreadPool(readers + 1);
@@ -1214,10 +1215,6 @@ public class CachedBufferTest {
                         if (orElse == null || (orElse != probe && orElse != -1 - probe)) {
                             violation.compareAndSet(null, "getOrElse(" + probe + ") returned " + orElse);
                         }
-                        Integer computed = buffer.getOrCompute(probe, i -> i);
-                        if (computed == null || computed != probe) {
-                            violation.compareAndSet(null, "getOrCompute(" + probe + ") returned " + computed);
-                        }
                         int start = buffer.recursivePrefillStart(0, probe);
                         if (start < 0 || start > probe) {
                             violation.compareAndSet(null, "recursivePrefillStart(0, " + probe + ") = " + start);
@@ -1231,6 +1228,12 @@ public class CachedBufferTest {
                         if (overlapped && !probedDuringMutation) {
                             probedDuringMutation = true;
                             readersProbedDuringMutation.countDown();
+                        }
+                        // getOrCompute may store a missing value itself, which flips the stamp:
+                        // it runs after the overlap sample so a reader never counts its own write.
+                        Integer computed = buffer.getOrCompute(probe, i -> i);
+                        if (computed == null || computed != probe) {
+                            violation.compareAndSet(null, "getOrCompute(" + probe + ") returned " + computed);
                         }
                     }
                     if (violation.get() != null) {
@@ -1284,8 +1287,9 @@ public class CachedBufferTest {
         AtomicReference<String> violation = new AtomicReference<>();
         // The writer starts mutating only once every reader has completed a probe,
         // then keeps mutating (bounded) until every reader has completed a probe
-        // that a write overlapped (the write stamp changed while it ran), so the
-        // test cannot pass with readers that never overlapped the writes.
+        // of read-only queries that a write overlapped (the write stamp changed
+        // while they ran), so the test cannot pass with readers that never
+        // overlapped the writes.
         CountDownLatch readersProbing = new CountDownLatch(readers);
         CountDownLatch readersProbedDuringMutation = new CountDownLatch(readers);
         ExecutorService executor = Executors.newFixedThreadPool(readers + 1);
