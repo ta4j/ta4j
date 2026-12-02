@@ -3,11 +3,17 @@
  */
 package org.ta4j.core.indicators.volume;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.ta4j.core.TestUtils.assertNumEquals;
+
+import java.math.MathContext;
 
 import org.junit.jupiter.api.Test;
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
+import org.ta4j.core.num.DecimalNumFactory;
+import org.ta4j.core.num.NaN;
 
 public class ChaikinMoneyFlowIndicatorTest {
 
@@ -62,5 +68,21 @@ public class ChaikinMoneyFlowIndicatorTest {
         assertNumEquals(-0.005, cmf.getValue(27));
         assertNumEquals(-0.0574, cmf.getValue(28));
         assertNumEquals(-0.0148, cmf.getValue(29));
+    }
+
+    @Test
+    public void unrepresentableQuotientWithUnlimitedPrecisionReturnsNaNInsteadOfThrowing() {
+        BarSeries series = new MockBarSeriesBuilder()
+                .withNumFactory(DecimalNumFactory.getInstance(MathContext.UNLIMITED))
+                .build();
+        series.barBuilder().openPrice(2).lowPrice(1).highPrice(5).closePrice(4).volume(100).add(); // CLV 0.5
+        series.barBuilder().openPrice(2).lowPrice(1).highPrice(4).closePrice(4).volume(200).add(); // CLV 1
+        series.barBuilder().openPrice(2).lowPrice(1).highPrice(4).closePrice(4).volume(300).add(); // CLV 1
+
+        var cmf = new ChaikinMoneyFlowIndicator(series, 2);
+
+        assertThat(cmf.getValue(0).bigDecimalValue()).isEqualByComparingTo("0.5"); // 50 / 100
+        assertSame(NaN.NaN, cmf.getValue(1)); // 250 / 300
+        assertThat(cmf.getValue(2).bigDecimalValue()).isEqualByComparingTo("1"); // 500 / 500
     }
 }

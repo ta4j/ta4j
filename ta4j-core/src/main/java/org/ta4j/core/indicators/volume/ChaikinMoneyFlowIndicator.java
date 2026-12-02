@@ -9,10 +9,16 @@ import org.ta4j.core.indicators.helpers.CloseLocationValueIndicator;
 import org.ta4j.core.indicators.helpers.RunningTotalIndicator;
 import org.ta4j.core.indicators.helpers.VolumeIndicator;
 import org.ta4j.core.num.DecimalNum;
+import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.Num;
 
 /**
  * Chaikin Money Flow (CMF) indicator.
+ *
+ * <p>
+ * {@code CMF = sum(CLV * volume) / sum(volume)} over {@code barCount} bars. A
+ * quotient that is not finite, or that the active {@code MathContext} cannot
+ * represent (e.g. {@code UNLIMITED}), returns {@code NaN}.
  *
  * @see <a href=
  *      "http://stockcharts.com/school/doku.php?id=chart_school:technical_indicators:chaikin_money_flow_cmf">
@@ -68,7 +74,13 @@ public class ChaikinMoneyFlowIndicator extends CachedIndicator<Num> {
         }
         Num sumOfVolume = volumeIndicator.getValue(index);
 
-        return sumOfMoneyFlowVolume.dividedBy(sumOfVolume);
+        try {
+            Num cmf = sumOfMoneyFlowVolume.dividedBy(sumOfVolume);
+            return Num.isFinite(cmf) ? cmf : NaN.NaN;
+        } catch (ArithmeticException unrepresentable) {
+            // e.g. DecimalNum with MathContext.UNLIMITED and a non-terminating quotient
+            return NaN.NaN;
+        }
     }
 
     @Override
