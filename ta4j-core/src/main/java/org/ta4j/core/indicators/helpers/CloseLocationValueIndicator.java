@@ -19,7 +19,7 @@ import org.ta4j.core.num.Num;
  * nor below the midpoint, so the bar adds no money flow to
  * {@link org.ta4j.core.indicators.volume.AccumulationDistributionIndicator} and
  * {@link org.ta4j.core.indicators.volume.ChaikinMoneyFlowIndicator}, as in
- * TA-Lib's {@code AD}. Undefined prices return {@code NaN}.
+ * TA-Lib's {@code AD}. Undefined or infinite prices return {@code NaN}.
  *
  * @see <a href="http://www.investopedia.com/terms/c/close_location_value.asp">
  *      http://www.investopedia.com/terms/c/close_location_value.asp</a>
@@ -42,9 +42,13 @@ public class CloseLocationValueIndicator extends CachedIndicator<Num> {
         final Num high = bar.getHighPrice();
         final Num close = bar.getClosePrice();
 
+        // Num.isFinite also catches raw Double NaN / infinity of DoubleNum, whose
+        // isNaN() is false
+        if (!Num.isFinite(high) || !Num.isFinite(low) || !Num.isFinite(close)) {
+            return NaN.NaN;
+        }
         final Num diffHighLow = high.minus(low);
-
-        if (diffHighLow.isNaN() || close.isNaN()) {
+        if (!Num.isFinite(diffHighLow)) {
             return NaN.NaN;
         }
         if (diffHighLow.isZero()) {
