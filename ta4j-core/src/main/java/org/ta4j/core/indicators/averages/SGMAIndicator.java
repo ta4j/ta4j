@@ -121,7 +121,11 @@ public class SGMAIndicator extends CachedIndicator<Num> {
             if (!Num.isFinite(value)) {
                 return NaN;
             }
-            result = result.plus(value.multipliedBy(coefficients.get(offset)));
+            try {
+                result = result.plus(value.multipliedBy(coefficients.get(offset)));
+            } catch (ArithmeticException unrepresentable) {
+                return NaN;
+            }
         }
         return Num.isFinite(result) ? result : NaN;
     }

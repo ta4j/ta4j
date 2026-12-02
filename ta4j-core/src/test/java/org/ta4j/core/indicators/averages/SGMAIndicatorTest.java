@@ -3,9 +3,12 @@
  */
 package org.ta4j.core.indicators.averages;
 
+import java.math.MathContext;
+import java.math.RoundingMode;
 import java.util.Arrays;
 import org.ta4j.core.serialization.IndicatorSerialization;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.within;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.ta4j.core.TestUtils.*;
 
@@ -19,6 +22,8 @@ import org.ta4j.core.indicators.helpers.ClosePriceIndicator;
 import org.ta4j.core.indicators.helpers.FixedNumIndicator;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
 import org.ta4j.core.mocks.MockIndicator;
+import org.ta4j.core.num.DecimalNumFactory;
+import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.Num;
 import org.ta4j.core.num.NumFactory;
 
@@ -186,6 +191,19 @@ public class SGMAIndicatorTest extends AbstractIndicatorTest<Indicator<Num>, Num
         for (int i = original.getCountOfUnstableBars(); i <= series.getEndIndex(); i++) {
             assertThat(reconstructed.getValue(i)).isEqualTo(original.getValue(i));
         }
+    }
+
+    @Test
+    public void unroundableExactDecimalArithmeticReturnsNaN() {
+        NumFactory exact = DecimalNumFactory.getInstance(new MathContext(17, RoundingMode.UNNECESSARY));
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(exact).withData(1, 1, 1, 2, 1, 1, 1).build();
+        SGMAIndicator sgma = new SGMAIndicator(new ClosePriceIndicator(series), 3, 0);
+
+        assertThat(sgma.getValue(2).doubleValue()).isCloseTo(1.0, within(1e-12));
+        for (int i = 3; i <= 5; i++) {
+            assertSame(NaN.NaN, sgma.getValue(i));
+        }
+        assertThat(sgma.getValue(6).doubleValue()).isCloseTo(1.0, within(1e-12));
     }
 
     @Test
