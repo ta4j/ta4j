@@ -760,16 +760,21 @@ public class ProcessCapabilityPositionSizerTest {
         runWithNumFactory(unlimited, () -> {
             BarSeries series = new MockBarSeriesBuilder().withNumFactory(unlimited).withData(1, 2).build();
             BigDecimal tiny = new BigDecimal(BigInteger.ONE, Integer.MAX_VALUE);
-            FixedIndicator<Num> statistic = new FixedIndicator<>(series, unlimited.numOf(tiny),
-                    unlimited.numOf(new BigDecimal(BigInteger.ONE, -Integer.MAX_VALUE)));
+            BigDecimal huge = new BigDecimal(BigInteger.ONE, -Integer.MAX_VALUE);
+            FixedIndicator<Num> statistic = new FixedIndicator<>(series, unlimited.numOf(tiny), unlimited.numOf(huge));
 
             assertExactAmount("0.05", new ProcessCapabilityPositionSizer(statistic, new BigDecimal("0.1"), tiny)
                     .amount(context(series, 0, 0)));
             assertExactAmount("75",
                     new ProcessCapabilityPositionSizer(new FixedIndicator<>(series, unlimited.one(), unlimited.one()),
                             100, 3).amount(context(series, 0, 0)));
-            Num underflow = new ProcessCapabilityPositionSizer(statistic, 100, 3).amount(context(series, 1, 1));
+            assertExactAmount("3E" + (2 - (long) Integer.MAX_VALUE),
+                    new ProcessCapabilityPositionSizer(statistic, 100, 3).amount(context(series, 1, 1)));
+            Num underflow = new ProcessCapabilityPositionSizer(statistic, new BigDecimal("0.1"), 3)
+                    .amount(context(series, 1, 1));
             assertExactAmount(unlimited.epsilon().bigDecimalValue().toString(), underflow);
+            assertExactAmount("0.1", new ProcessCapabilityPositionSizer(statistic, huge, new BigDecimal("0.1"))
+                    .amount(context(series, 1, 1)));
         });
     }
 

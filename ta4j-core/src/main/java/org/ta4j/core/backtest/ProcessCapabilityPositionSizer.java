@@ -231,34 +231,53 @@ public final class ProcessCapabilityPositionSizer implements PositionSizer {
                     return numerator.divide(denominator, MathContext.DECIMAL128);
                 }
             }
-            return base.multiply(roundedDampingRatio(statistic), MathContext.DECIMAL128);
+            return roundedDampedAmount(base, statistic);
         } catch (ArithmeticException scaleOverflow) {
             // The ratio is at most 1, so an overflowing scale means the amount underflows.
             return BigDecimal.ZERO;
         }
     }
 
-    private BigDecimal roundedDampingRatio(BigDecimal statistic) {
-        long limitExponent = (long) rawControlLimit.precision() - rawControlLimit.scale();
-        long statisticExponent = (long) statistic.precision() - statistic.scale();
+    // Mantissas and long exponents keep intermediate scales bounded; only the
+    // final amount must fit BigDecimal's int scale.
+    private BigDecimal roundedDampedAmount(BigDecimal base, BigDecimal statistic) {
+        long limitExponent = exponent(rawControlLimit);
+        long statisticExponent = exponent(statistic);
         if (limitExponent - statisticExponent > NEGLIGIBLE_EXPONENT_GAP) {
-            return BigDecimal.ONE;
+            return base.round(MathContext.DECIMAL128);
         }
-        long shift = Math.max(limitExponent, statisticExponent);
-        BigDecimal limit = withScale(rawControlLimit, rawControlLimit.scale() + shift);
+        BigDecimal ratio;
+        long ratioExponent = 0;
         if (statisticExponent - limitExponent > NEGLIGIBLE_EXPONENT_GAP) {
-            return limit.divide(withScale(statistic, statistic.scale() + shift), MathContext.DECIMAL128);
+            ratio = mantissa(rawControlLimit).divide(mantissa(statistic), MathContext.DECIMAL128);
+            ratioExponent = limitExponent - statisticExponent;
+        } else {
+            long shift = Math.max(limitExponent, statisticExponent);
+            BigDecimal limit = mantissa(rawControlLimit).scaleByPowerOfTen((int) (limitExponent - shift));
+            BigDecimal stat = mantissa(statistic).scaleByPowerOfTen((int) (statisticExponent - shift));
+            ratio = limit.divide(limit.add(stat), MathContext.DECIMAL128);
         }
-        BigDecimal sum = limit.add(withScale(statistic, statistic.scale() + shift), MathContext.DECIMAL128);
-        return limit.divide(sum, MathContext.DECIMAL128);
+        BigDecimal product = mantissa(base).multiply(ratio, MathContext.DECIMAL128);
+        long scale = product.scale() - (exponent(base) + ratioExponent);
+        if (scale > Integer.MAX_VALUE) {
+            return BigDecimal.ZERO;
+        }
+        if (scale < Integer.MIN_VALUE) {
+            return base;
+        }
+        return new BigDecimal(product.unscaledValue(), (int) scale);
+    }
+
+    private static BigDecimal mantissa(BigDecimal value) {
+        return new BigDecimal(value.unscaledValue(), value.precision());
+    }
+
+    private static long exponent(BigDecimal value) {
+        return (long) value.precision() - value.scale();
     }
 
     private static BigInteger alignedUnscaled(BigDecimal value, long commonScale) {
         return value.unscaledValue().multiply(BigInteger.TEN.pow(Math.toIntExact(commonScale - value.scale())));
-    }
-
-    private static BigDecimal withScale(BigDecimal value, long scale) {
-        return new BigDecimal(value.unscaledValue(), Math.toIntExact(scale));
     }
 
     private static long exactSumDigits(BigDecimal first, BigDecimal second) {
