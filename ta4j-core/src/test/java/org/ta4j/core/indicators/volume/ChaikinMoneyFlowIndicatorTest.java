@@ -110,8 +110,7 @@ public class ChaikinMoneyFlowIndicatorTest {
     @Test
     public void unrepresentableIntermediateWithoutRoundingReturnsNaNInsteadOfThrowing() {
         NumFactory strict = DecimalNumFactory.getInstance(new MathContext(1, RoundingMode.UNNECESSARY));
-        // amount(0): the bar builder would otherwise derive close * volume, which
-        // itself
+        // amount(0): otherwise the bar builder derives close * volume, which also
         // needs rounding at precision 1
 
         // CLV 0.5 is exact, but 0.5 * 3 = 1.5 needs rounding at precision 1
