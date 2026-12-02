@@ -37,7 +37,7 @@ jobs:
           fi
       - name: Transfer event metadata
         if: steps.event.outputs.present == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: codex-pr-signal
           path: ${{ runner.temp }}/signal.json
