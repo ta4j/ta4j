@@ -1,6 +1,5 @@
 ## Unreleased
 
-
 ### Added
 
 - **Rules that explain their decisions**: implement `EvaluatedRule<R>` to return an immutable typed observation from `evaluate(index, tradingRecord)` and derive its boolean with `toBoolean(result)`. Extend `AbstractEvaluatedRule<R>` for normal decision tracing. Use `and(other, joiner)` or `or(other, joiner)` to combine same-type or different-type observations into `JoinedResult<T>` with a caller-defined payload and captured logical decision. These typed joins evaluate both operands; ordinary one-argument AND/OR still short-circuit. `EvaluatedRuleExample` uses a joined confidence/exposure entry in a strategy and shows fresh rich-result inspection. Callback-backed joins do not support serialization.
@@ -11,9 +10,6 @@
 ### Changed
 
 - **Depleted and sub-lot accounts keep backtesting**: A dynamic `PositionSizer` result of zero now skips the entry and continues instead of aborting the run. Fixed-amount overloads and exit sizing are unchanged.
-
-### Changed
-
 - **Pull request correctness watch**: GitHub PR activity can start fresh Codex reviews with durable per-PR coverage and scoped corrective actions. Maintainers can preview the workflow before activating it.
 
 ### Breaking
