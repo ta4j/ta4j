@@ -3,9 +3,11 @@
  */
 package org.ta4j.core.indicators.helpers;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.ta4j.core.TestUtils.assertNumEquals;
 
+import java.math.MathContext;
 import java.time.Duration;
 import java.time.Instant;
 
@@ -16,6 +18,7 @@ import org.ta4j.core.BaseBar;
 import org.ta4j.core.Indicator;
 import org.ta4j.core.indicators.AbstractIndicatorTest;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
+import org.ta4j.core.num.DecimalNumFactory;
 import org.ta4j.core.num.DoubleNumFactory;
 import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.Num;
@@ -98,6 +101,23 @@ public class CloseLocationValueIndicatorTest extends AbstractIndicatorTest<Indic
                 .addBar(new RawPriceBar(doubles.numOf(10), doubles.numOf(10), RawPriceBar.Field.CLOSE, doubles.zero()));
 
         assertNumEquals(0, new CloseLocationValueIndicator(finiteSeries).getValue(0));
+    }
+
+    @Test
+    public void returnsNaNWhenTheQuotientIsNotRepresentableWithUnlimitedPrecision() {
+        final BarSeries unlimited = new MockBarSeriesBuilder()
+                .withNumFactory(DecimalNumFactory.getInstance(MathContext.UNLIMITED))
+                .build();
+        unlimited.barBuilder().openPrice(2).lowPrice(1).highPrice(4).closePrice(3).volume(100).add();
+        unlimited.barBuilder().openPrice(2).lowPrice(1).highPrice(5).closePrice(4).volume(100).add();
+        unlimited.barBuilder().openPrice(2).lowPrice(1).highPrice(4).closePrice(4).volume(100).add();
+        unlimited.barBuilder().openPrice(3).lowPrice(3).highPrice(3).closePrice(3).volume(100).add();
+        final CloseLocationValueIndicator clv = new CloseLocationValueIndicator(unlimited);
+
+        assertSame(NaN.NaN, clv.getValue(0));
+        assertThat(clv.getValue(1).bigDecimalValue()).isEqualByComparingTo("0.5");
+        assertThat(clv.getValue(2).bigDecimalValue()).isEqualByComparingTo("1");
+        assertNumEquals(0, clv.getValue(3));
     }
 
     /**

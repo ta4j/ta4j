@@ -19,7 +19,9 @@ import org.ta4j.core.num.Num;
  * nor below the midpoint, so the bar adds no money flow to
  * {@link org.ta4j.core.indicators.volume.AccumulationDistributionIndicator} and
  * {@link org.ta4j.core.indicators.volume.ChaikinMoneyFlowIndicator}, as in
- * TA-Lib's {@code AD}. Undefined or infinite prices return {@code NaN}.
+ * TA-Lib's {@code AD}. Undefined or infinite prices return {@code NaN}, as does
+ * a quotient the active {@code MathContext} cannot represent (e.g.
+ * {@code UNLIMITED}).
  *
  * @see <a href="http://www.investopedia.com/terms/c/close_location_value.asp">
  *      http://www.investopedia.com/terms/c/close_location_value.asp</a>
@@ -54,7 +56,12 @@ public class CloseLocationValueIndicator extends CachedIndicator<Num> {
         if (diffHighLow.isZero()) {
             return getBarSeries().numFactory().zero();
         }
-        return ((close.minus(low)).minus(high.minus(close))).dividedBy(diffHighLow);
+        try {
+            return ((close.minus(low)).minus(high.minus(close))).dividedBy(diffHighLow);
+        } catch (ArithmeticException unrepresentable) {
+            // e.g. DecimalNum with MathContext.UNLIMITED and a non-terminating quotient
+            return NaN.NaN;
+        }
     }
 
     /** @return {@code 0} */
