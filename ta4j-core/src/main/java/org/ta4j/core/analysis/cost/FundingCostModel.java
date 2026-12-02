@@ -9,6 +9,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.ConcurrentModificationException;
+import java.util.List;
 import java.util.Objects;
 import java.util.function.Supplier;
 
@@ -20,6 +21,7 @@ import org.ta4j.core.Trade;
 import org.ta4j.core.TradeFill;
 import org.ta4j.core.indicators.AbstractIndicator;
 import org.ta4j.core.indicators.helpers.ClosePriceIndicator;
+import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.Num;
 
 /**
@@ -242,7 +244,11 @@ public final class FundingCostModel implements CostModel {
         if (!Num.isValid(rate) || rate.isZero()) {
             return null;
         }
-        Num cost = rate.multipliedBy(stableRead(markPrice, index)).multipliedBy(heldAmount(entry, index));
+        Num mark = stableRead(markPrice, index);
+        Num cost = rate.multipliedBy(mark).multipliedBy(heldAmount(entry, index));
+        if (!Num.isFinite(rate) || !Num.isFinite(mark) || !Num.isFinite(cost)) {
+            return NaN.NaN;
+        }
         return entry.isBuy() ? cost : cost.negate();
     }
 
@@ -256,7 +262,11 @@ public final class FundingCostModel implements CostModel {
 
     private static Num heldAmount(Trade entry, int index) {
         Num held = entry.getAmount().getNumFactory().zero();
-        for (TradeFill fill : entry.getFills()) {
+        List<TradeFill> fills = entry.getRecordedFills();
+        if (fills == null) {
+            return entry.getAmount();
+        }
+        for (TradeFill fill : fills) {
             if (fill.index() < index) {
                 held = held.plus(fill.amount());
             }

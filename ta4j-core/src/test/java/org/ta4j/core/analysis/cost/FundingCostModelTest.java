@@ -395,6 +395,17 @@ class FundingCostModelTest {
         }
     }
 
+    @Test
+    void infiniteInputsProduceUndefinedCost() {
+        BarSeries series = concurrentSeries(DoubleNumFactory.getInstance());
+        FundingCostModel model = new FundingCostModel(
+                new FixedNumIndicator(series, 0, Double.POSITIVE_INFINITY, 0.001));
+        Position position = position(DoubleNumFactory.getInstance(), model, 0, 2, false);
+
+        assertTrue(model.calculate(position, 2).isNaN());
+        assertTrue(model.calculate(position, 1, 2)[1].isNaN());
+    }
+
     @ParameterizedTest
     @MethodSource("factories")
     void cumulativeRangesReflectLaterCorrectionsAndAllowAppendWithoutEviction(NumFactory factory) {
