@@ -9,6 +9,8 @@ import static org.assertj.core.api.Assertions.within;
 import org.junit.jupiter.api.Test;
 import org.ta4j.core.num.NaN;
 import org.ta4j.core.indicators.CachedIndicator;
+import java.math.MathContext;
+import java.math.RoundingMode;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.TimeUnit;
@@ -19,6 +21,8 @@ import org.ta4j.core.indicators.AbstractIndicator;
 import org.ta4j.core.indicators.AbstractIndicatorTest;
 import org.ta4j.core.indicators.StochasticIndicator;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
+import org.ta4j.core.num.DecimalNum;
+import org.ta4j.core.num.DecimalNumFactory;
 import org.ta4j.core.num.Num;
 import org.ta4j.core.num.NumFactory;
 
@@ -157,5 +161,213 @@ public class DifferencePercentageIndicatorTest extends AbstractIndicatorTest<Ind
         replayThread.set(null);
 
         return new ConcurrentReplay(indicator, replayResult.get());
+    }
+
+    @Test
+    public void incrementalReplayMatchesFullReplayForAnyAccessOrder() {
+        java.util.Random random = new java.util.Random(42);
+        double[] closes = new double[300];
+        double price = 100;
+        for (int i = 0; i < closes.length; i++) {
+            price = Math.max(1, price * (1 + (random.nextDouble() - 0.5) * 0.12));
+            closes[i] = i % 37 == 5 ? 0 : price;
+        }
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(closes).build();
+        ClosePriceIndicator close = new ClosePriceIndicator(series);
+        for (double threshold : new double[] { 0, 3, 7, 15 }) {
+            DifferencePercentageIndicator actual = new DifferencePercentageIndicator(close, numOf(threshold));
+            FullReplay expected = new FullReplay(close, numOf(threshold));
+            for (int step = 0; step < 600; step++) {
+                int index = step < 300 ? step : random.nextInt(closes.length);
+                if (step % 53 == 0) {
+                    actual.setLastNotification(index);
+                    expected.setLastNotification(index);
+                }
+                Num want = expected.getValue(index);
+                Num got = actual.getValue(index);
+                assertThat(got.isNaN()).as("threshold %s index %s", threshold, index).isEqualTo(want.isNaN());
+                if (!want.isNaN()) {
+                    assertThat(got.isEqual(want)).as("threshold %s index %s", threshold, index).isTrue();
+                }
+            }
+        }
+    }
+
+    @Test
+    public void forwardPassReadsEachSourceBarABoundedNumberOfTimes() {
+        int barCount = 5_000;
+        double[] closes = new double[barCount];
+        for (int i = 0; i < barCount; i++) {
+            closes[i] = 100 + 20 * Math.sin(i / 25.0);
+        }
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(closes).build();
+        ClosePriceIndicator close = new ClosePriceIndicator(series);
+        java.util.concurrent.atomic.AtomicLong reads = new java.util.concurrent.atomic.AtomicLong();
+        Indicator<Num> counting = new AbstractIndicator<>(series) {
+            @Override
+            public Num getValue(int index) {
+                reads.incrementAndGet();
+                return close.getValue(index);
+            }
+
+            @Override
+            public int getCountOfUnstableBars() {
+                return 0;
+            }
+        };
+        DifferencePercentageIndicator indicator = new DifferencePercentageIndicator(counting, numOf(5));
+
+        for (int i = 0; i < barCount; i++) {
+            indicator.getValue(i);
+        }
+
+        // A full rescan per bar would read about barCount^2 / 2 = 12.5M values.
+        assertThat(reads.get()).isLessThan(50L * barCount);
+    }
+
+    @Test
+    public void replayDoesNotRejoinAnEqualValueWithDifferentPrecision() {
+        MathContext lowContext = new MathContext(2, RoundingMode.HALF_UP);
+        MathContext highContext = new MathContext(16, RoundingMode.HALF_UP);
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(DecimalNumFactory.getInstance(highContext))
+                .withData(1, 2, 3, 4, 5)
+                .build();
+        Num[] values = { DecimalNum.valueOf(90, lowContext), DecimalNum.valueOf(95, lowContext),
+                DecimalNum.valueOf(90, lowContext), DecimalNum.valueOf(60, highContext),
+                DecimalNum.valueOf(90, highContext) };
+        Indicator<Num> source = new AbstractIndicator<>(series) {
+            @Override
+            public Num getValue(int index) {
+                return values[index];
+            }
+
+            @Override
+            public int getCountOfUnstableBars() {
+                return 0;
+            }
+        };
+        Num threshold = DecimalNum.valueOf(8, highContext);
+        DifferencePercentageIndicator actual = new DifferencePercentageIndicator(source, threshold);
+        FullReplay expected = new FullReplay(source, threshold);
+        actual.getValue(2);
+        expected.getValue(2);
+        actual.setLastNotification(3);
+        expected.setLastNotification(3);
+        actual.setLastNotification(4);
+        expected.setLastNotification(4);
+
+        Num want = expected.getValue(3);
+        assertThat(want.doubleValue()).isCloseTo(-33.33333333333333, within(1e-12));
+        assertThat(actual.getValue(3).isEqual(want)).as("value %s", actual.getValue(3)).isTrue();
+    }
+
+    // The replay semantics before the incremental trajectory: every calculation
+    // rescans the retained prefix from the carried notification.
+    private static final class FullReplay extends CachedIndicator<Num> {
+        private final Indicator<Num> indicator;
+        private final Num threshold;
+        private Num lastNotification;
+
+        private FullReplay(Indicator<Num> indicator, Num threshold) {
+            super(indicator);
+            this.indicator = indicator;
+            this.threshold = threshold;
+        }
+
+        @Override
+        protected Num calculate(int index) {
+            Num value = indicator.getValue(index);
+            if (value.isNaN() || value.isZero()) {
+                return NaN.NaN;
+            }
+            for (int i = getBarSeries().getBeginIndex(); i < index; i++) {
+                setLastNotification(i);
+            }
+            if (lastNotification == null) {
+                return NaN.NaN;
+            }
+            Num hundred = getBarSeries().numFactory().hundred();
+            return value.dividedBy(lastNotification).multipliedBy(hundred).minus(hundred);
+        }
+
+        void setLastNotification(int index) {
+            Num value = indicator.getValue(index);
+            if (value.isNaN() || value.isZero()) {
+                return;
+            }
+            if (lastNotification == null) {
+                lastNotification = value;
+            }
+            Num hundred = getBarSeries().numFactory().hundred();
+            Num change = value.dividedBy(lastNotification).multipliedBy(hundred).minus(hundred);
+            if (change.abs().isGreaterThanOrEqual(threshold)) {
+                lastNotification = value;
+            }
+        }
+
+        @Override
+        public int getCountOfUnstableBars() {
+            return 0;
+        }
+    }
+
+    @Test
+    public void historicalEditInADependencySeriesIsReplayed() {
+        BarSeries backing = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(100d, 100d, 100d).build();
+        BarSeries dependency = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(100d, 100d, 100d).build();
+        ClosePriceIndicator dependencyClose = new ClosePriceIndicator(dependency);
+        Indicator<Num> source = new CachedIndicator<>(backing, dependencyClose) {
+            @Override
+            protected Num calculate(int index) {
+                return dependencyClose.getValue(index);
+            }
+
+            @Override
+            public int getCountOfUnstableBars() {
+                return 0;
+            }
+        };
+        DifferencePercentageIndicator indicator = new DifferencePercentageIndicator(source, numOf(1));
+
+        assertThat(indicator.getValue(2).isZero()).isTrue();
+
+        org.ta4j.core.Bar original = dependency.getBar(1);
+        ((org.ta4j.core.BaseBarSeries) dependency).replaceBar(1,
+                new org.ta4j.core.bars.TimeBarBuilder(numFactory).timePeriod(original.getTimePeriod())
+                        .endTime(original.getEndTime())
+                        .openPrice(200)
+                        .highPrice(200)
+                        .lowPrice(200)
+                        .closePrice(200)
+                        .volume(0)
+                        .build());
+
+        assertThat(backing.getBarHistoryRevision()).isEqualTo(0L);
+        assertThat(indicator.getValue(2).isEqual(numOf(-50))).as("value %s", indicator.getValue(2)).isTrue();
+    }
+
+    @Test
+    public void prunedDependencySeriesIsReplayed() {
+        BarSeries backing = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(100d, 100d, 100d).build();
+        BarSeries dependency = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(100d, 200d, 100d).build();
+        ClosePriceIndicator dependencyClose = new ClosePriceIndicator(dependency);
+        Indicator<Num> source = new CachedIndicator<>(backing, dependencyClose) {
+            @Override
+            protected Num calculate(int index) {
+                return dependencyClose.getValue(index);
+            }
+
+            @Override
+            public int getCountOfUnstableBars() {
+                return 0;
+            }
+        };
+        DifferencePercentageIndicator indicator = new DifferencePercentageIndicator(source, numOf(1));
+        Num before = indicator.getValue(2);
+
+        dependency.setMaximumBarCount(1);
+
+        assertThat(before.isEqual(numOf(-50))).as("value %s", before).isTrue();
+        assertThat(indicator.getValue(2).isZero()).as("value %s", indicator.getValue(2)).isTrue();
     }
 }

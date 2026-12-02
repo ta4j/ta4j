@@ -18,6 +18,7 @@ import org.ta4j.core.analysis.cost.LinearBorrowingCostModel;
 import org.ta4j.core.analysis.cost.LinearTransactionCostModel;
 import org.ta4j.core.analysis.cost.RecordedTradeCostModel;
 import org.ta4j.core.analysis.cost.ZeroCostModel;
+import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.Num;
 
 final class AnalysisPositionSupport {
@@ -272,7 +273,14 @@ final class AnalysisPositionSupport {
         }
 
         private static Num perAsset(Num cost, Num amount) {
-            return amount.isZero() ? amount.getNumFactory().zero() : cost.dividedBy(amount);
+            if (amount.isZero()) {
+                return amount.getNumFactory().zero();
+            }
+            try {
+                return cost.dividedBy(amount);
+            } catch (ArithmeticException e) {
+                return NaN.NaN;
+            }
         }
 
         boolean isUnchangedIn(BarSeries series, Window window) {

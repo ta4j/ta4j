@@ -16,6 +16,7 @@ import org.ta4j.core.TradingRecord;
 import org.ta4j.core.analysis.cost.CostModel;
 import org.ta4j.core.num.DecimalNum;
 import org.ta4j.core.num.DoubleNum;
+import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.Num;
 import org.ta4j.core.num.NumFactory;
 
@@ -68,13 +69,13 @@ public interface PositionSizer {
 
     /**
      * Floors this sizer's amount to a multiple of the supplied quantity step. Apply
-     * it last, after decorators such as {@link #leveraged(Number)}.
+     * it last, after decorators such as {@link #leveraged(Number)}. A quantity the
+     * number factory cannot represent exactly yields {@code NaN}.
      *
      * @param quantityStep positive, finite quantity increment
      * @return a quantity-step-rounded version of this sizer
      * @throws NullPointerException     if the step is null
-     * @throws IllegalArgumentException if the step is not positive and finite, or
-     *                                  the result is not exactly representable
+     * @throws IllegalArgumentException if the step is not positive and finite
      * @since 0.30.2
      */
     default PositionSizer roundedDownTo(Number quantityStep) {
@@ -103,10 +104,10 @@ public interface PositionSizer {
                 }
             }
             Num result = context.numOf(rounded);
-            if (result instanceof DecimalNum && (result.bigDecimalValue().compareTo(rounded) != 0
-                    || result.bigDecimalValue().compareTo(quantity) > 0)) {
-                throw new IllegalArgumentException(
-                        "Rounded amount cannot be represented by the decimal number factory");
+            BigDecimal represented = result.bigDecimalValue();
+            if (represented.compareTo(rounded) != 0
+                    || result instanceof DecimalNum && represented.compareTo(quantity) > 0) {
+                return NaN.NaN;
             }
             return result;
         };
