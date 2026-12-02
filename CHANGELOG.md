@@ -4,6 +4,7 @@
 ### Added
 
 - **Rules that explain their decisions**: implement `EvaluatedRule<R>` to return an immutable typed observation from `evaluate(index, tradingRecord)` and derive its boolean with `toBoolean(result)`. Extend `AbstractEvaluatedRule<R>` for normal decision tracing. Use `and(other, joiner)` or `or(other, joiner)` to combine same-type or different-type observations into `JoinedResult<T>` with a caller-defined payload and captured logical decision. These typed joins evaluate both operands; ordinary one-argument AND/OR still short-circuit. `EvaluatedRuleExample` uses a joined confidence/exposure entry in a strategy and shows fresh rich-result inspection. Callback-backed joins do not support serialization.
+- **Inspectable L2 decisions**: `OrderBookEvaluatedExample` captures one immutable book and its liquidity measurements for repeatable boolean coercion, ordinary/rich rule composition and next-open strategy simulation. Unavailable market observations remain distinct from valid zero spread or balanced depth.
 
 ### Changed
 
