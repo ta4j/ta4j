@@ -428,7 +428,7 @@ class BaseTradingRecordTest {
     }
 
     @Test
-    void aggregateSnapshotRejectsOverflowWhenIndividualLotCostsRemainFinite() {
+    void aggregateSnapshotOverflowDoesNotBlockTrading() {
         for (int sign : new int[] { 1, -1 }) {
             BaseTradingRecord record = new BaseTradingRecord();
             record.operate(Trade.buyAt(0, numFactory.one(), numFactory.one()));
@@ -440,9 +440,11 @@ class BaseTradingRecordTest {
             List<Position> lots = record.getOpenPositions();
             assertEquals(cost, lots.get(0).getHoldingCost());
             assertEquals(cost, lots.get(1).getHoldingCost());
-            assertThrows(IllegalArgumentException.class, record::getCurrentPosition);
+            assertFalse(Num.isFinite(record.getCurrentPosition().getHoldingCost()));
             assertEquals(cost, record.getOpenPositions().get(0).getHoldingCost());
             assertEquals(cost, record.getOpenPositions().get(1).getHoldingCost());
+            record.operate(Trade.buyAt(6, numFactory.one(), numFactory.one()));
+            assertEquals(3, record.getOpenPositions().size());
         }
     }
 

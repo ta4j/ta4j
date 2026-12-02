@@ -1121,7 +1121,7 @@ public class BaseTradingRecord implements TradingRecord {
                 merged.add(b);
                 right++;
             } else {
-                merged.add(combineHoldingCosts(a, b.cost()));
+                merged.add(new IndexedHoldingCost(a.index(), a.cost().plus(b.cost())));
                 left++;
                 right++;
             }
