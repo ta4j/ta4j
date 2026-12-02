@@ -1150,12 +1150,16 @@ public class CachedBufferTest {
         CachedBuffer<Integer> buffer = CachedBuffer.of(64);
         int readers = 4;
         AtomicBoolean stop = new AtomicBoolean();
+        // Counts completed writer mutations. Readers also store values (their
+        // getOrCompute misses), so only this counter, not the write stamp, tells
+        // that the writer itself mutated the ring during a reader's query.
+        AtomicLong writerMutations = new AtomicLong();
         AtomicReference<String> violation = new AtomicReference<>();
         // The writer starts mutating only once every reader has completed a probe,
         // then keeps mutating (bounded) until every reader has had one optimistic
-        // query that a write overlapped (the write stamp changed between the
-        // samples taken right before and right after that query), so the test
-        // cannot pass with readers that never overlapped the writes.
+        // query that a writer mutation overlapped (the writer completed a mutation
+        // between the samples taken right before and right after that query), so
+        // the test cannot pass with readers that never overlapped the writes.
         CountDownLatch readersProbing = new CountDownLatch(readers);
         CountDownLatch readersProbedDuringMutation = new CountDownLatch(readers);
         ExecutorService executor = Executors.newFixedThreadPool(readers + 1);
@@ -1173,6 +1177,7 @@ public class CachedBufferTest {
                             "readers did not probe during mutation");
                     for (int k = 0; k < 40; k++) {
                         buffer.put(next, next);
+                        writerMutations.incrementAndGet();
                         next++;
                     }
                     switch (round % 5) {
@@ -1188,6 +1193,7 @@ public class CachedBufferTest {
                         next += 17;
                     }
                     }
+                    writerMutations.incrementAndGet();
                     next = buffer.getHighestResultIndex() + 1 > 0 ? buffer.getHighestResultIndex() + 1 : next;
                 }
                 stop.set(true);
@@ -1206,10 +1212,10 @@ public class CachedBufferTest {
                         }
                         int probe = highest < 0 ? (int) (probes % 100) : Math.max(0, highest - (int) (probes % 80));
                         // The overlap sample brackets this one optimistic query: a counted probe
-                        // had a write inside the window of that single query.
-                        long stampBefore = buffer.getWriteStamp();
+                        // had a writer mutation complete inside the window of that single query.
+                        long mutationsBefore = writerMutations.get();
                         Integer value = buffer.get(probe);
-                        boolean overlapped = buffer.getWriteStamp() != stampBefore;
+                        boolean overlapped = writerMutations.get() != mutationsBefore;
                         if (value != null && value != probe) {
                             violation.compareAndSet(null, "get(" + probe + ") returned " + value);
                         }
@@ -1231,8 +1237,8 @@ public class CachedBufferTest {
                             probedDuringMutation = true;
                             readersProbedDuringMutation.countDown();
                         }
-                        // getOrCompute may store a missing value itself, which flips the stamp;
-                        // it is outside the overlap sample, so a reader never counts its own write.
+                        // getOrCompute may store a missing value itself; reader stores never count
+                        // as overlap, because the sample reads only the writer's counter.
                         Integer computed = buffer.getOrCompute(probe, i -> i);
                         if (computed == null || computed != probe) {
                             violation.compareAndSet(null, "getOrCompute(" + probe + ") returned " + computed);
