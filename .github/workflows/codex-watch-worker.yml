@@ -35,7 +35,8 @@ jobs:
     outputs:
       artifact_id: ${{ steps.transfer.outputs.artifact-id }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
       - name: Build bounded context
@@ -51,7 +52,7 @@ jobs:
           python3 scripts/codex_watch.py prepare "${args[@]}"
       - name: Review in a fresh read-only Codex session
         if: steps.context.outputs.probe == 'true'
-        uses: openai/codex-action@306c6a196a99dcc6582530c396a19d2672d5e9ec # v1
+        uses: openai/codex-action@306c6a196a99dcc6582530c396a19d2672d5e9ec
         with:
           openai-api-key: ${{ secrets.OPENAI_API_KEY }}
           allow-users: '*'
@@ -67,7 +68,7 @@ jobs:
       - name: Transfer result to the publisher
         id: transfer
         if: steps.context.outputs.pending == 'true' && (inputs.publish || inputs.canary)
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: codex-watch-result-${{ inputs.pr }}-${{ github.run_attempt }}
           path: ${{ github.workspace }}/.agents/codex-watch-run/*.json
@@ -84,7 +85,8 @@ jobs:
       contents: write
       pull-requests: write
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
       - name: Restore the successful review attempt
