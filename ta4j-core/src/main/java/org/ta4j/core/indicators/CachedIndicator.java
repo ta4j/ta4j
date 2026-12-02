@@ -477,7 +477,7 @@ public abstract class CachedIndicator<T> extends AbstractIndicator<T> {
         BarSeries series = getBarSeries();
         BarSeriesChangeSnapshot snapshot = synchronizeCacheWithSeries(series);
         T cached = cachedValueOrMiss(index, snapshot);
-        if (cached != CACHE_MISS) {
+        if (!isCacheMiss(cached)) {
             return cached;
         }
         TransientScope scope = enterTransientScope();
@@ -508,6 +508,10 @@ public abstract class CachedIndicator<T> extends AbstractIndicator<T> {
      * taint it). Skipping the scope on hits saves the {@code ThreadLocal} lookup on
      * the hottest path. Pruned indexes and the last bar keep their dedicated paths,
      * so they always report a miss here.
+     *
+     * <p>
+     * Every {@code getValue} calls this first, so it also emits the short-window
+     * warning; {@code getValueTracked} relies on that.
      *
      * @param index    the requested index
      * @param snapshot the series state returned by

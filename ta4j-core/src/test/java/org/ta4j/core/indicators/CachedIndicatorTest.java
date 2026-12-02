@@ -180,6 +180,35 @@ public class CachedIndicatorTest extends AbstractIndicatorTest<Indicator<Num>, N
     }
 
     @Test
+    public void recursiveCacheHitSynchronizesWithSeriesOnce() {
+        AtomicInteger snapshots = new AtomicInteger();
+        BarSeries countingSeries = new BaseBarSeries("counting", new ArrayList<>(series.getBarData())) {
+            @Override
+            public synchronized BarSeries.BarSeriesChangeSnapshot getBarSeriesChangeSnapshot(long sinceRevision) {
+                snapshots.incrementAndGet();
+                return super.getBarSeriesChangeSnapshot(sinceRevision);
+            }
+        };
+        RecursiveCachedIndicator<Num> recursive = new RecursiveCachedIndicator<>(countingSeries) {
+            @Override
+            protected Num calculate(int index) {
+                return index == 0 ? numFactory.zero() : getValue(index - 1).plus(numFactory.one());
+            }
+
+            @Override
+            public int getCountOfUnstableBars() {
+                return 0;
+            }
+        };
+        int hitIndex = countingSeries.getEndIndex() - 1;
+        assertNumEquals(hitIndex, recursive.getValue(hitIndex));
+
+        snapshots.set(0);
+        assertNumEquals(hitIndex, recursive.getValue(hitIndex));
+        assertEquals(1, snapshots.get(), "a recursive cache hit synchronizes with the series once");
+    }
+
+    @Test
     public void shortWindowWarningRechecksDynamicUnstableCount() {
         AtomicInteger unstableBars = new AtomicInteger(3);
         TraceTestLogger capture = new TraceTestLogger();
