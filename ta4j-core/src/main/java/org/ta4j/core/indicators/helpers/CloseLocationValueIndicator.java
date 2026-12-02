@@ -20,8 +20,9 @@ import org.ta4j.core.num.Num;
  * {@link org.ta4j.core.indicators.volume.AccumulationDistributionIndicator} and
  * {@link org.ta4j.core.indicators.volume.ChaikinMoneyFlowIndicator}, as in
  * TA-Lib's {@code AD}. Undefined or infinite prices return {@code NaN}, as does
- * a quotient that overflows or that the active {@code MathContext} cannot
- * represent (e.g. {@code UNLIMITED}).
+ * a result that overflows or an intermediate or quotient the active
+ * {@code MathContext} cannot represent (e.g. {@code UNLIMITED}, or
+ * {@code RoundingMode.UNNECESSARY} where rounding would be needed).
  *
  * @see <a href="http://www.investopedia.com/terms/c/close_location_value.asp">
  *      http://www.investopedia.com/terms/c/close_location_value.asp</a>
@@ -49,18 +50,20 @@ public class CloseLocationValueIndicator extends CachedIndicator<Num> {
         if (!Num.isFinite(high) || !Num.isFinite(low) || !Num.isFinite(close)) {
             return NaN.NaN;
         }
-        final Num diffHighLow = high.minus(low);
-        if (!Num.isFinite(diffHighLow)) {
-            return NaN.NaN;
-        }
-        if (diffHighLow.isZero()) {
-            return getBarSeries().numFactory().zero();
-        }
         try {
+            final Num diffHighLow = high.minus(low);
+            if (!Num.isFinite(diffHighLow)) {
+                return NaN.NaN;
+            }
+            if (diffHighLow.isZero()) {
+                return getBarSeries().numFactory().zero();
+            }
             final Num clv = ((close.minus(low)).minus(high.minus(close))).dividedBy(diffHighLow);
             return Num.isFinite(clv) ? clv : NaN.NaN;
         } catch (ArithmeticException unrepresentable) {
-            // e.g. DecimalNum with MathContext.UNLIMITED and a non-terminating quotient
+            // the active MathContext cannot represent an intermediate or the result,
+            // e.g. a non-terminating quotient under UNLIMITED or a rounded difference
+            // under RoundingMode.UNNECESSARY
             return NaN.NaN;
         }
     }

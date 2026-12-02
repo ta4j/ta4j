@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.ta4j.core.TestUtils.assertNumEquals;
 
 import java.math.MathContext;
+import java.math.RoundingMode;
 import java.time.Duration;
 import java.time.Instant;
 
@@ -124,6 +125,21 @@ public class CloseLocationValueIndicatorTest extends AbstractIndicatorTest<Indic
         assertThat(clv.getValue(1).bigDecimalValue()).isEqualByComparingTo("0.5");
         assertThat(clv.getValue(2).bigDecimalValue()).isEqualByComparingTo("1");
         assertNumEquals(0, clv.getValue(3));
+    }
+
+    @Test
+    public void returnsNaNWhenTheRangeIsNotRepresentableWithoutRounding() {
+        final BarSeries strict = new MockBarSeriesBuilder()
+                .withNumFactory(DecimalNumFactory.getInstance(new MathContext(1, RoundingMode.UNNECESSARY)))
+                .build();
+        strict.barBuilder().openPrice(1).lowPrice(1).highPrice(1000).closePrice(1000).volume(1).add();
+        strict.barBuilder().openPrice(1).lowPrice(1).highPrice(2).closePrice(2).volume(1).add();
+        strict.barBuilder().openPrice(1).lowPrice(1).highPrice(1).closePrice(1).volume(1).add();
+        final CloseLocationValueIndicator clv = new CloseLocationValueIndicator(strict);
+
+        assertSame(NaN.NaN, clv.getValue(0)); // 1000 - 1 = 999 needs rounding
+        assertThat(clv.getValue(1).bigDecimalValue()).isEqualByComparingTo("1");
+        assertNumEquals(0, clv.getValue(2));
     }
 
     /**
