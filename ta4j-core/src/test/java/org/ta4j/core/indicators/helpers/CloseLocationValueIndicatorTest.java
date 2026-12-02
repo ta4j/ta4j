@@ -96,6 +96,12 @@ public class CloseLocationValueIndicatorTest extends AbstractIndicatorTest<Indic
 
             assertSame(NaN.NaN, new CloseLocationValueIndicator(rangedSeries).getValue(0), "ranged CLOSE = " + raw);
         }
+        final BarSeries overflowSeries = new MockBarSeriesBuilder().withNumFactory(doubles).build();
+        overflowSeries.addBar(new RawPriceBar(doubles.numOf(0), doubles.numOf(1), doubles.numOf(0.5),
+                doubles.numOf(Double.MAX_VALUE), RawPriceBar.Field.CLOSE, doubles.zero()));
+
+        assertSame(NaN.NaN, new CloseLocationValueIndicator(overflowSeries).getValue(0), "overflowing quotient");
+
         final BarSeries finiteSeries = new MockBarSeriesBuilder().withNumFactory(doubles).build();
         finiteSeries
                 .addBar(new RawPriceBar(doubles.numOf(10), doubles.numOf(10), RawPriceBar.Field.CLOSE, doubles.zero()));

@@ -5,11 +5,15 @@ package org.ta4j.core.indicators.volume;
 
 import static org.ta4j.core.TestUtils.assertNumEquals;
 
+import java.math.MathContext;
+
 import org.junit.jupiter.api.Test;
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.Indicator;
 import org.ta4j.core.indicators.AbstractIndicatorTest;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
+import org.ta4j.core.num.DecimalNumFactory;
+import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.Num;
 import org.ta4j.core.num.NumFactory;
 
@@ -68,5 +72,18 @@ public class AccumulationDistributionIndicatorTest extends AbstractIndicatorTest
 
         assertNumEquals(-100d / 3, ad.getValue(2));
         assertNumEquals(600d - 100d / 3, ad.getValue(3));
+    }
+
+    @Test
+    public void unrepresentableMoneyFlowWithUnlimitedPrecisionReturnsNaNInsteadOfThrowing() {
+        BarSeries series = new MockBarSeriesBuilder()
+                .withNumFactory(DecimalNumFactory.getInstance(MathContext.UNLIMITED))
+                .build();
+        series.barBuilder().openPrice(2d).closePrice(4d).highPrice(5d).lowPrice(1d).volume(100d).add();
+        series.barBuilder().openPrice(2d).closePrice(3d).highPrice(4d).lowPrice(1d).volume(100d).add(); // CLV 1/3
+
+        AccumulationDistributionIndicator ad = new AccumulationDistributionIndicator(series);
+
+        assertNumEquals(NaN.NaN, ad.getValue(1));
     }
 }
