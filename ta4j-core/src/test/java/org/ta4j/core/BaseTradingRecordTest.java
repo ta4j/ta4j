@@ -22,6 +22,9 @@ import java.io.ObjectOutputStream;
 import java.io.ObjectStreamClass;
 import java.io.Serial;
 import java.io.Serializable;
+import java.math.BigDecimal;
+import java.math.MathContext;
+import java.math.RoundingMode;
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -57,6 +60,7 @@ import org.ta4j.core.criteria.pnl.NetProfitLossCriterion;
 import org.ta4j.core.criteria.pnl.NetProfitLossRatioCriterion;
 import org.ta4j.core.criteria.pnl.NetReturnCriterion;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
+import org.ta4j.core.num.DecimalNum;
 import org.ta4j.core.num.DecimalNumFactory;
 import org.ta4j.core.num.DoubleNum;
 import org.ta4j.core.num.DoubleNumFactory;
@@ -230,6 +234,99 @@ class BaseTradingRecordTest {
                 assertEquals(nums.numOf(40 - 8 * sign), profit);
             }
         }
+    }
+
+    @Test
+    void recordedDecimalHoldingCostsConserveExactlyRepresentableShares() {
+        NumFactory nums = DecimalNumFactory.getInstance(new MathContext(1, RoundingMode.HALF_UP));
+        for (int sign : new int[] { 1, -1 }) {
+            BaseTradingRecord record = new BaseTradingRecord();
+            for (int i = 0; i < 20; i++) {
+                record.operate(Trade.buyAt(i, nums.one(), nums.one()));
+            }
+            record.recordHoldingCost(20, nums.numOf(20 * sign));
+
+            List<Position> lots = record.getOpenPositions();
+            assertEquals(20, lots.size());
+            BigDecimal total = BigDecimal.ZERO;
+            for (Position lot : lots) {
+                assertEquals(0, lot.getHoldingCost(19).bigDecimalValue().signum());
+                BigDecimal share = lot.getHoldingCost(20).bigDecimalValue();
+                assertEquals(0, BigDecimal.valueOf(sign).compareTo(share));
+                total = total.add(share);
+            }
+            assertEquals(0, BigDecimal.valueOf(20 * sign).compareTo(total));
+        }
+    }
+
+    @Test
+    void recordedDecimalHoldingCostsDoNotRoundIntermediateProportions() {
+        for (RoundingMode roundingMode : List.of(RoundingMode.HALF_UP, RoundingMode.UNNECESSARY)) {
+            NumFactory nums = DecimalNumFactory.getInstance(new MathContext(1, roundingMode));
+            for (int sign : new int[] { 1, -1 }) {
+                BaseTradingRecord record = new BaseTradingRecord();
+                record.operate(fill(ExecutionSide.BUY, nums.one(), nums.one()));
+                record.operate(fill(ExecutionSide.BUY, nums.one(), nums.two()));
+                record.recordHoldingCost(2, nums.numOf(3 * sign));
+
+                List<Position> lots = record.getOpenPositions();
+                assertEquals(0, BigDecimal.valueOf(sign).compareTo(lots.get(0).getHoldingCost(2).bigDecimalValue()));
+                assertEquals(0,
+                        BigDecimal.valueOf(2 * sign).compareTo(lots.get(1).getHoldingCost(2).bigDecimalValue()));
+            }
+        }
+    }
+
+    @Test
+    void recordedDecimalHoldingCostsRetainMixedPrecision() {
+        NumFactory low = DecimalNumFactory.getInstance(new MathContext(1, RoundingMode.HALF_UP));
+        MathContext highContext = new MathContext(2, RoundingMode.DOWN);
+        NumFactory high = DecimalNumFactory.getInstance(highContext);
+        for (int sign : new int[] { 1, -1 }) {
+            BaseTradingRecord record = new BaseTradingRecord();
+            record.operate(fill(ExecutionSide.BUY, low.one(), low.one()));
+            record.operate(fill(ExecutionSide.BUY, high.one(), high.two()));
+            record.recordHoldingCost(2, low.numOf(3 * sign));
+
+            List<Position> lots = record.getOpenPositions();
+            DecimalNum first = (DecimalNum) lots.get(0).getHoldingCost(2);
+            assertEquals(highContext, first.getMathContext());
+            assertEquals(0, BigDecimal.valueOf(sign).compareTo(first.bigDecimalValue()));
+            assertEquals(0, BigDecimal.valueOf(2 * sign).compareTo(lots.get(1).getHoldingCost(2).bigDecimalValue()));
+        }
+    }
+
+    @Test
+    void recordedDecimalHoldingCostsRetainRoundingForUnrepresentableShares() {
+        NumFactory nums = DecimalNumFactory.getInstance(new MathContext(1, RoundingMode.HALF_UP));
+        for (int sign : new int[] { 1, -1 }) {
+            for (int secondAmount : new int[] { 2, 7 }) {
+                BaseTradingRecord record = new BaseTradingRecord();
+                record.operate(Trade.buyAt(0, nums.one(), nums.one()));
+                record.operate(Trade.buyAt(1, nums.one(), nums.numOf(secondAmount)));
+                record.recordHoldingCost(2, nums.numOf(sign));
+
+                List<Position> lots = record.getOpenPositions();
+                BigDecimal first = BigDecimal.valueOf(sign * (secondAmount == 2 ? 3 : 1), 1);
+                BigDecimal last = BigDecimal.valueOf(sign).subtract(first);
+                assertEquals(0, first.compareTo(lots.get(0).getHoldingCost(2).bigDecimalValue()));
+                assertEquals(0, last.compareTo(lots.get(1).getHoldingCost(2).bigDecimalValue()));
+            }
+        }
+    }
+
+    @Test
+    void recordedDecimalHoldingCostsRetainRoundingAcrossLargeExponentGap() {
+        NumFactory nums = DecimalNumFactory.getInstance(new MathContext(1, RoundingMode.HALF_UP));
+        Num tiny = nums.numOf("1e-1000000");
+        BaseTradingRecord record = new BaseTradingRecord();
+        record.operate(Trade.buyAt(0, nums.one(), tiny));
+        record.operate(Trade.buyAt(1, nums.one(), nums.one()));
+        record.recordHoldingCost(2, nums.one());
+
+        List<Position> lots = record.getOpenPositions();
+        assertEquals(0, tiny.bigDecimalValue().compareTo(lots.get(0).getHoldingCost(2).bigDecimalValue()));
+        assertEquals(0, BigDecimal.ONE.compareTo(lots.get(1).getHoldingCost(2).bigDecimalValue()));
     }
 
     @Test
