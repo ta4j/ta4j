@@ -105,7 +105,7 @@ public class SGMAIndicator extends CachedIndicator<Num> {
                 return NaN;
             }
             int beginIndex = series.getBeginIndex();
-            if (beginIndex < 0 || firstIndex < beginIndex) {
+            if (beginIndex < 0 || firstIndex < beginIndex || index > series.getEndIndex()) {
                 return NaN;
             }
             Num result = weightedWindowSum(firstIndex);

@@ -138,6 +138,17 @@ public class SGMAIndicatorTest extends AbstractIndicatorTest<Indicator<Num>, Num
     }
 
     @Test
+    public void indexBeyondEndReturnsNaNWithoutCachingIt() {
+        BarSeries series = series(1, 2, 3);
+        SGMAIndicator sgma = sgma(series, 3, 0);
+
+        assertTrue(sgma.getValue(3).isNaN());
+
+        series.barBuilder().openPrice(4).closePrice(4).highPrice(4).lowPrice(4).add();
+        assertNumEquals(3.0, sgma.getValue(3));
+    }
+
+    @Test
     public void usesRetainedEndIndexAndRejectsEvictedWindows() {
         BarSeries series = series(1, 2, 3, 4, 5, 6, 7, 8);
         series.setMaximumBarCount(5);
