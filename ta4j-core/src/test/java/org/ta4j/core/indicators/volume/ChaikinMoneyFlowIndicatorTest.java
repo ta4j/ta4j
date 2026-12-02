@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.ta4j.core.TestUtils.assertNumEquals;
 
 import java.math.MathContext;
+import java.math.RoundingMode;
 
 import org.junit.jupiter.api.Test;
 import org.ta4j.core.BarSeries;
@@ -15,6 +16,7 @@ import org.ta4j.core.mocks.MockBarSeriesBuilder;
 import org.ta4j.core.num.DecimalNumFactory;
 import org.ta4j.core.num.DoubleNumFactory;
 import org.ta4j.core.num.NaN;
+import org.ta4j.core.num.NumFactory;
 
 public class ChaikinMoneyFlowIndicatorTest {
 
@@ -103,5 +105,37 @@ public class ChaikinMoneyFlowIndicatorTest {
         normal.barBuilder().openPrice(2).lowPrice(1).highPrice(3).closePrice(2).volume(100).add();
 
         assertNumEquals(0.5, new ChaikinMoneyFlowIndicator(normal, 2).getValue(1));
+    }
+
+    @Test
+    public void unrepresentableIntermediateWithoutRoundingReturnsNaNInsteadOfThrowing() {
+        NumFactory strict = DecimalNumFactory.getInstance(new MathContext(1, RoundingMode.UNNECESSARY));
+        // amount(0): the bar builder would otherwise derive close * volume, which
+        // itself
+        // needs rounding at precision 1
+
+        // CLV 0.5 is exact, but 0.5 * 3 = 1.5 needs rounding at precision 1
+        BarSeries product = new MockBarSeriesBuilder().withNumFactory(strict).build();
+        product.barBuilder().openPrice(2).lowPrice(1).highPrice(5).closePrice(4).volume(3).amount(0).add();
+        assertSame(NaN.NaN, new ChaikinMoneyFlowIndicator(product, 1).getValue(0));
+
+        BarSeries productControl = new MockBarSeriesBuilder().withNumFactory(strict).build();
+        productControl.barBuilder().openPrice(2).lowPrice(1).highPrice(5).closePrice(4).volume(2).amount(0).add();
+        assertThat(new ChaikinMoneyFlowIndicator(productControl, 1).getValue(0).bigDecimalValue())
+                .isEqualByComparingTo("0.5");
+
+        // CLV 0, but the volume sum 9 + 2 = 11 needs rounding at precision 1
+        BarSeries volumeSum = new MockBarSeriesBuilder().withNumFactory(strict).build();
+        volumeSum.barBuilder().openPrice(2).lowPrice(1).highPrice(3).closePrice(2).volume(9).amount(0).add();
+        volumeSum.barBuilder().openPrice(2).lowPrice(1).highPrice(3).closePrice(2).volume(2).amount(0).add();
+        var cmf = new ChaikinMoneyFlowIndicator(volumeSum, 2);
+        assertThat(cmf.getValue(0).bigDecimalValue()).isEqualByComparingTo("0");
+        assertSame(NaN.NaN, cmf.getValue(1));
+
+        BarSeries volumeSumControl = new MockBarSeriesBuilder().withNumFactory(strict).build();
+        volumeSumControl.barBuilder().openPrice(2).lowPrice(1).highPrice(3).closePrice(2).volume(9).amount(0).add();
+        volumeSumControl.barBuilder().openPrice(2).lowPrice(1).highPrice(3).closePrice(2).volume(1).amount(0).add();
+        assertThat(new ChaikinMoneyFlowIndicator(volumeSumControl, 2).getValue(1).bigDecimalValue())
+                .isEqualByComparingTo("0");
     }
 }

@@ -17,8 +17,9 @@ import org.ta4j.core.num.Num;
  *
  * <p>
  * {@code CMF = sum(CLV * volume) / sum(volume)} over {@code barCount} bars. A
- * sum or quotient that is not finite, or a quotient that the active
- * {@code MathContext} cannot represent (e.g. {@code UNLIMITED}), returns
+ * sum or quotient that is not finite, or an intermediate or quotient that the
+ * active {@code MathContext} cannot represent (e.g. {@code UNLIMITED}, or
+ * {@code RoundingMode.UNNECESSARY} where rounding would be needed), returns
  * {@code NaN}.
  *
  * @see <a href=
@@ -61,29 +62,30 @@ public class ChaikinMoneyFlowIndicator extends CachedIndicator<Num> {
 
     @Override
     protected Num calculate(int index) {
-        int startIndex = Math.max(0, index - barCount + 1);
-        Num sumOfMoneyFlowVolume;
-        if (barCount > 1 && startIndex >= getBarSeries().getBeginIndex()
-                && (!(getBarSeries().numFactory().zero() instanceof DecimalNum decimal)
-                        || decimal.getMathContext().getPrecision() >= 16)) {
-            sumOfMoneyFlowVolume = moneyFlowTotal.getValue(index);
-        } else {
-            sumOfMoneyFlowVolume = getBarSeries().numFactory().zero();
-            for (int i = startIndex; i <= index; i++) {
-                sumOfMoneyFlowVolume = sumOfMoneyFlowVolume.plus(getMoneyFlowVolume(i));
-            }
-        }
-        Num sumOfVolume = volumeIndicator.getValue(index);
-        // a non-finite operand can turn into a finite quotient (x / Infinity == 0)
-        if (!Num.isFinite(sumOfMoneyFlowVolume) || !Num.isFinite(sumOfVolume)) {
-            return NaN.NaN;
-        }
-
         try {
+            int startIndex = Math.max(0, index - barCount + 1);
+            Num sumOfMoneyFlowVolume;
+            if (barCount > 1 && startIndex >= getBarSeries().getBeginIndex()
+                    && (!(getBarSeries().numFactory().zero() instanceof DecimalNum decimal)
+                            || decimal.getMathContext().getPrecision() >= 16)) {
+                sumOfMoneyFlowVolume = moneyFlowTotal.getValue(index);
+            } else {
+                sumOfMoneyFlowVolume = getBarSeries().numFactory().zero();
+                for (int i = startIndex; i <= index; i++) {
+                    sumOfMoneyFlowVolume = sumOfMoneyFlowVolume.plus(getMoneyFlowVolume(i));
+                }
+            }
+            Num sumOfVolume = volumeIndicator.getValue(index);
+            // a non-finite operand can turn into a finite quotient (x / Infinity == 0)
+            if (!Num.isFinite(sumOfMoneyFlowVolume) || !Num.isFinite(sumOfVolume)) {
+                return NaN.NaN;
+            }
             Num cmf = sumOfMoneyFlowVolume.dividedBy(sumOfVolume);
             return Num.isFinite(cmf) ? cmf : NaN.NaN;
         } catch (ArithmeticException unrepresentable) {
-            // e.g. DecimalNum with MathContext.UNLIMITED and a non-terminating quotient
+            // the active MathContext cannot represent an intermediate or the result,
+            // e.g. a non-terminating quotient under UNLIMITED or a rounded product or
+            // sum under RoundingMode.UNNECESSARY
             return NaN.NaN;
         }
     }
