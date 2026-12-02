@@ -4,6 +4,7 @@
 package org.ta4j.core.indicators.averages;
 
 import java.util.Arrays;
+import org.ta4j.core.serialization.IndicatorSerialization;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.ta4j.core.TestUtils.*;
@@ -160,6 +161,31 @@ public class SGMAIndicatorTest extends AbstractIndicatorTest<Indicator<Num>, Num
         assertNumEquals(7.0, sgma.getValue(7));
         assertNumEquals(5.0, sgma.getValue(5));
         assertThat(sgma.getValue(4).isNaN()).isTrue();
+    }
+
+    @Test
+    public void prunedIndexReanchorsToFirstRetainedBar() {
+        BarSeries series = series(1, 2, 3);
+        series.setMaximumBarCount(2);
+        SGMAIndicator single = sgma(series, 1, 0);
+
+        assertNumEquals(2.0, single.getValue(0));
+        assertNumEquals(2.0, single.getValue(1));
+        assertThat(sgma(series, 3, 0).getValue(0).isNaN()).isTrue();
+    }
+
+    @Test
+    public void descriptorRoundTripPreservesValues() {
+        BarSeries series = series(3, 1, 4, 1, 5, 9, 2, 6, 5, 3, 5);
+        SGMAIndicator original = sgma(series, 5, 2);
+
+        Indicator<?> reconstructed = IndicatorSerialization.fromDescriptor(series, original.toDescriptor());
+
+        assertThat(reconstructed).isInstanceOf(SGMAIndicator.class);
+        assertThat(reconstructed.toDescriptor()).isEqualTo(original.toDescriptor());
+        for (int i = original.getCountOfUnstableBars(); i <= series.getEndIndex(); i++) {
+            assertThat(reconstructed.getValue(i)).isEqualTo(original.getValue(i));
+        }
     }
 
     @Test

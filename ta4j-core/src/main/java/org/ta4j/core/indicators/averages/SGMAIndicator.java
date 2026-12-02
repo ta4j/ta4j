@@ -95,17 +95,16 @@ public class SGMAIndicator extends CachedIndicator<Num> {
 
     @Override
     protected Num calculate(int index) {
-        if (index < getCountOfUnstableBars()) {
-            return NaN;
-        }
         BarSeries series = getBarSeries();
-        int firstIndex = index - barCount + 1;
         for (int attempt = 0;; attempt++) {
             if (seriesChangeRetriesExhausted(attempt)) {
                 return NaN;
             }
             int beginIndex = series.getBeginIndex();
-            if (beginIndex < 0 || firstIndex < beginIndex || index > series.getEndIndex()) {
+            int endpoint = Math.max(index, beginIndex);
+            int firstIndex = endpoint - barCount + 1;
+            if (beginIndex < 0 || endpoint < getCountOfUnstableBars() || firstIndex < beginIndex
+                    || endpoint > series.getEndIndex()) {
                 return NaN;
             }
             Num result = weightedWindowSum(firstIndex);
