@@ -702,6 +702,63 @@ public class ProcessCapabilityPositionSizerTest {
     }
 
     @Test
+    public void unlimitedDecimalContextSizesExactly() {
+        NumFactory unlimited = DecimalNumFactory.getInstance(MathContext.UNLIMITED);
+        runWithNumFactory(unlimited, () -> {
+            BarSeries series = new MockBarSeriesBuilder().withNumFactory(unlimited).withData(1, 2, 3).build();
+            FixedIndicator<Num> statistic = new FixedIndicator<>(series, unlimited.zero(), unlimited.one(),
+                    unlimited.three());
+            PositionSizer sizer = new ProcessCapabilityPositionSizer(statistic, 100, 3);
+
+            assertExactAmount("100", sizer.amount(context(series, 0, 0)));
+            assertExactAmount("75", sizer.amount(context(series, 1, 1)));
+            assertExactAmount("50", sizer.amount(context(series, 2, 2)));
+        });
+    }
+
+    @Test
+    public void unlimitedDecimalContextSizesExactlyAcrossMixedFactories() {
+        NumFactory unlimited = DecimalNumFactory.getInstance(MathContext.UNLIMITED);
+        BarSeries doubleSeries = new MockBarSeriesBuilder().withNumFactory(DoubleNumFactory.getInstance())
+                .withData(1, 2)
+                .build();
+        PositionSizer doubleSizer = new ProcessCapabilityPositionSizer(
+                new FixedIndicator<>(doubleSeries, doubleSeries.numFactory().zero(), doubleSeries.numFactory().one()),
+                100, 3);
+        BarSeries unlimitedSeries = new MockBarSeriesBuilder().withNumFactory(unlimited).withData(1, 2).build();
+        PositionSizer unlimitedSizer = new ProcessCapabilityPositionSizer(
+                new FixedIndicator<>(unlimitedSeries, unlimited.zero(), unlimited.one()), 100, 3);
+
+        runWithNumFactory(unlimited, () -> assertExactAmount("75", doubleSizer.amount(context(unlimitedSeries, 1, 1))));
+        runWithNumFactory(DECIMAL_NUM_FACTORY, () -> {
+            BarSeries finiteSeries = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2).build();
+            PositionSizer finiteSizer = new ProcessCapabilityPositionSizer(
+                    new FixedIndicator<>(finiteSeries, numFactory.zero(), numFactory.one()), 100, 3);
+            Num expected = finiteSizer.amount(context(finiteSeries, 1, 1));
+            assertEquals(expected, unlimitedSizer.amount(context(finiteSeries, 1, 1)));
+        });
+    }
+
+    @Test
+    public void unlimitedDecimalContextRoundsNonTerminatingAmount() {
+        NumFactory unlimited = DecimalNumFactory.getInstance(MathContext.UNLIMITED);
+        runWithNumFactory(unlimited, () -> {
+            BarSeries series = new MockBarSeriesBuilder().withNumFactory(unlimited).withData(1, 2).build();
+            FixedIndicator<Num> statistic = new FixedIndicator<>(series, unlimited.numOf(4),
+                    unlimited.numOf(new BigDecimal("1e-20000")));
+            PositionSizer sizer = new ProcessCapabilityPositionSizer(statistic, 100, 3);
+
+            assertExactAmount(BigDecimal.valueOf(300).divide(BigDecimal.valueOf(7), MathContext.DECIMAL128).toString(),
+                    sizer.amount(context(series, 0, 0)));
+            assertExactAmount("100", sizer.amount(context(series, 1, 1)));
+        });
+    }
+
+    private static void assertExactAmount(String expected, Num amount) {
+        assertEquals(0, new BigDecimal(expected).compareTo(amount.bigDecimalValue()), amount::toString);
+    }
+
+    @Test
     public void rejectsInvalidParameters() {
         BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2, 3).build();
         FixedIndicator<Num> statistic = new FixedIndicator<>(series, numOf(0), numOf(5), numOf(15));

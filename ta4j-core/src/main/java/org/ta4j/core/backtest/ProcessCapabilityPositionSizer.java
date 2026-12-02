@@ -9,6 +9,7 @@ import java.math.BigInteger;
 import java.math.MathContext;
 
 import org.ta4j.core.Indicator;
+import org.ta4j.core.num.DecimalNum;
 import org.ta4j.core.num.Num;
 import org.ta4j.core.num.NumFactory;
 
@@ -77,9 +78,19 @@ import org.ta4j.core.num.NumFactory;
  * round it past the double range, or the float ceiling for narrower factories —
  * instead of aborting validation.
  *
+ * <p>
+ * An unlimited-precision {@code DecimalNum} context sizes with the equivalent
+ * {@code baseAmount * controlLimit / (controlLimit + statistic)}, which is
+ * exact whenever the amount is a terminating decimal (base 100, limit 3 and
+ * statistic 1 size at exactly 75) and {@code controlLimit + statistic} spans at
+ * most 10,000 digits; otherwise the quotient is rounded to
+ * {@link MathContext#DECIMAL128}.
+ *
  * @since 0.24.2
  */
 public final class ProcessCapabilityPositionSizer implements PositionSizer {
+
+    private static final int EXACT_DIGIT_LIMIT = 10_000;
 
     private final Indicator<Num> capabilityIndicator;
     private final Num baseAmount;
@@ -133,6 +144,10 @@ public final class ProcessCapabilityPositionSizer implements PositionSizer {
             // the full base amount. The sign is read in the indicator's own
             // factory, where a tiny positive statistic cannot underflow.
             return capToDoubleRange(factory, baseAmountValue);
+        }
+        if (factory.one() instanceof DecimalNum decimalOne && decimalOne.getMathContext().getPrecision() == 0) {
+            return floorOrCapRecoveredQuotient(factory, baseAmountValue,
+                    unlimitedDampedQuotient(baseAmountValue.bigDecimalValue(), statistic.bigDecimalValue()));
         }
         // Standardize in the context factory so the division carries the
         // destination precision: a coarser indicator factory would
@@ -196,6 +211,27 @@ public final class ProcessCapabilityPositionSizer implements PositionSizer {
             return epsilonFloor(factory, baseAmountValue);
         }
         return capToDoubleRange(factory, damped);
+    }
+
+    // statistic / controlLimit alone may not terminate (1/3) even when the
+    // damped amount does, so the limit is folded into the numerator instead.
+    private BigDecimal unlimitedDampedQuotient(BigDecimal base, BigDecimal statistic) {
+        BigDecimal numerator = base.multiply(rawControlLimit);
+        if (exactSumDigits(rawControlLimit, statistic) <= EXACT_DIGIT_LIMIT) {
+            try {
+                return numerator.divide(rawControlLimit.add(statistic));
+            } catch (ArithmeticException nonTerminating) {
+                // rounded below
+            }
+        }
+        return numerator.divide(rawControlLimit.add(statistic, MathContext.DECIMAL128), MathContext.DECIMAL128);
+    }
+
+    private static long exactSumDigits(BigDecimal first, BigDecimal second) {
+        long mostSignificant = Math.max((long) first.precision() - first.scale(),
+                (long) second.precision() - second.scale());
+        long leastSignificant = Math.min(-(long) first.scale(), -(long) second.scale());
+        return mostSignificant - leastSignificant + 1;
     }
 
     private static Num coerceToContextFactory(NumFactory factory, Num value) {

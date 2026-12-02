@@ -21,6 +21,7 @@
 
 ### Fixed
 
+- **Exact-decimal process capability sizing and Cpk**: Under an unlimited `DecimalNum` context, `ProcessCapabilityPositionSizer` sizes as `baseAmount * controlLimit / (controlLimit + statistic)` (base 100, limit 3, statistic 1 gives exactly 75) and `ProcessCapabilityCriterion` computes Cpk without intermediate divisions (returns [1, 3] with LSL -1 give exactly 1). Neither throws on a non-terminating intermediate quotient; a Cpk that cannot be represented exactly is NaN.
 - **Release badge and changelog ownership**: The README badge follows the latest published GitHub release rather than a prepared candidate. Release preparation moves pending changes into the canonical `release/<version>.md` GitHub release body. Historical changes are archived by version; `CHANGELOG.md` remains the pending change list. The artifact manifest now requires the standard JARs for every declared reactor module rather than relying on a hardcoded module list.
 - **Threshold percentage changes no longer rescan history for every bar (`CF-756`)**: `PercentageChangeIndicator` with a notification threshold and `DifferencePercentageIndicator` reuse the previous replay once it rejoins, so a full pass reads each source bar about once instead of quadratically often. Results are unchanged.
 - **MEDIUM security findings (`CF-756`)**:
