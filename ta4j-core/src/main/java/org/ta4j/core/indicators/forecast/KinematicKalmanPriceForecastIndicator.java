@@ -3,6 +3,10 @@
  */
 package org.ta4j.core.indicators.forecast;
 
+import java.lang.reflect.ParameterizedType;
+import java.lang.reflect.Type;
+import java.lang.reflect.TypeVariable;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -65,12 +69,75 @@ public final class KinematicKalmanPriceForecastIndicator extends CachedIndicator
      */
     public KinematicKalmanPriceForecastIndicator(ForecastStateIndicator<KinematicKalmanForecastState> stateIndicator,
             int horizon) {
-        super(Objects.requireNonNull(stateIndicator, "stateIndicator must not be null"));
+        super(requireKinematicStates(stateIndicator));
         if (horizon < 1) {
             throw new IllegalArgumentException("horizon must be > 0");
         }
         this.stateIndicator = stateIndicator;
         this.horizon = horizon;
+    }
+
+    /**
+     * Generic erasure lets descriptor reconstruction pass any forecast-state
+     * indicator here; reject one whose declared state type is not kinematic instead
+     * of failing later with a {@link ClassCastException}.
+     */
+    private static ForecastStateIndicator<KinematicKalmanForecastState> requireKinematicStates(
+            ForecastStateIndicator<KinematicKalmanForecastState> stateIndicator) {
+        Objects.requireNonNull(stateIndicator, "stateIndicator must not be null");
+        Class<?> stateType = declaredStateType(stateIndicator.getClass());
+        if (stateType != null && !KinematicKalmanForecastState.class.isAssignableFrom(stateType)) {
+            throw new IllegalArgumentException(
+                    "stateIndicator must produce KinematicKalmanForecastState but produces " + stateType.getName());
+        }
+        return stateIndicator;
+    }
+
+    /**
+     * @return the concrete state class a type binds to
+     *         {@link ForecastStateIndicator}'s type parameter, or {@code null} when
+     *         it is not bound to a concrete class
+     */
+    static Class<?> declaredStateType(Class<?> type) {
+        Type stateType = boundStateType(type, Map.of());
+        if (stateType instanceof ParameterizedType parameterized) {
+            stateType = parameterized.getRawType();
+        }
+        return stateType instanceof Class<?> stateClass ? stateClass : null;
+    }
+
+    private static Type boundStateType(Type type, Map<TypeVariable<?>, Type> outerBindings) {
+        Class<?> raw;
+        Map<TypeVariable<?>, Type> bindings = new HashMap<>();
+        if (type instanceof Class<?> clazz) {
+            raw = clazz;
+        } else if (type instanceof ParameterizedType parameterized
+                && parameterized.getRawType() instanceof Class<?> clazz) {
+            raw = clazz;
+            TypeVariable<?>[] parameters = clazz.getTypeParameters();
+            Type[] arguments = parameterized.getActualTypeArguments();
+            for (int i = 0; i < parameters.length; i++) {
+                Type argument = arguments[i];
+                bindings.put(parameters[i],
+                        argument instanceof TypeVariable<?> variable ? outerBindings.getOrDefault(variable, variable)
+                                : argument);
+            }
+        } else {
+            return null;
+        }
+        if (raw == ForecastStateIndicator.class) {
+            return bindings.get(raw.getTypeParameters()[0]);
+        }
+        if (!ForecastStateIndicator.class.isAssignableFrom(raw)) {
+            return null;
+        }
+        for (Type supertype : raw.getGenericInterfaces()) {
+            Type stateType = boundStateType(supertype, bindings);
+            if (stateType != null) {
+                return stateType;
+            }
+        }
+        return boundStateType(raw.getGenericSuperclass(), bindings);
     }
 
     @Override
