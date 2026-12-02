@@ -1152,10 +1152,10 @@ public class CachedBufferTest {
         AtomicBoolean stop = new AtomicBoolean();
         AtomicReference<String> violation = new AtomicReference<>();
         // The writer starts mutating only once every reader has completed a probe,
-        // then keeps mutating (bounded) until every reader has completed a probe
-        // of read-only queries that a write overlapped (the write stamp changed
-        // while they ran), so the test cannot pass with readers that never
-        // overlapped the writes.
+        // then keeps mutating (bounded) until every reader has had one optimistic
+        // query that a write overlapped (the write stamp changed between the
+        // samples taken right before and right after that query), so the test
+        // cannot pass with readers that never overlapped the writes.
         CountDownLatch readersProbing = new CountDownLatch(readers);
         CountDownLatch readersProbedDuringMutation = new CountDownLatch(readers);
         ExecutorService executor = Executors.newFixedThreadPool(readers + 1);
@@ -1198,7 +1198,6 @@ public class CachedBufferTest {
                     long probes = 0;
                     boolean probedDuringMutation = false;
                     while (!stop.get() && violation.get() == null) {
-                        long stampBefore = buffer.getWriteStamp();
                         // Each query is validated on its own; two consecutive queries
                         // may straddle a write, so only per-call invariants are checked.
                         int highest = buffer.getHighestResultIndex();
@@ -1206,7 +1205,11 @@ public class CachedBufferTest {
                             violation.compareAndSet(null, "negative range bound below -1");
                         }
                         int probe = highest < 0 ? (int) (probes % 100) : Math.max(0, highest - (int) (probes % 80));
+                        // The overlap sample brackets this one optimistic query: a counted probe
+                        // had a write inside the window of that single query.
+                        long stampBefore = buffer.getWriteStamp();
                         Integer value = buffer.get(probe);
+                        boolean overlapped = buffer.getWriteStamp() != stampBefore;
                         if (value != null && value != probe) {
                             violation.compareAndSet(null, "get(" + probe + ") returned " + value);
                         }
@@ -1224,13 +1227,12 @@ public class CachedBufferTest {
                         if (probes++ == 0) {
                             readersProbing.countDown();
                         }
-                        boolean overlapped = buffer.getWriteStamp() != stampBefore;
                         if (overlapped && !probedDuringMutation) {
                             probedDuringMutation = true;
                             readersProbedDuringMutation.countDown();
                         }
-                        // getOrCompute may store a missing value itself, which flips the stamp:
-                        // it runs after the overlap sample so a reader never counts its own write.
+                        // getOrCompute may store a missing value itself, which flips the stamp;
+                        // it is outside the overlap sample, so a reader never counts its own write.
                         Integer computed = buffer.getOrCompute(probe, i -> i);
                         if (computed == null || computed != probe) {
                             violation.compareAndSet(null, "getOrCompute(" + probe + ") returned " + computed);
@@ -1286,10 +1288,10 @@ public class CachedBufferTest {
         AtomicBoolean stop = new AtomicBoolean();
         AtomicReference<String> violation = new AtomicReference<>();
         // The writer starts mutating only once every reader has completed a probe,
-        // then keeps mutating (bounded) until every reader has completed a probe
-        // of read-only queries that a write overlapped (the write stamp changed
-        // while they ran), so the test cannot pass with readers that never
-        // overlapped the writes.
+        // then keeps mutating (bounded) until every reader has had one optimistic
+        // query that a write overlapped (the write stamp changed between the
+        // samples taken right before and right after that query), so the test
+        // cannot pass with readers that never overlapped the writes.
         CountDownLatch readersProbing = new CountDownLatch(readers);
         CountDownLatch readersProbedDuringMutation = new CountDownLatch(readers);
         ExecutorService executor = Executors.newFixedThreadPool(readers + 1);
@@ -1320,9 +1322,11 @@ public class CachedBufferTest {
                     long probes = 0;
                     boolean probedDuringMutation = false;
                     while (!stop.get() && violation.get() == null) {
-                        long stampBefore = buffer.getWriteStamp();
                         int probe = base + (int) ((probes * 7 + offset) % retained);
+                        // The overlap sample brackets this one optimistic query.
+                        long stampBefore = buffer.getWriteStamp();
                         Integer orElse = buffer.getOrElse(probe, () -> -1);
+                        boolean overlapped = buffer.getWriteStamp() != stampBefore;
                         if (orElse == null || orElse != probe) {
                             violation.compareAndSet(null, "getOrElse(" + probe + ") returned " + orElse);
                         }
@@ -1347,7 +1351,6 @@ public class CachedBufferTest {
                         if (probes++ == 0) {
                             readersProbing.countDown();
                         }
-                        boolean overlapped = buffer.getWriteStamp() != stampBefore;
                         if (overlapped && !probedDuringMutation) {
                             probedDuringMutation = true;
                             readersProbedDuringMutation.countDown();
