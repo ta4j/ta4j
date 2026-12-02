@@ -309,12 +309,12 @@ def merged_backlog(since, checkpointed):
 
 
 def discovery_watermark(published):
-    start = (datetime.now(timezone.utc) - DISCOVERY_LAG).strftime("%Y-%m-%dT%H:%M:%SZ")
     try:
         backlog = merged_backlog(discovery_since(), checkpoint_numbers() | {published})
     except GitHubError:
         return None
-    return min([start, *backlog.values()])
+    oldest = min([datetime.now(timezone.utc), *map(datetime.fromisoformat, backlog.values())])
+    return (oldest - DISCOVERY_LAG).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def tracked_corrections(state):

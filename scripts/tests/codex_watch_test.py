@@ -8,6 +8,7 @@ import tempfile
 from pathlib import Path
 import unittest
 from unittest.mock import patch
+from urllib.parse import parse_qsl
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -700,19 +701,34 @@ class CorrectnessWatchTests(unittest.TestCase):
             self.assertIsNone(watch.prepare(unmerged, "reconcile"))
             self.assertIsNone(watch.prepare(owned, "reconcile"))
 
-    def test_merged_checkpoint_advances_watermark_no_further_than_pending_prs(self):
-        pending = self.merged(number=18, merged_at="2026-12-02T06:00:00Z")
-        published = self.merged(merged_at="2026-12-02T03:00:00Z")
+    def test_watermark_keeps_tied_oldest_pending_merges_in_the_next_scan(self):
+        class Frozen(watch.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return watch.datetime(2026, 12, 10, tzinfo=tz)
+
+        pending = {number: self.merged(number=number, merged_at="2026-12-05T06:00:00Z") for number in (18, 19)}
+        published = self.merged(merged_at="2026-12-05T03:00:00Z")
+        listed = [self.issue(item) for item in (*pending.values(), published)]
+
+        def api(path, **_):
+            if not path.startswith("issues?"):
+                return []
+            query = dict(parse_qsl(path.split("?", 1)[1]))
+            return [issue for issue in listed if issue["updated_at"] > query["since"]] if query["page"] == "1" else []
+
+        stored = {}
         with patch.object(watch, "discovery_since", side_effect=self.discovery_since), \
-             patch.object(watch, "datetime", **{"now.return_value": watch.datetime(2026, 12, 10, tzinfo=watch.timezone.utc)}), \
-             patch.object(watch, "api", side_effect=self.issues([self.issue(pending), self.issue(published)])), \
-             patch.object(watch, "checkpoint_numbers", return_value=set()), \
-             patch.object(watch, "ref", return_value=self.base), patch.object(watch, "file_at", return_value=None), \
-             patch.object(watch, "graph_commit") as commit:
-            watch.save_state(17, {"state": "merged", "complete": True})
-        files = commit.call_args.args[3]
-        self.assertEqual({"pr/17.json", watch.DISCOVERY}, set(files))
-        self.assertEqual("2026-12-02T06:00:00Z", json.loads(files[watch.DISCOVERY])["since"])
+             patch.object(watch, "datetime", Frozen), patch.object(watch, "ref", return_value=self.base), \
+             patch.object(watch, "file_at", side_effect=lambda *_, **__: stored.get("since")):
+            with patch.object(watch, "api", side_effect=api), patch.object(watch, "checkpoint_numbers", return_value=set()), \
+                 patch.object(watch, "graph_commit") as commit:
+                watch.save_state(17, {"state": "merged", "complete": True})
+            files = commit.call_args.args[3]
+            self.assertEqual({"pr/17.json", watch.DISCOVERY}, set(files))
+            stored["since"] = files[watch.DISCOVERY]
+            self.assertEqual([18, 19], self.reconcile(api, pending | {17: published}, {17}))
+            self.assertEqual("2026-12-04T06:00:00Z", json.loads(files[watch.DISCOVERY])["since"])
         with patch.object(watch, "file_at", return_value=json.dumps({"since": "2026-01-01T00:00:00Z"})):
             self.assertEqual(watch.ROLLOUT, self.discovery_since(self.base))
 
