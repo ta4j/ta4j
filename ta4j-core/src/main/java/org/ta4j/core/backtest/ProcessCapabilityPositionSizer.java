@@ -91,6 +91,7 @@ import org.ta4j.core.num.NumFactory;
 public final class ProcessCapabilityPositionSizer implements PositionSizer {
 
     private static final int EXACT_DIGIT_LIMIT = 10_000;
+    private static final int NEGLIGIBLE_EXPONENT_GAP = 40;
 
     private final Indicator<Num> capabilityIndicator;
     private final Num baseAmount;
@@ -215,16 +216,49 @@ public final class ProcessCapabilityPositionSizer implements PositionSizer {
 
     // statistic / controlLimit alone may not terminate (1/3) even when the
     // damped amount does, so the limit is folded into the numerator instead.
+    // Operands are compared on a common decimal exponent so extreme scales
+    // cannot overflow BigDecimal's int scale.
     private BigDecimal unlimitedDampedQuotient(BigDecimal base, BigDecimal statistic) {
-        BigDecimal numerator = base.multiply(rawControlLimit);
-        if (exactSumDigits(rawControlLimit, statistic) <= EXACT_DIGIT_LIMIT) {
-            try {
-                return numerator.divide(rawControlLimit.add(statistic));
-            } catch (ArithmeticException nonTerminating) {
-                // rounded below
+        try {
+            if (exactSumDigits(rawControlLimit, statistic) <= EXACT_DIGIT_LIMIT) {
+                long commonScale = Math.max(rawControlLimit.scale(), statistic.scale());
+                BigInteger limit = alignedUnscaled(rawControlLimit, commonScale);
+                BigDecimal numerator = base.multiply(new BigDecimal(limit));
+                BigDecimal denominator = new BigDecimal(limit.add(alignedUnscaled(statistic, commonScale)));
+                try {
+                    return numerator.divide(denominator);
+                } catch (ArithmeticException nonTerminating) {
+                    return numerator.divide(denominator, MathContext.DECIMAL128);
+                }
             }
+            return base.multiply(roundedDampingRatio(statistic), MathContext.DECIMAL128);
+        } catch (ArithmeticException scaleOverflow) {
+            // The ratio is at most 1, so an overflowing scale means the amount underflows.
+            return BigDecimal.ZERO;
         }
-        return numerator.divide(rawControlLimit.add(statistic, MathContext.DECIMAL128), MathContext.DECIMAL128);
+    }
+
+    private BigDecimal roundedDampingRatio(BigDecimal statistic) {
+        long limitExponent = (long) rawControlLimit.precision() - rawControlLimit.scale();
+        long statisticExponent = (long) statistic.precision() - statistic.scale();
+        if (limitExponent - statisticExponent > NEGLIGIBLE_EXPONENT_GAP) {
+            return BigDecimal.ONE;
+        }
+        long shift = Math.max(limitExponent, statisticExponent);
+        BigDecimal limit = withScale(rawControlLimit, rawControlLimit.scale() + shift);
+        if (statisticExponent - limitExponent > NEGLIGIBLE_EXPONENT_GAP) {
+            return limit.divide(withScale(statistic, statistic.scale() + shift), MathContext.DECIMAL128);
+        }
+        BigDecimal sum = limit.add(withScale(statistic, statistic.scale() + shift), MathContext.DECIMAL128);
+        return limit.divide(sum, MathContext.DECIMAL128);
+    }
+
+    private static BigInteger alignedUnscaled(BigDecimal value, long commonScale) {
+        return value.unscaledValue().multiply(BigInteger.TEN.pow(Math.toIntExact(commonScale - value.scale())));
+    }
+
+    private static BigDecimal withScale(BigDecimal value, long scale) {
+        return new BigDecimal(value.unscaledValue(), Math.toIntExact(scale));
     }
 
     private static long exactSumDigits(BigDecimal first, BigDecimal second) {
