@@ -29,7 +29,7 @@
 
 ### Fixed
 
-- **Chaikin Money Flow no longer throws under unlimited precision**: With `DecimalNum` and `MathContext.UNLIMITED`, `ChaikinMoneyFlowIndicator` threw `ArithmeticException` when the money-flow sum divided by the volume sum does not terminate (e.g. `250 / 300`). Such a value, and a non-finite quotient, now returns `NaN`. Representable results stay exact.
+- **Chaikin Money Flow no longer throws under unlimited precision**: With `DecimalNum` and `MathContext.UNLIMITED`, `ChaikinMoneyFlowIndicator` threw `ArithmeticException` when the money-flow sum divided by the volume sum does not terminate (e.g. `250 / 300`). Such a value now returns `NaN`, as does a non-finite money-flow or volume sum (e.g. a `DoubleNum` volume sum that overflows to infinity, which used to turn into a false `0`) and a non-finite quotient. Representable results stay exact.
 - **Release badge and changelog ownership**: The README badge follows the latest published GitHub release rather than a prepared candidate. Release preparation moves pending changes into the canonical `release/<version>.md` GitHub release body. Historical changes are archived by version; `CHANGELOG.md` remains the pending change list. The artifact manifest now requires the standard JARs for every declared reactor module rather than relying on a hardcoded module list.
 - **Threshold percentage changes no longer rescan history for every bar (`CF-756`)**: `PercentageChangeIndicator` with a notification threshold and `DifferencePercentageIndicator` reuse the previous replay once it rejoins, so a full pass reads each source bar about once instead of quadratically often. Results are unchanged.
 - **MEDIUM security findings (`CF-756`)**:

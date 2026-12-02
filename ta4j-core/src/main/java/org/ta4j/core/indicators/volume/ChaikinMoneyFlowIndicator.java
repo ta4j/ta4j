@@ -17,8 +17,9 @@ import org.ta4j.core.num.Num;
  *
  * <p>
  * {@code CMF = sum(CLV * volume) / sum(volume)} over {@code barCount} bars. A
- * quotient that is not finite, or that the active {@code MathContext} cannot
- * represent (e.g. {@code UNLIMITED}), returns {@code NaN}.
+ * sum or quotient that is not finite, or a quotient that the active
+ * {@code MathContext} cannot represent (e.g. {@code UNLIMITED}), returns
+ * {@code NaN}.
  *
  * @see <a href=
  *      "http://stockcharts.com/school/doku.php?id=chart_school:technical_indicators:chaikin_money_flow_cmf">
@@ -73,6 +74,10 @@ public class ChaikinMoneyFlowIndicator extends CachedIndicator<Num> {
             }
         }
         Num sumOfVolume = volumeIndicator.getValue(index);
+        // a non-finite operand can turn into a finite quotient (x / Infinity == 0)
+        if (!Num.isFinite(sumOfMoneyFlowVolume) || !Num.isFinite(sumOfVolume)) {
+            return NaN.NaN;
+        }
 
         try {
             Num cmf = sumOfMoneyFlowVolume.dividedBy(sumOfVolume);

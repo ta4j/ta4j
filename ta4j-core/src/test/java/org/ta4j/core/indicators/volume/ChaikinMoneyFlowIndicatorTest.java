@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
 import org.ta4j.core.num.DecimalNumFactory;
+import org.ta4j.core.num.DoubleNumFactory;
 import org.ta4j.core.num.NaN;
 
 public class ChaikinMoneyFlowIndicatorTest {
@@ -84,5 +85,23 @@ public class ChaikinMoneyFlowIndicatorTest {
         assertThat(cmf.getValue(0).bigDecimalValue()).isEqualByComparingTo("0.5"); // 50 / 100
         assertSame(NaN.NaN, cmf.getValue(1)); // 250 / 300
         assertThat(cmf.getValue(2).bigDecimalValue()).isEqualByComparingTo("1"); // 500 / 500
+    }
+
+    @Test
+    public void overflowingVolumeSumReturnsNaNInsteadOfZero() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(DoubleNumFactory.getInstance()).build();
+        series.barBuilder().openPrice(2).lowPrice(1).highPrice(3).closePrice(3).volume(1e308).add(); // CLV 1
+        series.barBuilder().openPrice(2).lowPrice(1).highPrice(3).closePrice(2).volume(1e308).add(); // CLV 0
+
+        var cmf = new ChaikinMoneyFlowIndicator(series, 2);
+
+        assertNumEquals(1, cmf.getValue(0));
+        assertSame(NaN.NaN, cmf.getValue(1)); // 1e308 / (1e308 + 1e308 = Infinity) would be 0
+
+        BarSeries normal = new MockBarSeriesBuilder().withNumFactory(DoubleNumFactory.getInstance()).build();
+        normal.barBuilder().openPrice(2).lowPrice(1).highPrice(3).closePrice(3).volume(100).add();
+        normal.barBuilder().openPrice(2).lowPrice(1).highPrice(3).closePrice(2).volume(100).add();
+
+        assertNumEquals(0.5, new ChaikinMoneyFlowIndicator(normal, 2).getValue(1));
     }
 }
