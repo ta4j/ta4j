@@ -29,6 +29,7 @@
 
 ### Fixed
 
+- **`SGMAIndicator` is now a causal Savitzky-Golay filter**: it fits a least-squares polynomial of degree `polynomialOrder` to the trailing `barCount` values and evaluates it at the current bar. It previously averaged a centered window (reading future bars), ignored `polynomialOrder`, and clamped by bar count instead of the series end index. Values change; results are `NaN` while the window reaches before the first retained bar or holds a non-finite value, or when exact-decimal arithmetic would need rounding, and SGMA JSON now round-trips.
 - **Release badge and changelog ownership**: The README badge follows the latest published GitHub release rather than a prepared candidate. Release preparation moves pending changes into the canonical `release/<version>.md` GitHub release body. Historical changes are archived by version; `CHANGELOG.md` remains the pending change list. The artifact manifest now requires the standard JARs for every declared reactor module rather than relying on a hardcoded module list.
 - **Threshold percentage changes no longer rescan history for every bar (`CF-756`)**: `PercentageChangeIndicator` with a notification threshold and `DifferencePercentageIndicator` reuse the previous replay once it rejoins, so a full pass reads each source bar about once instead of quadratically often. Results are unchanged.
 - **MEDIUM security findings (`CF-756`)**:
