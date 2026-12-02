@@ -16,6 +16,7 @@
 - **Depleted and sub-lot accounts keep backtesting**: A dynamic `PositionSizer` result of zero now skips the entry and continues instead of aborting the run. Fixed-amount overloads and exit sizing are unchanged.
 - **Pull request correctness watch**: GitHub PR activity can start fresh Codex reviews with durable per-PR coverage and scoped corrective actions. Maintainers can preview the workflow before activating it.
 - **Position-specific holding costs in analysis**: `AnalysisCriterion` mark-to-market synthetic positions now use each position's own holding-cost model. Custom `TradingRecord` implementations with position-specific models can therefore see different outputs; plain records are unaffected.
+- **Cheaper cached-indicator reads**: `CachedBuffer` now answers `isCached`, `get`, `getOrElse`, `getFirstCachedIndex`, `getHighestResultIndex`, `recursivePrefillStart` and the remaining range queries through the same optimistic, stamp-validated read that `getOrCompute` already used, and takes the read lock only while another thread writes. Reads from inside a `calculate()` that already holds the write lock skip the read lock entirely. Recursive indicators such as EMA no longer pay a read-lock acquire and release per `getValue`, which dominated profiles of many backtests running in parallel. Thread-safety guarantees and results are unchanged.
 
 ### Breaking
 
