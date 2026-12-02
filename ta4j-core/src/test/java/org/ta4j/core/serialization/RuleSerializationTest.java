@@ -43,6 +43,7 @@ import org.ta4j.core.rules.DayOfWeekRule;
 import org.ta4j.core.rules.FixedRule;
 import org.ta4j.core.rules.NotRule;
 import org.ta4j.core.rules.OrRule;
+import org.ta4j.core.rules.named.NamedRule;
 import org.ta4j.core.rules.InSlopeRule;
 import org.ta4j.core.rules.OverIndicatorRule;
 import org.ta4j.core.rules.TrailingFixedAmountStopGainRule;
@@ -50,6 +51,8 @@ import org.ta4j.core.rules.TrailingFixedAmountStopLossRule;
 import org.ta4j.core.rules.UnderIndicatorRule;
 import org.ta4j.core.rules.VoteRule;
 import org.ta4j.core.rules.XorRule;
+
+import ta4jtest.external.RuleHolder;
 
 /**
  * Comprehensive tests for rule serialization and deserialization.
@@ -275,6 +278,24 @@ public class RuleSerializationTest {
             assertThat(restored.isSatisfied(i)).as("Rule should behave the same at index %d", i)
                     .isEqualTo(original.isSatisfied(i));
         }
+    }
+
+    @Test
+    public void crossedDownRoundTripKeepsOperandOrder() {
+        BarSeries series = new MockBarSeriesBuilder().withData(10, 12, 11, 13, 15, 14).build();
+        ClosePriceIndicator close = new ClosePriceIndicator(series);
+        SMAIndicator first = new SMAIndicator(close, 2);
+        SMAIndicator second = new SMAIndicator(close, 3);
+        CrossedDownIndicatorRule original = new CrossedDownIndicatorRule(first, second);
+
+        ComponentDescriptor descriptor = RuleSerialization.describe(original);
+        CrossedDownIndicatorRule restored = (CrossedDownIndicatorRule) RuleSerialization.fromDescriptor(series,
+                descriptor);
+
+        assertThat(descriptor.getComponents().get(0).getParameters()).containsEntry("barCount", 2);
+        assertThat(restored.getUp().toString()).isEqualTo(original.getUp().toString());
+        assertThat(restored.getLow().toString()).isEqualTo(original.getLow().toString());
+        assertThat(RuleSerialization.describe(restored)).isEqualTo(descriptor);
     }
 
     @Test
@@ -1059,9 +1080,9 @@ public class RuleSerializationTest {
         assertThat(exception).hasMessageContaining("No compatible constructor").hasNoCause();
     }
 
-    private static final class BrokenConstructorRule extends AbstractRule {
+    public static final class BrokenConstructorRule extends AbstractRule {
 
-        BrokenConstructorRule() {
+        public BrokenConstructorRule() {
             throw new NullPointerException("broken rule constructor");
         }
 
@@ -1086,6 +1107,106 @@ public class RuleSerializationTest {
     private static final AtomicInteger STATIC_INITIALIZER_PROBE_RUNS = new AtomicInteger();
 
     /** Not a rule or enum; descriptor resolution must never initialize it. */
+    @Test
+    public void untrustedDescriptorRejectsRuleOutsideTa4jWithoutInitializingIt() {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3).build();
+        ComponentDescriptor descriptor = ComponentDescriptor
+                .typeOnly(ta4jtest.external.ExternalRules.UntrustedProbe.class.getName());
+
+        assertThrows(IllegalArgumentException.class, () -> RuleSerialization.fromDescriptor(series, descriptor));
+        assertThat(ta4jtest.external.ExternalRules.PROBE_INITIALIZATIONS).hasValue(0);
+    }
+
+    @Test
+    public void trustedDescriptorRestoresCustomRuleOutsideTa4j() {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3).build();
+        ComponentDescriptor descriptor = RuleSerialization.describe(new ta4jtest.external.ExternalRules.TrustedRule());
+
+        assertThrows(IllegalArgumentException.class, () -> RuleSerialization.fromDescriptor(series, descriptor));
+        assertThat(RuleSerialization.fromTrustedDescriptor(series, descriptor))
+                .isInstanceOf(ta4jtest.external.ExternalRules.TrustedRule.class);
+    }
+
+    @Test
+    public void registeredNestedNamedRuleRoundTripsByBinaryName() {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3, 4).build();
+        Class<RuleHolder.RegisteredRule> type = RuleHolder.RegisteredRule.class;
+        Rule original = RuleHolder.RegisteredRule.create();
+        ComponentDescriptor descriptor = RuleSerialization.describe(original);
+        assertThat(descriptor.getType()).isEqualTo("ta4jtest.external.RuleHolder$RegisteredRule");
+
+        NamedRule.registerImplementation(type);
+        try {
+            assertThat(NamedRule.lookup("RegisteredRule")).contains(type);
+            Rule restored = RuleSerialization.fromDescriptor(series, descriptor);
+            assertThat(restored).isExactlyInstanceOf(type);
+            assertThat(restored.getName()).isEqualTo(original.getName());
+            assertThat(restored.isSatisfied(2)).isTrue();
+            assertThat(restored.isSatisfied(3)).isFalse();
+
+            // Only the package-private no-arg constructor matches a bare type.
+            assertThat(RuleSerialization.fromDescriptor(series, ComponentDescriptor.typeOnly(type.getName())))
+                    .isExactlyInstanceOf(type);
+
+            for (String impostor : List.of("ta4jtest.other.RuleHolder$RegisteredRule",
+                    "ta4jtest.external.Other$RegisteredRule", "ta4jtest.external.RegisteredRule",
+                    "RuleHolder$RegisteredRule")) {
+                assertThrows(IllegalArgumentException.class,
+                        () -> RuleSerialization.fromDescriptor(series, ComponentDescriptor.typeOnly(impostor)),
+                        impostor);
+            }
+        } finally {
+            NamedRule.unregisterImplementation(type);
+        }
+
+        assertThrows(IllegalArgumentException.class, () -> RuleSerialization.fromDescriptor(series, descriptor));
+    }
+
+    @Test
+    public void registeredNestedNamedRuleWithDollarInSimpleNameRoundTrips() {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3, 4).build();
+        Class<RuleHolder.Dollar$Rule> type = RuleHolder.Dollar$Rule.class;
+        Rule original = RuleHolder.Dollar$Rule.create();
+        ComponentDescriptor descriptor = RuleSerialization.describe(original);
+        assertThat(descriptor.getType()).isEqualTo("ta4jtest.external.RuleHolder$Dollar$Rule");
+
+        NamedRule.registerImplementation(type);
+        try {
+            assertThat(NamedRule.lookup("Dollar$Rule")).contains(type);
+            Rule restored = RuleSerialization.fromDescriptor(series, descriptor);
+            assertThat(restored).isExactlyInstanceOf(type);
+            assertThat(restored.getName()).isEqualTo(original.getName());
+            assertThat(restored.isSatisfied(3)).isTrue();
+            assertThat(restored.isSatisfied(2)).isFalse();
+
+            for (String impostor : List.of("ta4jtest.other.RuleHolder$Dollar$Rule",
+                    "ta4jtest.external.Other$Dollar$Rule", "ta4jtest.external.RuleHolder$Rule")) {
+                assertThrows(IllegalArgumentException.class,
+                        () -> RuleSerialization.fromDescriptor(series, ComponentDescriptor.typeOnly(impostor)),
+                        impostor);
+            }
+        } finally {
+            NamedRule.unregisterImplementation(type);
+        }
+
+        assertThrows(IllegalArgumentException.class, () -> RuleSerialization.fromDescriptor(series, descriptor));
+    }
+
+    @Test
+    public void untrustedDescriptorCannotUseNonPublicConstructors() {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3).build();
+        // The private constructor skips the validation the public constructor
+        // performs and wraps an arbitrary rule.
+        ComponentDescriptor descriptor = ComponentDescriptor.builder()
+                .withType("org.ta4j.core.rules.elliott.ElliottScenarioTimeStopRule")
+                .addComponent(RuleSerialization.describe(BooleanRule.TRUE))
+                .build();
+
+        assertThrows(RuleSerializationException.class, () -> RuleSerialization.fromDescriptor(series, descriptor));
+        assertThat(RuleSerialization.fromTrustedDescriptor(series, descriptor).getClass().getSimpleName())
+                .isEqualTo("ElliottScenarioTimeStopRule");
+    }
+
     private static final class StaticInitializerProbe {
 
         static {
@@ -1096,7 +1217,7 @@ public class RuleSerializationTest {
         }
     }
 
-    private static final class BrokenRenameRule extends AbstractRule {
+    public static final class BrokenRenameRule extends AbstractRule {
 
         @Override
         public void setName(String name) {
@@ -1109,19 +1230,19 @@ public class RuleSerializationTest {
         }
     }
 
-    private static final class ConstructorPreferenceRule extends AbstractRule {
+    public static final class ConstructorPreferenceRule extends AbstractRule {
 
         private final Num amount;
         private final int barCount;
         private final String constructorUsed;
 
-        ConstructorPreferenceRule(Num amount, int barCount) {
+        public ConstructorPreferenceRule(Num amount, int barCount) {
             this.amount = amount;
             this.barCount = barCount;
             this.constructorUsed = "num";
         }
 
-        ConstructorPreferenceRule(Number amount, int barCount) {
+        public ConstructorPreferenceRule(Number amount, int barCount) {
             this.amount = DecimalNumFactory.getInstance().numOf(amount);
             this.barCount = barCount;
             this.constructorUsed = "number";
@@ -1145,19 +1266,19 @@ public class RuleSerializationTest {
         }
     }
 
-    private static final class OverloadedIndicatorRule extends AbstractRule {
+    public static final class OverloadedIndicatorRule extends AbstractRule {
 
         private final Indicator<Num> indicator;
         private final int barCount;
         private final String constructorUsed;
 
-        OverloadedIndicatorRule(ATRIndicator indicator, int barCount) {
+        public OverloadedIndicatorRule(ATRIndicator indicator, int barCount) {
             this.indicator = indicator;
             this.barCount = barCount;
             this.constructorUsed = "atr";
         }
 
-        OverloadedIndicatorRule(Indicator<Num> indicator, int barCount) {
+        public OverloadedIndicatorRule(Indicator<Num> indicator, int barCount) {
             this.indicator = indicator;
             this.barCount = barCount;
             this.constructorUsed = "generic";
@@ -1181,17 +1302,17 @@ public class RuleSerializationTest {
         }
     }
 
-    private static final class AmbiguousNumericRule extends AbstractRule {
+    public static final class AmbiguousNumericRule extends AbstractRule {
 
         private final Number amount;
         private final Number barCount;
 
-        AmbiguousNumericRule(Integer amount, Long barCount) {
+        public AmbiguousNumericRule(Integer amount, Long barCount) {
             this.amount = amount;
             this.barCount = barCount;
         }
 
-        AmbiguousNumericRule(Long amount, Integer barCount) {
+        public AmbiguousNumericRule(Long amount, Integer barCount) {
             this.amount = amount;
             this.barCount = barCount;
         }
