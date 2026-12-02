@@ -9,15 +9,19 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.ConcurrentModificationException;
+import java.util.List;
 import java.util.Objects;
+import java.util.function.Supplier;
 
 import org.ta4j.core.Bar;
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.Indicator;
 import org.ta4j.core.Position;
 import org.ta4j.core.Trade;
+import org.ta4j.core.TradeFill;
 import org.ta4j.core.indicators.AbstractIndicator;
 import org.ta4j.core.indicators.helpers.ClosePriceIndicator;
+import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.Num;
 
 /**
@@ -30,6 +34,8 @@ import org.ta4j.core.num.Num;
  * @since 0.30.2
  */
 public final class FundingCostModel implements CostModel {
+
+    private static final int READ_ATTEMPTS = 3;
 
     private final Indicator<Num> fundingRate;
     private final Indicator<Num> markPrice;
@@ -132,6 +138,10 @@ public final class FundingCostModel implements CostModel {
     @Override
     public Num calculate(Position position, int finalIndex) {
         Objects.requireNonNull(position, "position");
+        return retrying(() -> evaluate(position, finalIndex));
+    }
+
+    private Num evaluate(Position position, int finalIndex) {
         BarSeries rates = fundingRate.getBarSeries();
         BarSeries marks = markPrice.getBarSeries();
         Num total = rates.numFactory().zero();
@@ -147,7 +157,7 @@ public final class FundingCostModel implements CostModel {
             end = Math.min(end, position.getExit().getIndex());
         }
         for (long index = start; index <= end; index++) {
-            Num settlement = settlement((int) index);
+            Num settlement = settlement(entry, (int) index);
             if (settlement != null) {
                 total = total.plus(settlement);
             }
@@ -158,7 +168,7 @@ public final class FundingCostModel implements CostModel {
                 markWindow.validate(marks);
             }
         }
-        return signedCost(total, entry);
+        return total;
     }
 
     /**
@@ -171,6 +181,10 @@ public final class FundingCostModel implements CostModel {
     @Override
     public Num[] calculate(Position position, int firstIndex, int finalIndex) {
         Objects.requireNonNull(position, "position");
+        return retrying(() -> evaluate(position, firstIndex, finalIndex));
+    }
+
+    private Num[] evaluate(Position position, int firstIndex, int finalIndex) {
         long length = (long) finalIndex - firstIndex + 1;
         if (firstIndex < 0 || finalIndex < firstIndex || length > Integer.MAX_VALUE) {
             throw new IllegalArgumentException("Invalid index range");
@@ -181,7 +195,7 @@ public final class FundingCostModel implements CostModel {
             Arrays.fill(costs, calculate(position, firstIndex));
             return costs;
         }
-        Num zero = entry.getPricePerAsset().getNumFactory().zero();
+        Num zero = entry.getAmount().getNumFactory().zero();
         if (finalIndex < entry.getIndex()) {
             Arrays.fill(costs, zero);
             return costs;
@@ -199,19 +213,19 @@ public final class FundingCostModel implements CostModel {
 
         Num total = rates.numFactory().zero();
         for (long index = start; index < firstIndex && index <= end; index++) {
-            Num settlement = settlement((int) index);
+            Num settlement = settlement(entry, (int) index);
             if (settlement != null) {
                 total = total.plus(settlement);
             }
         }
-        Num cost = signedCost(total, entry);
+        Num cost = total;
         for (int offset = 0; offset < costs.length; offset++) {
             int index = firstIndex + offset;
             if (index >= start && index <= end) {
-                Num settlement = settlement(index);
+                Num settlement = settlement(entry, index);
                 if (settlement != null) {
                     total = total.plus(settlement);
-                    cost = signedCost(total, entry);
+                    cost = total;
                 }
             }
             costs[offset] = index < entry.getIndex() ? zero : cost;
@@ -225,14 +239,51 @@ public final class FundingCostModel implements CostModel {
         return costs;
     }
 
-    private Num settlement(int index) {
-        Num rate = fundingRate.getValue(index);
-        return rate.isNaN() || rate.isZero() ? null : rate.multipliedBy(markPrice.getValue(index));
+    private Num settlement(Trade entry, int index) {
+        Num rate = stableRead(fundingRate, index);
+        if (!Num.isValid(rate) || rate.isZero()) {
+            return null;
+        }
+        Num mark = stableRead(markPrice, index);
+        Num cost = rate.multipliedBy(mark).multipliedBy(heldAmount(entry, index));
+        if (!Num.isFinite(rate) || !Num.isFinite(mark) || !Num.isFinite(cost)) {
+            return NaN.NaN;
+        }
+        return entry.isBuy() ? cost : cost.negate();
     }
 
-    private static Num signedCost(Num total, Trade entry) {
-        Num cost = total.multipliedBy(entry.getAmount());
-        return entry.isBuy() ? cost : cost.negate();
+    private static Num stableRead(Indicator<Num> indicator, int index) {
+        Num value = indicator.getValue(index);
+        for (int attempt = 1; attempt < READ_ATTEMPTS && !Num.isValid(value); attempt++) {
+            value = indicator.getValue(index);
+        }
+        return value;
+    }
+
+    private static Num heldAmount(Trade entry, int index) {
+        Num held = entry.getAmount().getNumFactory().zero();
+        List<TradeFill> fills = entry.getRecordedFills();
+        if (fills == null) {
+            return entry.getAmount();
+        }
+        for (TradeFill fill : fills) {
+            if (fill.index() < index) {
+                held = held.plus(fill.amount());
+            }
+        }
+        return held;
+    }
+
+    private static <T> T retrying(Supplier<T> calculation) {
+        for (int attempt = 1;; attempt++) {
+            try {
+                return calculation.get();
+            } catch (ConcurrentModificationException e) {
+                if (attempt >= READ_ATTEMPTS) {
+                    throw e;
+                }
+            }
+        }
     }
 
     /**

@@ -824,6 +824,20 @@ test_artifact_manifest_includes_declared_acceleration_module() {
     "strict failure should name the native classifier"
   rm "ta4j-acceleration/target/ta4j-acceleration-${version}-metal-macos-aarch64.jar"
 
+  # New standard reactor modules must be included without editing the helper.
+  write_reactor_pom ta4j-core ta4j-examples ta4j-acceleration ta4j-new
+  if bash "$SCRIPT" artifact-manifest --version "$version" --output artifact-manifest.txt --strict >new-module.log 2>&1; then
+    fail "missing newly declared module artifacts must fail validation"
+  fi
+  expect_file_contains new-module.log "ta4j-new/target/ta4j-new-${version}.jar" "new module must be required"
+  mkdir -p ta4j-new/target
+  for suffix in '' '-sources' '-javadoc'; do
+    : > "ta4j-new/target/ta4j-new-${version}${suffix}.jar"
+  done
+  bash "$SCRIPT" artifact-manifest --version "$version" --output new-module-manifest.txt --strict >/dev/null
+  expect_file_contains new-module-manifest.txt "- ta4j-new/target/ta4j-new-${version}-javadoc.jar" "new module must be included"
+  rm "ta4j-new/target/ta4j-new-${version}.jar" "ta4j-new/target/ta4j-new-${version}-sources.jar" "ta4j-new/target/ta4j-new-${version}-javadoc.jar"
+
   # A historical tag without the module keeps the original manifest, and stray
   # provider outputs are unexpected rather than opting the module in.
   write_reactor_pom ta4j-core ta4j-examples
