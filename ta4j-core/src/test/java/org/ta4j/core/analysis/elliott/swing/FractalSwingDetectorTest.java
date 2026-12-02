@@ -462,6 +462,39 @@ class FractalSwingDetectorTest {
     }
 
     @Test
+    void earlyCustomBarEditFarBehindTheQueryIsDetected() {
+        final BarSeries series = new CountedZigZagSeries(300, UntrackedBar::new, true).series();
+        assertEarlyHighEditIsDetected(series);
+    }
+
+    @Test
+    void earlyBarEditFarBehindTheQueryOnRevisionlessSeriesIsDetected() {
+        final RevisionlessSeries series = new RevisionlessSeries(new CountedZigZagSeries(300).series().getBarData());
+        assertEarlyHighEditIsDetected(series);
+    }
+
+    private static void assertEarlyHighEditIsDetected(final BarSeries series) {
+        final int queryIndex = 299;
+        final FractalSwingDetector reused = new FractalSwingDetector(2);
+        final List<SwingPivot> original = reused.detectPivots(series, queryIndex);
+        final SwingPivot earlyHigh = original.stream()
+                .filter(pivot -> pivot.type() == SwingPivotType.HIGH && pivot.index() < 44)
+                .findFirst()
+                .orElseThrow();
+        final long revisionBefore = series.getBarHistoryRevision();
+        final Bar bar = series.getBar(earlyHigh.index());
+        final Num close = bar.getClosePrice();
+
+        bar.addPrice(series.numFactory().numOf(120));
+        bar.addPrice(close);
+
+        assertThat(series.getBarHistoryRevision()).isEqualTo(revisionBefore);
+        final List<SwingPivot> fresh = new FractalSwingDetector(2).detectPivots(series, queryIndex);
+        assertThat(fresh).isNotEqualTo(original);
+        assertThat(reused.detectPivots(series, queryIndex)).isEqualTo(fresh);
+    }
+
+    @Test
     void ascendingReplayDoesNotRebuildTheFullPivotPrefixPerIndex() {
         final CountedZigZagSeries small = new CountedZigZagSeries(1_200);
         final FractalSwingDetector smallDetector = new FractalSwingDetector(2);
@@ -869,6 +902,11 @@ class FractalSwingDetectorTest {
         }
 
         private CountedZigZagSeries(final int barCount, final Function<BaseBar, Bar> customBar) {
+            this(barCount, customBar, false);
+        }
+
+        private CountedZigZagSeries(final int barCount, final Function<BaseBar, Bar> customBar,
+                final boolean everyBarCustom) {
             final NumFactory factory = series.numFactory();
             double price = 100;
             int direction = 1;
@@ -882,7 +920,8 @@ class FractalSwingDetectorTest {
                 final BaseBar baseBar = new BaseBar(Duration.ofMinutes(1), beginTime,
                         beginTime.plus(Duration.ofMinutes(1)), value, value, value, value, factory.one(),
                         factory.zero(), 0L);
-                series.addBar(index == 1 && customBar != null ? customBar.apply(baseBar) : baseBar);
+                final boolean custom = customBar != null && (everyBarCustom || index == 1);
+                series.addBar(custom ? customBar.apply(baseBar) : baseBar);
             }
         }
 

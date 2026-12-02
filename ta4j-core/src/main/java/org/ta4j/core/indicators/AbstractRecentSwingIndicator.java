@@ -84,14 +84,28 @@ public abstract class AbstractRecentSwingIndicator extends CachedIndicator<Num> 
     @Override
     public Num getValue(int index) {
         final BarSeries series = getBarSeries();
-        while (true) {
-            final HistorySnapshot before = series
-                    .withReadLock(() -> HistorySnapshot.capture(series, series.getEndIndex()));
-            swingPoints.getLatestSwingIndex(index);
-            final Num value = super.getValue(index);
-            if (series.withReadLock(() -> before.matches(series))) {
-                return value;
+        final TransientScope scope = enterTransientScope();
+        final boolean outerTainted = scope.tainted;
+        scope.tainted = false;
+        try {
+            for (int attempt = 0;; attempt++) {
+                if (seriesChangeRetriesExhausted(attempt)) {
+                    return NaN;
+                }
+                final HistorySnapshot before = series
+                        .withReadLock(() -> HistorySnapshot.capture(series, series.getEndIndex()));
+                swingPoints.getLatestSwingIndex(index);
+                final Num value = super.getValue(index);
+                if (scope.tainted) {
+                    return NaN;
+                }
+                if (series.withReadLock(() -> before.matches(series))) {
+                    return value;
+                }
             }
+        } finally {
+            scope.tainted = outerTainted || scope.tainted;
+            exitTransientScope(scope);
         }
     }
 
@@ -147,6 +161,9 @@ public abstract class AbstractRecentSwingIndicator extends CachedIndicator<Num> 
             return NaN;
         }
         final int swingIndex = getLatestSwingIndex(index);
+        if (isResultTransient()) {
+            return NaN;
+        }
         if (swingIndex < beginIndex) {
             return NaN;
         }
@@ -191,6 +208,7 @@ public abstract class AbstractRecentSwingIndicator extends CachedIndicator<Num> 
         private Bar observedLastBar;
         private HistorySnapshot observedHistory;
         private boolean sourceInvalidationPending;
+        private boolean resetAfterTransientRead;
 
         private SwingPointTracker(IntFunction<Integer> swingIndexDetector, BarSeries series) {
             this.swingIndexDetector = Objects.requireNonNull(swingIndexDetector, "swingIndexDetector cannot be null");
@@ -202,7 +220,7 @@ public abstract class AbstractRecentSwingIndicator extends CachedIndicator<Num> 
         }
 
         private int getLatestSwingIndex(int index) {
-            while (true) {
+            for (int attempt = 0; retryScan(attempt); attempt++) {
                 synchronized (this) {
                     if (!ensureScanned(index)) {
                         final ConfirmedSwing latest = latestSwingAvailableAt(index);
@@ -211,10 +229,11 @@ public abstract class AbstractRecentSwingIndicator extends CachedIndicator<Num> 
                 }
                 invalidateCacheAfterHistoryReset(true);
             }
+            return -1;
         }
 
         private int getLatestSwingConfirmationIndex(int index) {
-            while (true) {
+            for (int attempt = 0; retryScan(attempt); attempt++) {
                 synchronized (this) {
                     if (!ensureScanned(index)) {
                         final ConfirmedSwing latest = latestSwingAvailableAt(index);
@@ -223,10 +242,11 @@ public abstract class AbstractRecentSwingIndicator extends CachedIndicator<Num> 
                 }
                 invalidateCacheAfterHistoryReset(true);
             }
+            return -1;
         }
 
         private List<Integer> getSwingPointIndexes(int index) {
-            while (true) {
+            for (int attempt = 0; retryScan(attempt); attempt++) {
                 synchronized (this) {
                     if (!ensureScanned(index)) {
                         final List<Integer> filtered = new ArrayList<>();
@@ -240,6 +260,24 @@ public abstract class AbstractRecentSwingIndicator extends CachedIndicator<Num> 
                 }
                 invalidateCacheAfterHistoryReset(true);
             }
+            return List.of();
+        }
+
+        /**
+         * A scan that read a transient value before history changed is not retried: a
+         * detector that gave up on changing history would only give up again.
+         */
+        private boolean retryScan(int attempt) {
+            final boolean transientReset;
+            synchronized (this) {
+                transientReset = resetAfterTransientRead;
+                resetAfterTransientRead = false;
+            }
+            if (transientReset) {
+                markResultTransient();
+                return false;
+            }
+            return !seriesChangeRetriesExhausted(attempt);
         }
 
         /**
@@ -303,13 +341,15 @@ public abstract class AbstractRecentSwingIndicator extends CachedIndicator<Num> 
             final HistorySnapshot before = series.withReadLock(() -> HistorySnapshot.capture(series, endIndex));
             final long firstIndex = Math.max((long) beginIndex, (long) lastScannedIndex + 1L);
             int scannedThrough = targetIndex;
+            boolean transientRead = false;
             for (long currentIndex = firstIndex; currentIndex <= targetIndex; currentIndex++) {
                 final int currentBarIndex = (int) currentIndex;
                 final int swingIndex;
                 try {
                     swingIndex = readNonTransient(swingIndexDetector, currentBarIndex);
-                } catch (TransientValueException transientRead) {
+                } catch (TransientValueException unavailable) {
                     scannedThrough = currentBarIndex - 1;
+                    transientRead = true;
                     break;
                 }
                 if (swingIndex < 0) {
@@ -336,6 +376,7 @@ public abstract class AbstractRecentSwingIndicator extends CachedIndicator<Num> 
                 lastScannedIndex = Integer.MIN_VALUE;
                 observedHistory = null;
                 sourceInvalidationPending = true;
+                resetAfterTransientRead = transientRead;
                 return true;
             }
             lastScannedIndex = scannedThrough;

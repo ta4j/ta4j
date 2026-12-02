@@ -1461,13 +1461,23 @@ command_artifact_manifest() {
 
   # GitHub Release uses current workflow helpers against a selected tag. Read
   # that checkout's reactor, not existing target jars or this helper's location.
-  local include_acceleration
-  include_acceleration="$(python3 - <<'PY'
+  local expected_artifacts
+  expected_artifacts="$(python3 - "$version" <<'PY'
+import re
+import sys
 import xml.etree.ElementTree as ET
 
 root = ET.parse("pom.xml").getroot()
-modules = {(node.text or "").strip() for node in root.findall("./{*}modules/{*}module")}
-print("true" if "ta4j-acceleration" in modules else "false")
+modules = [(node.text or "").strip() for node in root.findall("./{*}modules/{*}module")]
+if not {"ta4j-core", "ta4j-examples"}.issubset(modules) or len(modules) != len(set(modules)):
+    sys.exit("Unexpected release reactor structure")
+for module in modules:
+    if not re.fullmatch(r"ta4j-[a-z0-9-]+", module):
+        sys.exit(f"Unsupported release module layout: {module}")
+    # Standard reactor modules publish the main, sources and Javadoc jars.
+    # A different packaging or classifier contract must be handled explicitly.
+    for suffix in ("", "-sources", "-javadoc") + (("-tests",) if module == "ta4j-core" else ()):
+        print(f"{module}/target/{module}-{sys.argv[1]}{suffix}.jar")
 PY
 )" || die "Unable to read release reactor modules from pom.xml"
 
@@ -1476,23 +1486,7 @@ PY
   existing_file="$(new_tmp_file)"
   missing_file="$(new_tmp_file)"
   unexpected_file="$(new_tmp_file)"
-  cat > "$expected_file" <<EOF
-ta4j-core/target/ta4j-core-${version}.jar
-ta4j-core/target/ta4j-core-${version}-sources.jar
-ta4j-core/target/ta4j-core-${version}-javadoc.jar
-ta4j-core/target/ta4j-core-${version}-tests.jar
-ta4j-examples/target/ta4j-examples-${version}.jar
-ta4j-examples/target/ta4j-examples-${version}-sources.jar
-ta4j-examples/target/ta4j-examples-${version}-javadoc.jar
-EOF
-  if [[ "$include_acceleration" == true ]]; then
-    # The default reactor publishes Java artifacts, not profile-built binaries.
-    cat >> "$expected_file" <<EOF
-ta4j-acceleration/target/ta4j-acceleration-${version}.jar
-ta4j-acceleration/target/ta4j-acceleration-${version}-sources.jar
-ta4j-acceleration/target/ta4j-acceleration-${version}-javadoc.jar
-EOF
-  fi
+  printf '%s\n' "$expected_artifacts" > "$expected_file"
   while IFS= read -r file; do
     [[ -e "$file" ]] || printf '%s\n' "$file"
   done < "$expected_file" | sort > "$missing_file"

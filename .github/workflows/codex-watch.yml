@@ -1,0 +1,94 @@
+name: Codex correctness watch
+
+on:
+  workflow_run:
+    workflows: [Codex watch events]
+    types: [completed]
+  schedule:
+    - cron: '23 14 * * 1'
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number to exercise
+        required: true
+        type: number
+      preview:
+        description: Exercise the worker without publishing or changing checkpoints
+        default: true
+        type: boolean
+  pull_request:
+    types: [synchronize]
+
+permissions: {}
+
+jobs:
+  intake:
+    if: >-
+      github.repository == 'ta4j/ta4j' &&
+      ((github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
+        (vars.TA4J_CORRECTNESS_WATCH_MODE == 'active' ||
+         (vars.TA4J_CORRECTNESS_WATCH_MODE == 'preview' && vars.TA4J_CORRECTNESS_WATCH_PREVIEW_PR != ''))) ||
+       (github.event_name == 'schedule' && vars.TA4J_CORRECTNESS_WATCH_MODE == 'active') ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' &&
+        github.actor == 'TheCookieLab' && (inputs.preview || vars.TA4J_CORRECTNESS_WATCH_MODE == 'active')) ||
+       (github.event_name == 'pull_request' && github.actor == 'TheCookieLab' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        github.event.pull_request.head.ref == 'feature/codex-watch-validation'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      numbers: ${{ steps.select.outputs.numbers }}
+      direction: ${{ steps.select.outputs.direction }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Select affected pull requests
+        id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MANUAL_PR: ${{ inputs.pr }}
+          CANARY_PR: ${{ github.event.pull_request.number }}
+          PREVIEW_PR: ${{ vars.TA4J_CORRECTNESS_WATCH_PREVIEW_PR }}
+          MODE: ${{ vars.TA4J_CORRECTNESS_WATCH_MODE }}
+        run: |
+          case "$GITHUB_EVENT_NAME" in
+            workflow_run)
+              if [[ "$MODE" == 'preview' ]]; then
+                python3 scripts/codex_watch.py select --direction relay --only-pr "$PREVIEW_PR"
+              else
+                python3 scripts/codex_watch.py select --direction relay
+              fi
+              ;;
+            schedule) python3 scripts/codex_watch.py select --direction reconcile ;;
+            workflow_dispatch) python3 scripts/codex_watch.py select --pr "$MANUAL_PR" ;;
+            pull_request) python3 scripts/codex_watch.py select --pr "$CANARY_PR" ;;
+          esac
+
+  worker:
+    needs: intake
+    if: needs.intake.outputs.numbers != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        pr: ${{ fromJSON(needs.intake.outputs.numbers) }}
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: write
+    uses: ./.github/workflows/codex-watch-worker.yml
+    with:
+      pr: ${{ matrix.pr }}
+      direction: ${{ needs.intake.outputs.direction }}
+      publish: >-
+        ${{ vars.TA4J_CORRECTNESS_WATCH_MODE == 'active' &&
+        (github.event_name == 'workflow_run' || github.event_name == 'schedule' ||
+         (github.event_name == 'workflow_dispatch' && !inputs.preview)) }}
+      canary: ${{ github.event_name == 'workflow_run' && vars.TA4J_CORRECTNESS_WATCH_MODE == 'preview' }}
+    secrets:
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
