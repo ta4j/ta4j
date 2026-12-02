@@ -1385,13 +1385,13 @@ public class BaseTradingRecord implements TradingRecord {
         private List<Num> exactDecimalHoldingCostShares(DecimalNum cost) {
             try {
                 MathContext costContext = cost.getMathContext();
-                BigDecimal remaining = cost.bigDecimalValue().round(exactContext(costContext)).stripTrailingZeros();
-                MathContext totalContext = ((DecimalNum) cost.getNumFactory().zero()).getMathContext();
+                Num remaining = exactValue(narrowExactly(cost, costContext));
+                Num totalContextZero = cost.getNumFactory().zero();
                 long minExponent = Long.MAX_VALUE;
                 long maxExponent = Long.MIN_VALUE;
                 for (PositionLot lot : openLots) {
                     DecimalNum amount = (DecimalNum) lot.amount();
-                    totalContext = morePreciseContext(totalContext, amount.getMathContext());
+                    totalContextZero = totalContextZero.plus(contextZero(amount));
                     BigDecimal value = amount.bigDecimalValue();
                     long exponent = (long) value.precision() - value.scale() - 1;
                     minExponent = Math.min(minExponent, exponent);
@@ -1401,34 +1401,37 @@ public class BaseTradingRecord implements TradingRecord {
                 // two magnitude groups cannot conserve a representable total: the smaller
                 // shares sum to less than one unit of the larger shares' precision. Avoid
                 // expanding a compact decimal with a huge exponent gap in that case.
+                MathContext totalContext = ((DecimalNum) totalContextZero).getMathContext();
                 if (totalContext.getPrecision() > 0) {
-                    long precision = Math.max(totalContext.getPrecision(), remaining.precision());
+                    long precision = Math.max(totalContext.getPrecision(), remaining.bigDecimalValue().precision());
                     long gap = precision + Integer.toString(openLots.size()).length() + 1;
                     if (maxExponent - minExponent > (openLots.size() - 1L) * gap) {
                         return List.of();
                     }
                 }
                 Iterator<PositionLot> lots = openLots.iterator();
-                BigDecimal total = lots.next().amount().bigDecimalValue().stripTrailingZeros();
+                Num total = exactValue(lots.next().amount());
                 while (lots.hasNext()) {
-                    total = total.add(lots.next().amount().bigDecimalValue().stripTrailingZeros());
+                    total = total.plus(exactValue(lots.next().amount()));
                 }
-                BigDecimal settlement = remaining;
-                MathContext remainingContext = costContext;
+                Num settlement = remaining;
+                Num remainingContextZero = contextZero(cost);
                 List<Num> shares = new ArrayList<>(openLots.size());
                 for (PositionLot lot : openLots) {
                     if (shares.size() == openLots.size() - 1) {
-                        shares.add(
-                                DecimalNum.valueOf(remaining.round(exactContext(remainingContext)), remainingContext));
+                        shares.add(narrowExactly(remaining, ((DecimalNum) remainingContextZero).getMathContext()));
                         break;
                     }
                     DecimalNum amount = (DecimalNum) lot.amount();
-                    MathContext shareContext = morePreciseContext(amount.getMathContext(), totalContext);
-                    BigDecimal share = settlement.multiply(amount.bigDecimalValue().stripTrailingZeros())
-                            .divide(total, exactContext(shareContext));
-                    shares.add(DecimalNum.valueOf(share, shareContext));
-                    remaining = remaining.subtract(share);
-                    remainingContext = morePreciseContext(remainingContext, shareContext);
+                    Num shareContextZero = contextZero(amount).plus(totalContextZero);
+                    MathContext shareContext = ((DecimalNum) shareContextZero).getMathContext();
+                    MathContext divisionContext = exactContext(shareContext);
+                    Num numerator = settlement.multipliedBy(exactValue(amount));
+                    Num share = DecimalNum.valueOf(numerator.bigDecimalValue(), divisionContext)
+                            .dividedBy(DecimalNum.valueOf(total.bigDecimalValue(), divisionContext));
+                    shares.add(DecimalNum.valueOf(share.bigDecimalValue(), shareContext));
+                    remaining = remaining.minus(exactValue(share));
+                    remainingContextZero = remainingContextZero.plus(shareContextZero);
                 }
                 return shares;
             } catch (ArithmeticException unrepresentable) {
@@ -1442,9 +1445,20 @@ public class BaseTradingRecord implements TradingRecord {
             return new MathContext(context.getPrecision(), RoundingMode.UNNECESSARY);
         }
 
-        private static MathContext morePreciseContext(MathContext first, MathContext second) {
-            // DecimalNum arithmetic retains the left operand's context on a tie.
-            return first.getPrecision() >= second.getPrecision() ? first : second;
+        private static Num contextZero(DecimalNum reference) {
+            // Use normal Num arithmetic on these zero values to select precisely the
+            // same result contexts as the original allocation without rounding data.
+            return DecimalNum.valueOf(BigDecimal.ZERO, reference.getMathContext());
+        }
+
+        private static Num exactValue(Num value) {
+            return DecimalNum.valueOf(value.bigDecimalValue().stripTrailingZeros(), MathContext.UNLIMITED);
+        }
+
+        private static Num narrowExactly(Num value, MathContext context) {
+            MathContext exact = exactContext(context);
+            Num checked = DecimalNum.valueOf(value.bigDecimalValue(), exact).multipliedBy(DecimalNum.valueOf(1, exact));
+            return DecimalNum.valueOf(checked.bigDecimalValue(), context);
         }
 
         private List<SequencedTrade> openEntryTradesWithSequence() {
