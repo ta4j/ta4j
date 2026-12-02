@@ -20,6 +20,7 @@ import org.ta4j.core.Position;
 import org.ta4j.core.Trade;
 import org.ta4j.core.TradeFill;
 import org.ta4j.core.indicators.AbstractIndicator;
+import org.ta4j.core.indicators.CachedIndicator;
 import org.ta4j.core.indicators.helpers.ClosePriceIndicator;
 import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.Num;
@@ -113,8 +114,10 @@ public final class FundingCostModel implements CostModel {
     /**
      * Calculates the complete funding cost of a closed position.
      *
-     * @throws IllegalArgumentException if the position is open
-     * @throws NullPointerException     if the position is null
+     * @throws IllegalArgumentException        if the position is open
+     * @throws NullPointerException            if the position is null
+     * @throws ConcurrentModificationException if a consistent input read cannot be
+     *                                         obtained after bounded retries
      * @since 0.30.2
      */
     @Override
@@ -131,8 +134,8 @@ public final class FundingCostModel implements CostModel {
      * Calculates funding through the supplied index, capped at the exit.
      *
      * @throws NullPointerException            if the position is null
-     * @throws ConcurrentModificationException if retained input history changes
-     *                                         during indicator evaluation
+     * @throws ConcurrentModificationException if a consistent input read cannot be
+     *                                         obtained after bounded retries
      * @since 0.30.2
      */
     @Override
@@ -174,8 +177,8 @@ public final class FundingCostModel implements CostModel {
     /**
      * Single-pass override of {@link CostModel#calculate(Position, int, int)}.
      *
-     * @throws ConcurrentModificationException if retained input history changes
-     *                                         during indicator evaluation
+     * @throws ConcurrentModificationException if a consistent input read cannot be
+     *                                         obtained after bounded retries
      * @since 0.30.2
      */
     @Override
@@ -253,11 +256,28 @@ public final class FundingCostModel implements CostModel {
     }
 
     private static Num stableRead(Indicator<Num> indicator, int index) {
-        Num value = indicator.getValue(index);
+        Num value = TransientAwareRead.read(indicator, index);
         for (int attempt = 1; attempt < READ_ATTEMPTS && !Num.isValid(value); attempt++) {
-            value = indicator.getValue(index);
+            value = TransientAwareRead.read(indicator, index);
         }
         return value;
+    }
+
+    // Access the existing protected transient-read mechanism without adding a
+    // public API or introducing another cache around the funding inputs.
+    private abstract static class TransientAwareRead extends CachedIndicator<Num> {
+
+        private TransientAwareRead(BarSeries series) {
+            super(series);
+        }
+
+        private static Num read(Indicator<Num> indicator, int index) {
+            try {
+                return readNonTransient(indicator::getValue, index);
+            } catch (TransientValueException e) {
+                throw new ConcurrentModificationException("Transient funding input at index " + index, e);
+            }
+        }
     }
 
     private static Num heldAmount(Trade entry, int index) {
