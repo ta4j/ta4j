@@ -1,0 +1,111 @@
+name: Codex watch worker
+
+on:
+  workflow_call:
+    inputs:
+      pr:
+        required: true
+        type: number
+      direction:
+        required: true
+        type: string
+      publish:
+        required: true
+        type: boolean
+      canary:
+        required: true
+        type: boolean
+    secrets:
+      OPENAI_API_KEY:
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: ta4j-codex-watch-pr-${{ inputs.pr }}
+  cancel-in-progress: false
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      artifact_id: ${{ steps.transfer.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build bounded context
+        id: context
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+          DIRECTION: ${{ inputs.direction }}
+          CANARY: ${{ inputs.canary }}
+        run: |
+          args=(--pr "$PR" --direction "$DIRECTION" --directory "$GITHUB_WORKSPACE/.agents/codex-watch-run")
+          if [[ "$CANARY" == 'true' ]]; then args+=(--canary); fi
+          python3 scripts/codex_watch.py prepare "${args[@]}"
+      - name: Review in a fresh read-only Codex session
+        if: steps.context.outputs.probe == 'true'
+        uses: openai/codex-action@306c6a196a99dcc6582530c396a19d2672d5e9ec # v1
+        with:
+          openai-api-key: ${{ secrets.OPENAI_API_KEY }}
+          allow-users: '*'
+          codex-version: 0.172.0
+          model: gpt-5.4-mini
+          effort: low
+          permission-profile: ':read-only'
+          working-directory: ${{ github.workspace }}
+          codex-args: '["--ephemeral"]'
+          output-file: ${{ github.workspace }}/.agents/codex-watch-run/result.json
+          output-schema-file: .github/codex-watch-result.json
+          prompt-file: .github/codex-watch-policy.md
+      - name: Transfer result to the publisher
+        id: transfer
+        if: steps.context.outputs.pending == 'true' && (inputs.publish || inputs.canary)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: codex-watch-result-${{ inputs.pr }}-${{ github.run_attempt }}
+          path: ${{ github.workspace }}/.agents/codex-watch-run/*.json
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    needs: review
+    if: (inputs.publish || inputs.canary) && needs.review.outputs.artifact_id != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Restore the successful review attempt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+          ARTIFACT_ID: ${{ needs.review.outputs.artifact_id }}
+        run: |
+          [[ "$ARTIFACT_ID" =~ ^[0-9]+$ ]]
+          metadata=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID")
+          name=$(jq -er --arg run "$GITHUB_RUN_ID" '
+            select((.workflow_run.id | tostring) == $run and .expired == false) | .name
+          ' <<< "$metadata")
+          [[ "$name" =~ ^codex-watch-result-$PR-[0-9]+$ ]]
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$name" --dir "$RUNNER_TEMP/ta4j-watch"
+      - name: Apply policy and checkpoint the exact review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+          CANARY: ${{ inputs.canary }}
+        run: |
+          args=(--pr "$PR" --directory "$RUNNER_TEMP/ta4j-watch")
+          if [[ "$CANARY" == 'true' ]]; then args+=(--canary); fi
+          python3 scripts/codex_watch.py publish "${args[@]}"
