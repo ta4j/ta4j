@@ -64,7 +64,6 @@ import org.ta4j.core.num.Num;
  * checked-out core, not an older {@code ta4j-core} SNAPSHOT in the local
  * repository; rebuild it ({@code mvn -pl ta4j-core compile}) after switching
  * branches.
- * </pre>
  */
 @BenchmarkMode(Mode.AverageTime)
 @OutputTimeUnit(TimeUnit.NANOSECONDS)
