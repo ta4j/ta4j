@@ -175,6 +175,31 @@ class ReturnOnCapitalCriterionTest {
     }
 
     @Test
+    void unlimitedDecimalReturnsRequireRepresentableArithmetic() {
+        NumFactory factory = DecimalNumFactory.getInstance(MathContext.UNLIMITED);
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(factory).withData(1, 2).build();
+        BaseTradingRecord record = new BaseTradingRecord();
+        record.enter(0, factory.one(), factory.one());
+        record.exit(1, factory.two(), factory.one());
+
+        ReturnOnCapitalCriterion nonTerminating = new ReturnOnCapitalCriterion(3, ReturnRepresentation.DECIMAL);
+        assertTrue(nonTerminating.calculate(series, record).isNaN());
+        assertTrue(nonTerminating.calculate(series, record.getPositions().getFirst()).isNaN());
+
+        ReturnOnCapitalCriterion terminating = new ReturnOnCapitalCriterion(2, ReturnRepresentation.DECIMAL);
+        Num expected = factory.numOf(new BigDecimal("0.5"));
+        assertTrue(terminating.calculate(series, record).isEqual(expected));
+        assertTrue(terminating.calculate(series, record.getPositions().getFirst()).isEqual(expected));
+
+        ReturnOnCapitalCriterion logarithmic = new ReturnOnCapitalCriterion(2, ReturnRepresentation.LOG);
+        assertTrue(logarithmic.calculate(series, record).isNaN());
+        assertTrue(logarithmic.calculate(series, record.getPositions().getFirst()).isNaN());
+
+        assertTrue(nonTerminating.calculate(series, new BaseTradingRecord()).isZero());
+        assertTrue(nonTerminating.calculate(series, record.getCurrentPosition()).isZero());
+    }
+
+    @Test
     void convertsCapitalWithTheSeriesRoundingMode() {
         NumFactory factory = DecimalNumFactory.getInstance(new MathContext(2, RoundingMode.DOWN));
         BarSeries series = new MockBarSeriesBuilder().withNumFactory(factory).withData(1, 2).build();

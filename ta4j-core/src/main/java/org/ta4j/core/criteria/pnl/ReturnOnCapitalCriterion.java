@@ -21,6 +21,9 @@ import org.ta4j.core.num.Num;
  * Net profit or loss of closed positions, including costs, divided by a fixed
  * committed capital. Unlike {@link NetReturnCriterion}, the denominator does
  * not scale with position size, and leveraged losses can exceed the capital.
+ * Returns {@link NaN#NaN} if the return cannot be represented in the active
+ * numeric context, including non-terminating quotients in an unlimited decimal
+ * context.
  *
  * @since 0.30.2
  */
@@ -98,12 +101,17 @@ public final class ReturnOnCapitalCriterion extends AbstractAnalysisCriterion im
             throw new IllegalArgumentException(
                     "Capital must remain positive and finite in the series' numeric context");
         }
-        Num rate = netProfit.dividedBy(denominator);
-        if (!Num.isFinite(rate)) {
+        try {
+            Num rate = netProfit.dividedBy(denominator);
+            if (!Num.isFinite(rate)) {
+                return NaN.NaN;
+            }
+            Num represented = representation.toRepresentationFromRateOfReturn(rate);
+            return Num.isFinite(represented) ? represented : NaN.NaN;
+        } catch (ArithmeticException e) {
+            // Exact decimal arithmetic may have no representable result.
             return NaN.NaN;
         }
-        Num represented = representation.toRepresentationFromRateOfReturn(rate);
-        return Num.isFinite(represented) ? represented : NaN.NaN;
     }
 
     /**
