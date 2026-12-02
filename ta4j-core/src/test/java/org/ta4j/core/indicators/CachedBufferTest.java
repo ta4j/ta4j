@@ -1150,19 +1150,23 @@ public class CachedBufferTest {
         AtomicBoolean stop = new AtomicBoolean();
         AtomicReference<String> violation = new AtomicReference<>();
         // The writer starts mutating only once every reader has completed a probe,
-        // and it records how many probes ran while it was mutating, so the test
-        // cannot pass with readers that never overlapped the writes.
+        // then signals the start of mutation and keeps mutating (bounded) until
+        // every reader has also completed a probe that began after that signal,
+        // so the test cannot pass with readers that never overlapped the writes.
         CountDownLatch readersProbing = new CountDownLatch(readers);
-        AtomicLong totalProbes = new AtomicLong();
-        AtomicLong probesDuringMutation = new AtomicLong(-1);
+        CountDownLatch mutationStarted = new CountDownLatch(1);
+        CountDownLatch readersProbedDuringMutation = new CountDownLatch(readers);
         ExecutorService executor = Executors.newFixedThreadPool(readers + 1);
         try {
             List<Future<?>> futures = new ArrayList<>();
             futures.add(executor.submit(() -> {
                 assertTrue(readersProbing.await(10, TimeUnit.SECONDS), "readers did not start probing");
-                long probesAtStart = totalProbes.get();
+                mutationStarted.countDown();
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
                 int next = 0;
-                for (int round = 0; round < 30_000 && violation.get() == null; round++) {
+                for (int round = 0; (round < 30_000 || readersProbedDuringMutation.getCount() > 0)
+                        && violation.get() == null; round++) {
+                    assertTrue(System.nanoTime() < deadline, "readers did not probe during mutation");
                     for (int k = 0; k < 40; k++) {
                         buffer.put(next, next);
                         next++;
@@ -1182,14 +1186,15 @@ public class CachedBufferTest {
                     }
                     next = buffer.getHighestResultIndex() + 1 > 0 ? buffer.getHighestResultIndex() + 1 : next;
                 }
-                probesDuringMutation.set(totalProbes.get() - probesAtStart);
                 stop.set(true);
                 return null;
             }));
             for (int r = 0; r < readers; r++) {
                 futures.add(executor.submit(() -> {
                     long probes = 0;
+                    boolean probedDuringMutation = false;
                     while (!stop.get() && violation.get() == null) {
+                        boolean mutating = mutationStarted.getCount() == 0;
                         // Each query is validated on its own; two consecutive queries
                         // may straddle a write, so only per-call invariants are checked.
                         int highest = buffer.getHighestResultIndex();
@@ -1219,12 +1224,20 @@ public class CachedBufferTest {
                         if (probes++ == 0) {
                             readersProbing.countDown();
                         }
-                        totalProbes.incrementAndGet();
+                        if (mutating && !probedDuringMutation) {
+                            probedDuringMutation = true;
+                            readersProbedDuringMutation.countDown();
+                        }
                     }
-                    if (probes == 0) {
-                        // left before the first probe (another reader found a
-                        // violation): release the writer instead of letting it time out
-                        readersProbing.countDown();
+                    if (violation.get() != null) {
+                        // left early because a reader found a violation: release the
+                        // writer instead of letting it time out on a latch
+                        if (probes == 0) {
+                            readersProbing.countDown();
+                        }
+                        if (!probedDuringMutation) {
+                            readersProbedDuringMutation.countDown();
+                        }
                     }
                 }));
             }
@@ -1242,7 +1255,7 @@ public class CachedBufferTest {
             executor.shutdownNow();
         }
         assertNull(violation.get());
-        assertTrue(probesDuringMutation.get() > 0, "readers must probe while the writer mutates the ring");
+        assertEquals(0L, readersProbedDuringMutation.getCount(), "every reader must probe while the ring mutates");
         assertEquals(0L, buffer.getWriteStamp() & 1L);
     }
 
@@ -1261,16 +1274,23 @@ public class CachedBufferTest {
         int readers = 4;
         AtomicBoolean stop = new AtomicBoolean();
         AtomicReference<String> violation = new AtomicReference<>();
+        // The writer starts mutating only once every reader has completed a probe,
+        // then signals the start of mutation and keeps mutating (bounded) until
+        // every reader has also completed a probe that began after that signal,
+        // so the test cannot pass with readers that never overlapped the writes.
         CountDownLatch readersProbing = new CountDownLatch(readers);
-        AtomicLong totalProbes = new AtomicLong();
-        AtomicLong probesDuringMutation = new AtomicLong(-1);
+        CountDownLatch mutationStarted = new CountDownLatch(1);
+        CountDownLatch readersProbedDuringMutation = new CountDownLatch(readers);
         ExecutorService executor = Executors.newFixedThreadPool(readers + 1);
         try {
             List<Future<?>> futures = new ArrayList<>();
             futures.add(executor.submit(() -> {
                 assertTrue(readersProbing.await(10, TimeUnit.SECONDS), "readers did not start probing");
-                long probesAtStart = totalProbes.get();
-                for (int round = 0; round < 300 && violation.get() == null; round++) {
+                mutationStarted.countDown();
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                for (int round = 0; (round < 300 || readersProbedDuringMutation.getCount() > 0)
+                        && violation.get() == null; round++) {
+                    assertTrue(System.nanoTime() < deadline, "readers did not probe during mutation");
                     for (int i = retained; i < 3_000; i++) {
                         buffer.put(i, i);
                     }
@@ -1278,7 +1298,6 @@ public class CachedBufferTest {
                     buffer.synchronize(0, 520, -1);
                     buffer.synchronize(0, 1_000_000, -1);
                 }
-                probesDuringMutation.set(totalProbes.get() - probesAtStart);
                 stop.set(true);
                 return null;
             }));
@@ -1286,7 +1305,9 @@ public class CachedBufferTest {
                 int offset = r;
                 futures.add(executor.submit(() -> {
                     long probes = 0;
+                    boolean probedDuringMutation = false;
                     while (!stop.get() && violation.get() == null) {
+                        boolean mutating = mutationStarted.getCount() == 0;
                         int probe = (int) ((probes * 7 + offset) % retained);
                         Integer orElse = buffer.getOrElse(probe, () -> -1);
                         if (orElse == null || orElse != probe) {
@@ -1312,12 +1333,20 @@ public class CachedBufferTest {
                         if (probes++ == 0) {
                             readersProbing.countDown();
                         }
-                        totalProbes.incrementAndGet();
+                        if (mutating && !probedDuringMutation) {
+                            probedDuringMutation = true;
+                            readersProbedDuringMutation.countDown();
+                        }
                     }
-                    if (probes == 0) {
-                        // left before the first probe (another reader found a
-                        // violation): release the writer instead of letting it time out
-                        readersProbing.countDown();
+                    if (violation.get() != null) {
+                        // left early because a reader found a violation: release the
+                        // writer instead of letting it time out on a latch
+                        if (probes == 0) {
+                            readersProbing.countDown();
+                        }
+                        if (!probedDuringMutation) {
+                            readersProbedDuringMutation.countDown();
+                        }
                     }
                 }));
             }
@@ -1335,7 +1364,7 @@ public class CachedBufferTest {
             executor.shutdownNow();
         }
         assertNull(violation.get());
-        assertTrue(probesDuringMutation.get() > 0, "readers must probe while the writer resizes the ring");
+        assertEquals(0L, readersProbedDuringMutation.getCount(), "every reader must probe while the ring resizes");
         assertEquals(Integer.valueOf(retained - 1), buffer.get(retained - 1));
     }
 }

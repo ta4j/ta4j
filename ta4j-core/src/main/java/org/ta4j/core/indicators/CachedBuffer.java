@@ -612,8 +612,9 @@ class CachedBuffer<T> {
     }
 
     /**
-     * Reads one slot: optimistically when no writer is active, otherwise under the
-     * read lock (or directly when the current thread holds the write lock).
+     * Reads one slot optimistically. When the stamp validation fails (a writer is
+     * active or a write overlapped the read), re-reads under the read lock, or
+     * directly when the current thread holds the write lock.
      *
      * @return the stored value, {@link #NULL_VALUE}, or {@link #NOT_COMPUTED}
      */
