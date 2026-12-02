@@ -28,6 +28,7 @@ import org.ta4j.core.indicators.helpers.ClosePriceIndicator;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
 import org.ta4j.core.num.Num;
 import org.ta4j.core.serialization.ComponentDescriptor;
+import org.ta4j.core.serialization.ComponentSerialization;
 import org.ta4j.core.serialization.RuleSerialization;
 import org.ta4j.core.serialization.RuleSerializationException;
 
@@ -149,7 +150,7 @@ public class AbstractEvaluatedRuleTest {
         rule.isSatisfied(4);
 
         ComponentDescriptor descriptor = RuleSerialization.describe(rule);
-        Rule restored = RuleSerialization.fromDescriptor(series, descriptor);
+        Rule restored = RuleSerialization.fromTrustedDescriptor(series, descriptor);
 
         assertEquals(2, descriptor.getParameters().size());
         assertEquals("3", String.valueOf(descriptor.getParameters().get("threshold")));
@@ -165,7 +166,8 @@ public class AbstractEvaluatedRuleTest {
             assertEquals(rule.evaluate(i), restoredGate.evaluate(i));
         }
 
-        Rule jsonRestored = RuleSerializationRoundTripTestSupport.assertRuleJsonRoundTrips(series, rule);
+        Rule jsonRestored = RuleSerialization.fromTrustedDescriptor(series,
+                ComponentSerialization.parse(rule.toJson()));
         assertTrue(jsonRestored instanceof EvaluatedRule<?>);
     }
 
