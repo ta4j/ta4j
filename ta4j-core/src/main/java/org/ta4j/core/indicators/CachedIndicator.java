@@ -525,11 +525,9 @@ public abstract class CachedIndicator<T> extends AbstractIndicator<T> {
         }
         @SuppressWarnings("unchecked")
         Supplier<T> miss = (Supplier<T>) CACHE_MISS_SUPPLIER;
-        T result = cache.getOrElse(index, miss);
-        if (result != CACHE_MISS && log.isTraceEnabled()) {
-            log.trace("{}({}): {}", this, index, result);
-        }
-        return result;
+        // No trace logging here: a level check per hit cost measurable CPU in
+        // backtests. Computed values are still traced on the calculating path.
+        return cache.getOrElse(index, miss);
     }
 
     /**
