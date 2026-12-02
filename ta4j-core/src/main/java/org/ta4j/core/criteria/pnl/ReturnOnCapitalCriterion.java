@@ -14,6 +14,7 @@ import org.ta4j.core.criteria.AbstractAnalysisCriterion;
 import org.ta4j.core.criteria.ReturnCriterion;
 import org.ta4j.core.criteria.ReturnRepresentation;
 import org.ta4j.core.criteria.ReturnRepresentationPolicy;
+import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.Num;
 
 /**
@@ -98,7 +99,11 @@ public final class ReturnOnCapitalCriterion extends AbstractAnalysisCriterion im
                     "Capital must remain positive and finite in the series' numeric context");
         }
         Num rate = netProfit.dividedBy(denominator);
-        return representation.toRepresentationFromRateOfReturn(rate);
+        if (!Num.isFinite(rate)) {
+            return NaN.NaN;
+        }
+        Num represented = representation.toRepresentationFromRateOfReturn(rate);
+        return Num.isFinite(represented) ? represented : NaN.NaN;
     }
 
     /**

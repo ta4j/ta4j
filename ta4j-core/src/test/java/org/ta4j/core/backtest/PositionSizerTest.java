@@ -5,6 +5,7 @@ package org.ta4j.core.backtest;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.ta4j.core.TestUtils.assertNumEquals;
 
 import java.math.BigDecimal;
@@ -105,34 +106,36 @@ class PositionSizerTest {
     }
 
     @Test
-    void decimalRoundingRejectsUnrepresentableLotsAtLowPrecision() {
+    void decimalRoundingYieldsNaNForUnrepresentableLotsAtLowPrecision() {
         NumFactory factory = DecimalNumFactory.getInstance(2);
         PositionSizer.Context context = context(factory);
-        IllegalArgumentException exception = assertThrows(IllegalArgumentException.class,
-                () -> PositionSizer.fixed(10).roundedDownTo(new BigDecimal("0.06")).amount(context));
-        assertEquals("Rounded amount cannot be represented by the decimal number factory", exception.getMessage());
-        assertThrows(IllegalArgumentException.class,
-                () -> PositionSizer.fixed(10).roundedDownTo(new BigDecimal("0.07")).amount(context));
+        assertTrue(PositionSizer.fixed(10).roundedDownTo(new BigDecimal("0.06")).amount(context).isNaN());
+        assertTrue(PositionSizer.fixed(10).roundedDownTo(new BigDecimal("0.07")).amount(context).isNaN());
         assertEquals(factory.numOf("9.9"),
                 PositionSizer.fixed(10).roundedDownTo(new BigDecimal("0.3")).amount(context));
     }
 
     @Test
-    void decimalRoundingRejectsUnrepresentableLotsAtDefaultPrecision() {
+    void decimalRoundingYieldsNaNForUnrepresentableLotsAtDefaultPrecision() {
         NumFactory factory = DecimalNumFactory.getInstance();
         PositionSizer.Context context = context(factory);
-        assertThrows(IllegalArgumentException.class,
-                () -> PositionSizer.fixed(new BigDecimal("10000000000000000"))
-                        .roundedDownTo(new BigDecimal("0.06"))
-                        .amount(context));
+        assertTrue(PositionSizer.fixed(new BigDecimal("10000000000000000"))
+                .roundedDownTo(new BigDecimal("0.06"))
+                .amount(context)
+                .isNaN());
     }
 
     @Test
     void decimalFactoryDoesNotPromoteDoubleBoundaryAboveRequestedAmount() {
         NumFactory factory = DecimalNumFactory.getInstance();
         Num amount = DoubleNumFactory.getInstance().numOf(Math.nextDown(0.7));
-        assertThrows(IllegalArgumentException.class,
-                () -> PositionSizer.fixed(amount).roundedDownTo(0.1).amount(context(factory)));
+        assertTrue(PositionSizer.fixed(amount).roundedDownTo(0.1).amount(context(factory)).isNaN());
+    }
+
+    @Test
+    void doubleRoundingYieldsNaNWhenConversionLosesLotAlignment() {
+        PositionSizer.Context context = context(DoubleNumFactory.getInstance());
+        assertTrue(PositionSizer.fixed(1e16).roundedDownTo(3).amount(context).isNaN());
     }
 
     @Test

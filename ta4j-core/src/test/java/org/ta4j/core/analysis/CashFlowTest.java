@@ -16,6 +16,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.concurrent.atomic.AtomicBoolean;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -115,6 +116,17 @@ public class CashFlowTest extends AbstractIndicatorTest<Indicator<Num>, Num> {
         CashFlow cashFlow = new CashFlow(sampleBarSeries, new BaseTradingRecord());
 
         assertSame(sampleBarSeries, cashFlow.getBarSeries());
+    }
+
+    @Test
+    public void nonTerminatingPerAssetHoldingCostDoesNotThrow() {
+        var factory = org.ta4j.core.num.DecimalNumFactory.getInstance(java.math.MathContext.UNLIMITED);
+        var series = new MockBarSeriesBuilder().withNumFactory(factory).withData(100d, 100d).build();
+        var position = new Position(Trade.buyAt(0, series.getBar(0).getClosePrice(), factory.three()),
+                Trade.sellAt(1, series.getBar(1).getClosePrice(), factory.three()), new ZeroCostModel(),
+                new FixedTransactionCostModel(1));
+
+        assertDoesNotThrow(() -> new CashFlow(series, position));
     }
 
     @Test

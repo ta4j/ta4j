@@ -146,6 +146,19 @@ class ReturnOnCapitalCriterionTest {
     }
 
     @Test
+    void overflowingReturnIsUndefined() {
+        NumFactory factory = DoubleNumFactory.getInstance();
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(factory).withData(1, 101).build();
+        BaseTradingRecord record = new BaseTradingRecord();
+        record.enter(0, factory.one(), factory.one());
+        record.exit(1, factory.numOf(101), factory.one());
+        ReturnOnCapitalCriterion criterion = new ReturnOnCapitalCriterion(new BigDecimal("1E-308"),
+                ReturnRepresentation.DECIMAL);
+        assertTrue(criterion.calculate(series, record).isNaN());
+        assertTrue(criterion.calculate(series, record.getPositions().getFirst()).isNaN());
+    }
+
+    @Test
     void preservesFiniteDecimalCapitalOutsideTheDoubleRange() {
         NumFactory factory = DecimalNumFactory.getInstance();
         BarSeries series = new MockBarSeriesBuilder().withNumFactory(factory).withData(1, 2).build();

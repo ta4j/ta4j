@@ -1,0 +1,56 @@
+{
+  "1497": {
+    "links": [
+      "https://github.com/ta4j/ta4j/pull/1497#pullrequestreview-6114682316"
+    ],
+    "coverage": "Outstanding prior finding. Confirm current head, tests and existing disposition."
+  },
+  "1644": {
+    "coverage": "Partial typed-rule evaluation and composition; continue remaining source and test coverage."
+  },
+  "1720": {
+    "head": "3fe110917caad35b89f1104f7d63cbcbe1cdfb56",
+    "coverage": "Partial forecast limits, trend-line configuration, LPPL and criterion serialization."
+  },
+  "1721": {
+    "head": "14473cfa799163bb136f38cbec8476f88dc64f47",
+    "links": [
+      "https://github.com/ta4j/ta4j/pull/1721#pullrequestreview-6116181665"
+    ],
+    "coverage": "Previously corrected mixed precision; partial cache, numeric and walk-forward coverage."
+  },
+  "1723": {
+    "head": "49ee3a6b317ca7702c3c3cc014458e8ecd0c122f",
+    "coverage": "Partial captured order book evaluation, warmup, snapshots, composition and serialization."
+  },
+  "1727": {
+    "head": "27b3938bc32ce737157ece61683926eb74f057cb",
+    "links": [
+      "https://github.com/ta4j/ta4j/pull/1727#pullrequestreview-6119882969"
+    ],
+    "coverage": "Outstanding funding cost feedback; confirm current disposition."
+  },
+  "1733": {
+    "coverage": "Partial linear and inverse perpetual backtest coverage."
+  },
+  "1734": {
+    "links": [
+      "https://github.com/ta4j/ta4j/pull/1734#pullrequestreview-6114682887"
+    ],
+    "coverage": "Outstanding prior holding cost feedback; confirm current disposition."
+  },
+  "1738": {
+    "head": "3832dcbc61bd5fd1481add1d752d76b858502d1c",
+    "coverage": "Partial eligibility, evidence, CI, versions and assessment."
+  },
+  "1750": {
+    "links": [
+      "https://github.com/ta4j/ta4j/pull/1753"
+    ],
+    "coverage": "Transaction-cost fix-forward seen merged; verify before treating as outstanding."
+  },
+  "1757": {
+    "head": "31df4d84ca91f1a508520e9e1de8dc7f0a686c79",
+    "coverage": "Partial release manifest, tests and downstream workflow callers. Existing changelog feedback."
+  }
+}
