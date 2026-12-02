@@ -3,6 +3,7 @@
  */
 package org.ta4j.core.analysis.cost;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -156,7 +157,7 @@ class FundingCostModelTest {
                 factory.numOf(-0.001), factory.numOf(0.001), factory.zero());
         AtomicInteger markReads = new AtomicInteger();
         Indicator<Num> marks = countedIndicator(new FixedIndicator<>(series, factory.numOf(100), NaN.NaN, NaN.NaN,
-                factory.numOf(130), NaN.NaN, factory.numOf(150)), markReads, 2);
+                factory.numOf(130), NaN.NaN, factory.numOf(150)), markReads, 4);
         FundingCostModel model = new FundingCostModel(rates, marks);
         Num[] costs = model.calculate(position(factory, model, 0, 5, false), 0, 5);
         assertNumEquals(0, costs[0]);
@@ -165,7 +166,7 @@ class FundingCostModelTest {
         assertNumEquals(-0.26, costs[3]);
         assertTrue(costs[4].isNaN());
         assertTrue(costs[5].isNaN());
-        assertEquals(2, markReads.get());
+        assertEquals(4, markReads.get());
     }
 
     @ParameterizedTest
@@ -312,20 +313,20 @@ class FundingCostModelTest {
 
     @ParameterizedTest
     @MethodSource("factories")
-    void rejectsEvictionOfEitherInputWithoutLockingIndicatorEvaluation(NumFactory factory) {
+    void survivesEvictionOfEitherInputWithoutLockingIndicatorEvaluation(NumFactory factory) {
         for (boolean separateMarks : new boolean[] { false, true }) {
             BarSeries rates = concurrentSeries(factory);
             BarSeries marks = separateMarks ? concurrentSeries(factory) : rates;
             marks.setMaximumBarCount(3);
             AtomicBoolean mutate = new AtomicBoolean(true);
             Indicator<Num> rate = mutatingRate(rates, mutate, () -> {
-                addBar(marks, Instant.EPOCH.plusSeconds(4), Duration.ofSeconds(1));
-                addBar(marks, Instant.EPOCH.plusSeconds(5), Duration.ofSeconds(1));
+                addBar(marks, marks.getLastBar().getEndTime().plusSeconds(1), Duration.ofSeconds(1));
+                addBar(marks, marks.getLastBar().getEndTime().plusSeconds(1), Duration.ofSeconds(1));
             });
             FundingCostModel model = new FundingCostModel(rate, new ClosePriceIndicator(marks));
             Position position = position(factory, model, 0, 2, false);
 
-            assertThrows(ConcurrentModificationException.class, () -> position.getHoldingCost(2));
+            assertDoesNotThrow(() -> position.getHoldingCost(2));
         }
     }
 
@@ -340,13 +341,32 @@ class FundingCostModelTest {
 
         BarSeries appended = concurrentSeries(factory);
         FundingCostModel append = new FundingCostModel(mutatingRate(appended, new AtomicBoolean(true),
-                () -> addBar(appended, Instant.EPOCH.plusSeconds(4), Duration.ofSeconds(1))));
+                () -> addBar(appended, appended.getLastBar().getEndTime().plusSeconds(1), Duration.ofSeconds(1)),
+                true));
         assertNumEquals(0.4, position(factory, append, 0, 2, false).getHoldingCost(2));
     }
 
     @ParameterizedTest
     @MethodSource("factories")
-    void cumulativeRangesRejectEvictionAndCorrectionWithoutHoldingSeriesLocks(NumFactory factory) {
+    void retriesTransientInputChangeAndRejectsPersistentChange(NumFactory factory) {
+        for (boolean ranged : new boolean[] { false, true }) {
+            BarSeries rates = concurrentSeries(factory);
+            BarSeries marks = concurrentSeries(factory);
+            FundingCostModel model = new FundingCostModel(
+                    mutatingRate(rates, new AtomicBoolean(true), () -> rates.addPrice(200), true),
+                    new ClosePriceIndicator(marks));
+            Position position = position(factory, model, 0, 2, false);
+            if (ranged) {
+                assertNumEquals(0.4, model.calculate(position, 0, 2)[2]);
+            } else {
+                assertNumEquals(0.4, position.getHoldingCost(2));
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("factories")
+    void cumulativeRangesHandleEvictionAndRejectCorrectionWithoutHoldingSeriesLocks(NumFactory factory) {
         for (boolean sharedSeries : new boolean[] { false, true }) {
             for (boolean mutateRates : new boolean[] { false, true }) {
                 for (boolean eviction : new boolean[] { false, true }) {
@@ -358,14 +378,18 @@ class FundingCostModelTest {
                     }
                     Indicator<Num> rate = mutatingRate(rates, new AtomicBoolean(true), () -> {
                         if (eviction) {
-                            addBar(changed, Instant.EPOCH.plusSeconds(4), Duration.ofSeconds(1));
+                            addBar(changed, changed.getLastBar().getEndTime().plusSeconds(1), Duration.ofSeconds(1));
                         } else {
                             changed.addPrice(200);
                         }
                     });
                     FundingCostModel model = new FundingCostModel(rate, new ClosePriceIndicator(marks));
                     Position position = position(factory, model, 0, 2, false);
-                    assertThrows(ConcurrentModificationException.class, () -> model.calculate(position, 0, 2));
+                    if (eviction) {
+                        assertDoesNotThrow(() -> model.calculate(position, 0, 2));
+                    } else {
+                        assertThrows(ConcurrentModificationException.class, () -> model.calculate(position, 0, 2));
+                    }
                 }
             }
         }
@@ -387,7 +411,8 @@ class FundingCostModelTest {
 
         BarSeries appended = concurrentSeries(factory);
         FundingCostModel append = new FundingCostModel(mutatingRate(appended, new AtomicBoolean(true),
-                () -> addBar(appended, Instant.EPOCH.plusSeconds(4), Duration.ofSeconds(1))));
+                () -> addBar(appended, appended.getLastBar().getEndTime().plusSeconds(1), Duration.ofSeconds(1)),
+                true));
         Num[] appendCosts = append.calculate(position(factory, append, 0, 2, false), 1, 2);
         assertNumEquals(0.2, appendCosts[0]);
         assertNumEquals(0.4, appendCosts[1]);
@@ -417,10 +442,15 @@ class FundingCostModelTest {
     }
 
     private static Indicator<Num> mutatingRate(BarSeries series, AtomicBoolean mutate, Runnable mutation) {
+        return mutatingRate(series, mutate, mutation, false);
+    }
+
+    private static Indicator<Num> mutatingRate(BarSeries series, AtomicBoolean mutate, Runnable mutation,
+            boolean once) {
         return new AbstractIndicator<>(series) {
             @Override
             public Num getValue(int index) {
-                if (mutate.getAndSet(false)) {
+                if (once ? mutate.getAndSet(false) : mutate.get()) {
                     CompletableFuture.runAsync(mutation).orTimeout(5, TimeUnit.SECONDS).join();
                 }
                 return series.numFactory().numOf(0.001);

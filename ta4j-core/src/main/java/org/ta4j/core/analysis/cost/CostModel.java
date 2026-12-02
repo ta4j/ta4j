@@ -51,7 +51,7 @@ public interface CostModel {
             openPosition = new Position(position.getEntry(), position.getTransactionCostModel(),
                     position.getHoldingCostModel());
         }
-        Num zero = position.getEntry().getPricePerAsset().getNumFactory().zero();
+        Num zero = position.getEntry().getAmount().getNumFactory().zero();
         for (int offset = 0; offset < costs.length; offset++) {
             int index = firstIndex + offset;
             if (index < entryIndex) {
