@@ -19,6 +19,7 @@ import java.util.concurrent.atomic.AtomicIntegerFieldUpdater;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.IntConsumer;
 import java.util.function.IntFunction;
+import java.util.function.Supplier;
 
 import org.ta4j.core.Bar;
 import org.ta4j.core.BarSeries;
@@ -473,9 +474,15 @@ public abstract class CachedIndicator<T> extends AbstractIndicator<T> {
 
     @Override
     public T getValue(int index) {
+        BarSeries series = getBarSeries();
+        BarSeriesChangeSnapshot snapshot = synchronizeCacheWithSeries(series);
+        T cached = cachedValueOrMiss(index, snapshot);
+        if (cached != CACHE_MISS) {
+            return cached;
+        }
         TransientScope scope = enterTransientScope();
         try {
-            return getValueTracked(index);
+            return getValueTracked(index, series, snapshot);
         } catch (TransientResult transientResult) {
             @SuppressWarnings("unchecked")
             T value = (T) transientResult.value;
@@ -485,10 +492,57 @@ public abstract class CachedIndicator<T> extends AbstractIndicator<T> {
         }
     }
 
-    private T getValueTracked(int index) {
-        BarSeries series = getBarSeries();
-        BarSeriesChangeSnapshot snapshot = synchronizeCacheWithSeries(series);
+    /**
+     * Marker returned by {@link #cachedValueOrMiss(int, BarSeriesChangeSnapshot)}
+     * when the value is not served from the main cache.
+     */
+    private static final Object CACHE_MISS = new Object();
+    private static final Supplier<Object> CACHE_MISS_SUPPLIER = () -> CACHE_MISS;
+
+    /**
+     * Serves a cache hit without entering the per-thread transient scope.
+     *
+     * <p>
+     * A hit only reads a stored value: transient values are never stored, and the
+     * scope is needed only while a value is calculated (where a transient read can
+     * taint it). Skipping the scope on hits saves the {@code ThreadLocal} lookup on
+     * the hottest path. Pruned indexes and the last bar keep their dedicated paths,
+     * so they always report a miss here.
+     *
+     * @param index    the requested index
+     * @param snapshot the series state returned by
+     *                 {@link #synchronizeCacheWithSeries(BarSeries)}
+     * @return the cached value (possibly {@code null}), or the miss marker
+     */
+    final T cachedValueOrMiss(int index, BarSeriesChangeSnapshot snapshot) {
         warnIfWindowIsShorterThanUnstablePeriod(snapshot.maximumBarCount());
+        if (index <= snapshot.removedThroughIndex() || index == snapshot.endIndex()) {
+            return cacheMiss();
+        }
+        @SuppressWarnings("unchecked")
+        Supplier<T> miss = (Supplier<T>) CACHE_MISS_SUPPLIER;
+        T result = cache.getOrElse(index, miss);
+        if (result != CACHE_MISS && log.isTraceEnabled()) {
+            log.trace("{}({}): {}", this, index, result);
+        }
+        return result;
+    }
+
+    /**
+     * @param value a value returned by
+     *              {@link #cachedValueOrMiss(int, BarSeriesChangeSnapshot)}
+     * @return whether it is the miss marker
+     */
+    static boolean isCacheMiss(Object value) {
+        return value == CACHE_MISS;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <V> V cacheMiss() {
+        return (V) CACHE_MISS;
+    }
+
+    private T getValueTracked(int index, BarSeries series, BarSeriesChangeSnapshot snapshot) {
         final int removedBarsCount = snapshot.removedThroughIndex() + 1;
         final int endIndex = snapshot.endIndex();
 

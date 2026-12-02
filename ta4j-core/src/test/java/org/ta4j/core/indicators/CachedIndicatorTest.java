@@ -130,6 +130,56 @@ public class CachedIndicatorTest extends AbstractIndicatorTest<Indicator<Num>, N
     }
 
     @Test
+    public void cacheHitsServeStoredValuesIncludingNullWithoutRecomputing() {
+        AtomicInteger plainCalls = new AtomicInteger();
+        CachedIndicator<Num> plain = new CachedIndicator<>(series) {
+            @Override
+            protected Num calculate(int index) {
+                plainCalls.incrementAndGet();
+                return index % 2 == 0 ? null : numFactory.numOf(index);
+            }
+
+            @Override
+            public int getCountOfUnstableBars() {
+                return 0;
+            }
+        };
+        AtomicInteger recursiveCalls = new AtomicInteger();
+        RecursiveCachedIndicator<Num> recursive = new RecursiveCachedIndicator<>(series) {
+            @Override
+            protected Num calculate(int index) {
+                recursiveCalls.incrementAndGet();
+                return index == 0 ? null : numFactory.numOf(index);
+            }
+
+            @Override
+            public int getCountOfUnstableBars() {
+                return 0;
+            }
+        };
+        int lastNonEndIndex = series.getEndIndex() - 1;
+        for (int i = 0; i <= lastNonEndIndex; i++) {
+            plain.getValue(i);
+            recursive.getValue(i);
+        }
+        int plainComputed = plainCalls.get();
+        int recursiveComputed = recursiveCalls.get();
+
+        for (int i = 0; i <= lastNonEndIndex; i++) {
+            int index = i;
+            if (i % 2 == 0) {
+                assertNull(plain.getValue(i));
+            } else {
+                assertNumEquals(i, plain.getValue(i));
+            }
+            // A hit read inside an evaluation is a stored value, never a transient one.
+            assertEquals(i == 0, CachedIndicator.readNonTransient(recursive::getValue, index) == null);
+        }
+        assertEquals(plainComputed, plainCalls.get());
+        assertEquals(recursiveComputed, recursiveCalls.get());
+    }
+
+    @Test
     public void shortWindowWarningRechecksDynamicUnstableCount() {
         AtomicInteger unstableBars = new AtomicInteger(3);
         TraceTestLogger capture = new TraceTestLogger();
