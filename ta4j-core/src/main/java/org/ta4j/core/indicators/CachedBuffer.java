@@ -26,11 +26,12 @@ import java.util.function.Supplier;
  * an optimistic, lock-free fast path for every read-only query (cache hits,
  * {@link #isCached(int)}, range bounds and {@link #recursivePrefillStart}).
  * Reads validate against the {@code writeStamp} sequence counter and fall back
- * to the read lock only while a writer is active; a thread that already holds
- * the write lock (a recursive {@code calculate()} running inside a prefill or a
- * cache miss) reads directly, since no other thread can mutate the buffer.
- * Cache misses and invalidation acquire write locks. The reentrant nature
- * allows recursive indicators to safely call getValue() from within calculate()
+ * to the read lock only when that validation fails, i.e. a writer is active or
+ * a write overlapped the optimistic read; a thread that already holds the write
+ * lock (a recursive {@code calculate()} running inside a prefill or a cache
+ * miss) reads directly, since no other thread can mutate the buffer. Cache
+ * misses and invalidation acquire write locks. The reentrant nature allows
+ * recursive indicators to safely call getValue() from within calculate()
  * without deadlocking.
  *
  * <h2>Memory Usage</h2>
@@ -364,10 +365,17 @@ class CachedBuffer<T> {
     int recursivePrefillStart(int firstRetainedIndex, int targetIndex) {
         long stamp = writeStamp.get();
         if ((stamp & 1L) == 0L) {
-            int result = recursivePrefillStart(buffer, firstCachedIndex, highestResultIndex, firstRetainedIndex,
-                    targetIndex);
-            if (validate(stamp)) {
-                return result;
+            Object[] ringBuffer = buffer;
+            int first = firstCachedIndex;
+            int highest = highestResultIndex;
+            // A stable range never exceeds the ring width. A wider one can only be a
+            // torn snapshot: skip the hole scan, which would otherwise walk the
+            // whole bogus span before validation rejects it.
+            if ((long) highest - first + 1L <= ringBuffer.length) {
+                int result = recursivePrefillStart(ringBuffer, first, highest, firstRetainedIndex, targetIndex);
+                if (validate(stamp)) {
+                    return result;
+                }
             }
         }
         if (lock.isWriteLockedByCurrentThread()) {
@@ -588,8 +596,8 @@ class CachedBuffer<T> {
      * Lock-free read of one slot, validated against {@link #writeStamp}.
      *
      * @return the stored value, or {@link #NOT_COMPUTED} when the index is not
-     *         cached or a writer was active (the caller then falls back to a locked
-     *         read)
+     *         cached or the stamp validation failed (the caller then falls back to
+     *         a locked read)
      */
     private Object readAtOptimistic(int index) {
         long stamp = writeStamp.get();
@@ -673,8 +681,9 @@ class CachedBuffer<T> {
      * Checks if an index is within the currently cached range.
      *
      * <p>
-     * This method reads optimistically and falls back to the read lock while a
-     * writer is active. For internal use when a lock is already held, use
+     * This method reads optimistically and falls back to the read lock when the
+     * stamp validation fails (an active writer or a write that overlapped the
+     * read). For internal use when a lock is already held, use
      * {@link #isInRangeUnlocked(int)} instead.
      *
      * @param index the series index

@@ -6,9 +6,12 @@ package org.ta4j.core.indicators;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -17,6 +20,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -1071,45 +1075,65 @@ public class CachedBufferTest {
     @Test
     public void testReadOnlyQueriesWaitForActiveWriterOnOtherThread() throws Exception {
         // While another thread holds the write lock the optimistic path must not
-        // validate; readers fall back to the read lock and observe the state after
-        // the writer released it.
-        CachedBuffer<Integer> buffer = CachedBuffer.of(1000);
-        buffer.put(0, 0);
-        CountDownLatch writerInside = new CountDownLatch(1);
-        CountDownLatch releaseWriter = new CountDownLatch(1);
+        // validate. Each query runs as the first and only call of its own reader,
+        // so every query on its own must park on the read lock and then observe
+        // the state the writer published.
+        Map<String, Function<CachedBuffer<Integer>, Object>> queries = new LinkedHashMap<>();
+        queries.put("isCached", buffer -> buffer.isCached(1));
+        queries.put("get", buffer -> buffer.get(1));
+        queries.put("getOrElse", buffer -> buffer.getOrElse(1, () -> -1));
+        queries.put("getOrCompute", buffer -> buffer.getOrCompute(1, i -> -1));
+        queries.put("getHighestResultIndex", CachedBuffer::getHighestResultIndex);
+        queries.put("getFirstCachedIndex", CachedBuffer::getFirstCachedIndex);
+        queries.put("isInRange", buffer -> buffer.isInRange(1));
+        queries.put("getCapacity", CachedBuffer::getCapacity);
+        queries.put("recursivePrefillStart", buffer -> buffer.recursivePrefillStart(0, 1));
+        Map<String, Object> expected = Map.of("isCached", true, "get", 42, "getOrElse", 42, "getOrCompute", 42,
+                "getHighestResultIndex", 1, "getFirstCachedIndex", 0, "isInRange", true, "getCapacity", 512,
+                "recursivePrefillStart", 1);
+
         ExecutorService executor = Executors.newFixedThreadPool(2);
         try {
-            Future<Integer> writer = executor.submit(() -> buffer.getOrCompute(1, i -> {
-                writerInside.countDown();
+            for (Map.Entry<String, Function<CachedBuffer<Integer>, Object>> query : queries.entrySet()) {
+                CachedBuffer<Integer> buffer = CachedBuffer.of(1000);
+                buffer.put(0, 0);
+                CountDownLatch writerInside = new CountDownLatch(1);
+                CountDownLatch releaseWriter = new CountDownLatch(1);
                 try {
-                    assertTrue(releaseWriter.await(10, TimeUnit.SECONDS));
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
+                    Future<Integer> writer = executor.submit(() -> buffer.getOrCompute(1, i -> {
+                        writerInside.countDown();
+                        try {
+                            assertTrue(releaseWriter.await(10, TimeUnit.SECONDS));
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                        return 42;
+                    }));
+                    assertTrue(writerInside.await(10, TimeUnit.SECONDS));
+
+                    AtomicReference<Thread> readerThread = new AtomicReference<>();
+                    CompletableFuture<Object> reader = CompletableFuture.supplyAsync(() -> {
+                        readerThread.set(Thread.currentThread());
+                        return query.getValue().apply(buffer);
+                    }, executor);
+                    // Wait until the reader is parked on the lock instead of sleeping.
+                    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                    while (readerThread.get() == null || readerThread.get().getState() != Thread.State.WAITING) {
+                        assertTrue(System.nanoTime() < deadline,
+                                query.getKey() + " did not block on the active writer");
+                        Thread.onSpinWait();
+                    }
+                    assertFalse(reader.isDone(),
+                            query.getKey() + " completed while another thread held the write lock");
+
+                    releaseWriter.countDown();
+                    assertEquals(Integer.valueOf(42), writer.get(10, TimeUnit.SECONDS));
+                    assertEquals(expected.get(query.getKey()), reader.get(10, TimeUnit.SECONDS), query.getKey());
+                } finally {
+                    releaseWriter.countDown();
                 }
-                return 42;
-            }));
-            assertTrue(writerInside.await(10, TimeUnit.SECONDS));
-
-            AtomicReference<Thread> readerThread = new AtomicReference<>();
-            CompletableFuture<String> reader = CompletableFuture.supplyAsync(() -> {
-                readerThread.set(Thread.currentThread());
-                return buffer.isCached(1) + "," + buffer.get(1) + "," + buffer.getOrElse(1, () -> -1) + ","
-                        + buffer.getHighestResultIndex() + "," + buffer.getFirstCachedIndex() + ","
-                        + buffer.isInRange(1) + "," + buffer.getCapacity() + "," + buffer.recursivePrefillStart(0, 1);
-            }, executor);
-            // Wait until the reader is parked on the lock instead of sleeping.
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-            while (readerThread.get() == null || readerThread.get().getState() != Thread.State.WAITING) {
-                assertTrue(System.nanoTime() < deadline, "reader did not block on the active writer");
-                Thread.onSpinWait();
             }
-            assertFalse(reader.isDone(), "readers must not complete while another thread holds the write lock");
-
-            releaseWriter.countDown();
-            assertEquals(Integer.valueOf(42), writer.get(10, TimeUnit.SECONDS));
-            assertEquals("true,42,42,1,0,true,512,1", reader.get(10, TimeUnit.SECONDS));
         } finally {
-            releaseWriter.countDown();
             executor.shutdownNow();
         }
     }
@@ -1125,10 +1149,18 @@ public class CachedBufferTest {
         int readers = 4;
         AtomicBoolean stop = new AtomicBoolean();
         AtomicReference<String> violation = new AtomicReference<>();
+        // The writer starts mutating only once every reader has completed a probe,
+        // and it records how many probes ran while it was mutating, so the test
+        // cannot pass with readers that never overlapped the writes.
+        CountDownLatch readersProbing = new CountDownLatch(readers);
+        AtomicLong totalProbes = new AtomicLong();
+        AtomicLong probesDuringMutation = new AtomicLong(-1);
         ExecutorService executor = Executors.newFixedThreadPool(readers + 1);
         try {
             List<Future<?>> futures = new ArrayList<>();
             futures.add(executor.submit(() -> {
+                assertTrue(readersProbing.await(10, TimeUnit.SECONDS), "readers did not start probing");
+                long probesAtStart = totalProbes.get();
                 int next = 0;
                 for (int round = 0; round < 30_000 && violation.get() == null; round++) {
                     for (int k = 0; k < 40; k++) {
@@ -1150,7 +1182,9 @@ public class CachedBufferTest {
                     }
                     next = buffer.getHighestResultIndex() + 1 > 0 ? buffer.getHighestResultIndex() + 1 : next;
                 }
+                probesDuringMutation.set(totalProbes.get() - probesAtStart);
                 stop.set(true);
+                return null;
             }));
             for (int r = 0; r < readers; r++) {
                 futures.add(executor.submit(() -> {
@@ -1167,8 +1201,9 @@ public class CachedBufferTest {
                         if (value != null && value != probe) {
                             violation.compareAndSet(null, "get(" + probe + ") returned " + value);
                         }
-                        Integer orElse = buffer.getOrElse(probe, () -> probe);
-                        if (orElse == null || orElse != probe) {
+                        // A distinct fallback keeps a miss distinguishable from a hit.
+                        Integer orElse = buffer.getOrElse(probe, () -> -1 - probe);
+                        if (orElse == null || (orElse != probe && orElse != -1 - probe)) {
                             violation.compareAndSet(null, "getOrElse(" + probe + ") returned " + orElse);
                         }
                         Integer computed = buffer.getOrCompute(probe, i -> i);
@@ -1181,18 +1216,126 @@ public class CachedBufferTest {
                         }
                         buffer.isCached(probe);
                         buffer.isInRange(probe);
-                        probes++;
+                        if (probes++ == 0) {
+                            readersProbing.countDown();
+                        }
+                        totalProbes.incrementAndGet();
+                    }
+                    if (probes == 0) {
+                        // left before the first probe (another reader found a
+                        // violation): release the writer instead of letting it time out
+                        readersProbing.countDown();
                     }
                 }));
             }
             for (Future<?> future : futures) {
-                future.get(60, TimeUnit.SECONDS);
+                try {
+                    future.get(60, TimeUnit.SECONDS);
+                } catch (ExecutionException e) {
+                    // report the observed violation, not its knock-on failure
+                    assertNull(violation.get());
+                    throw e;
+                }
             }
         } finally {
             stop.set(true);
             executor.shutdownNow();
         }
         assertNull(violation.get());
+        assertTrue(probesDuringMutation.get() > 0, "readers must probe while the writer mutates the ring");
         assertEquals(0L, buffer.getWriteStamp() & 1L);
+    }
+
+    @Test
+    public void testOptimisticReadsNeverMissRetainedEntriesDuringResize() throws Exception {
+        // Indices 0..99 stay cached throughout: the writer grows the ring well past
+        // its initial capacity (reallocating it several times), truncates back to
+        // 0..99, shrinks the ring, and raises the ceiling again. A false miss from
+        // a torn or mis-validated optimistic read would surface as the distinct
+        // fallback value or a recomputation.
+        int retained = 100;
+        CachedBuffer<Integer> buffer = CachedBuffer.of(1_000_000);
+        for (int i = 0; i < retained; i++) {
+            buffer.put(i, i);
+        }
+        int readers = 4;
+        AtomicBoolean stop = new AtomicBoolean();
+        AtomicReference<String> violation = new AtomicReference<>();
+        CountDownLatch readersProbing = new CountDownLatch(readers);
+        AtomicLong totalProbes = new AtomicLong();
+        AtomicLong probesDuringMutation = new AtomicLong(-1);
+        ExecutorService executor = Executors.newFixedThreadPool(readers + 1);
+        try {
+            List<Future<?>> futures = new ArrayList<>();
+            futures.add(executor.submit(() -> {
+                assertTrue(readersProbing.await(10, TimeUnit.SECONDS), "readers did not start probing");
+                long probesAtStart = totalProbes.get();
+                for (int round = 0; round < 300 && violation.get() == null; round++) {
+                    for (int i = retained; i < 3_000; i++) {
+                        buffer.put(i, i);
+                    }
+                    buffer.synchronize(0, 1_000_000, retained);
+                    buffer.synchronize(0, 520, -1);
+                    buffer.synchronize(0, 1_000_000, -1);
+                }
+                probesDuringMutation.set(totalProbes.get() - probesAtStart);
+                stop.set(true);
+                return null;
+            }));
+            for (int r = 0; r < readers; r++) {
+                int offset = r;
+                futures.add(executor.submit(() -> {
+                    long probes = 0;
+                    while (!stop.get() && violation.get() == null) {
+                        int probe = (int) ((probes * 7 + offset) % retained);
+                        Integer orElse = buffer.getOrElse(probe, () -> -1);
+                        if (orElse == null || orElse != probe) {
+                            violation.compareAndSet(null, "getOrElse(" + probe + ") returned " + orElse);
+                        }
+                        Integer value = buffer.get(probe);
+                        if (value == null || value != probe) {
+                            violation.compareAndSet(null, "get(" + probe + ") returned " + value);
+                        }
+                        if (!buffer.isCached(probe) || !buffer.isInRange(probe)) {
+                            violation.compareAndSet(null, "retained index " + probe + " reported as missing");
+                        }
+                        Integer computed = buffer.getOrCompute(probe, i -> -2);
+                        if (computed == null || computed != probe) {
+                            violation.compareAndSet(null, "getOrCompute(" + probe + ") returned " + computed);
+                        }
+                        if (buffer.recursivePrefillStart(0, probe) != probe) {
+                            violation.compareAndSet(null, "recursivePrefillStart(0, " + probe + ") did not hit");
+                        }
+                        if (buffer.getFirstCachedIndex() != 0) {
+                            violation.compareAndSet(null, "first cached index moved off 0");
+                        }
+                        if (probes++ == 0) {
+                            readersProbing.countDown();
+                        }
+                        totalProbes.incrementAndGet();
+                    }
+                    if (probes == 0) {
+                        // left before the first probe (another reader found a
+                        // violation): release the writer instead of letting it time out
+                        readersProbing.countDown();
+                    }
+                }));
+            }
+            for (Future<?> future : futures) {
+                try {
+                    future.get(60, TimeUnit.SECONDS);
+                } catch (ExecutionException e) {
+                    // report the observed violation, not its knock-on failure
+                    assertNull(violation.get());
+                    throw e;
+                }
+            }
+        } finally {
+            stop.set(true);
+            executor.shutdownNow();
+        }
+        assertNull(violation.get());
+        assertTrue(probesDuringMutation.get() > 0, "readers must probe while the writer resizes the ring");
+        assertEquals(Integer.valueOf(retained - 1), buffer.get(retained - 1));
     }
 }

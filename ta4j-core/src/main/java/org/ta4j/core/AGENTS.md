@@ -6,7 +6,7 @@ Applies to this package unless a deeper `AGENTS.md` overrides it.
 
 - Mirror existing `BarSeries` builder patterns. New series types should include a dedicated builder in the same package.
 - Extend `BaseBarSeries` for new series implementations to reuse validation and index/removal behavior.
-- Keep concurrent access safe: guard writes with `ReentrantReadWriteLock`, guard read-mostly paths with read locks, and return immutable snapshots from `getBarData()`.
+- Keep concurrent access safe: guard writes with `ReentrantReadWriteLock`, guard read-mostly paths with read locks, and return immutable snapshots from `getBarData()`. Scoped exception: `CachedBuffer` serves its read-only queries through `writeStamp`-validated optimistic reads (seqlock) and takes the read lock only when validation fails; the write-lock owner reads directly. Keep every new `CachedBuffer` read on that pattern: odd stamp while the outermost write lock is held, `VarHandle.acquireFence()` before re-checking the stamp, and slot mapping by `buffer.length`.
 - Add `@since <current-version-without-SNAPSHOT>` to each new public class or method in this scope.
 - Treat Javadoc as part of the API: new public APIs and behavior changes must include clear intent/usage documentation.
 
