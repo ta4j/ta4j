@@ -141,6 +141,11 @@ public class SGMAIndicator extends CachedIndicator<Num> {
     // [-1, 1], where b (every basis polynomial at 1) is all ones.
     private static double[] endpointWeights(int barCount, int polynomialOrder) {
         int columns = polynomialOrder + 1;
+        if (columns == barCount) {
+            double[] interpolation = new double[barCount];
+            interpolation[barCount - 1] = 1.0;
+            return interpolation;
+        }
         double[][] design = new double[columns][barCount];
         for (int row = 0; row < barCount; row++) {
             double t = barCount == 1 ? 1.0 : (2.0 * row - (barCount - 1)) / (barCount - 1);

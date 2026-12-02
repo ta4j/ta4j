@@ -3,6 +3,7 @@
  */
 package org.ta4j.core.indicators.averages;
 
+import java.util.Arrays;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.ta4j.core.TestUtils.*;
@@ -217,6 +218,20 @@ public class SGMAIndicatorTest extends AbstractIndicatorTest<Indicator<Num>, Num
         assertThat(sgma.getValue(3).isNaN()).isTrue();
         assertThat(sgma.getValue(4).isNaN()).isTrue();
         assertNumEquals(6.0, sgma.getValue(5));
+    }
+
+    @Test
+    public void fullInterpolationReturnsLastObservationExactly() {
+        assertThat(sgma(series(1, 1e16, 1), 3, 2).getValue(2).isEqual(numFactory.one())).isTrue();
+
+        double[] closes = new double[33];
+        Arrays.fill(closes, 1);
+        closes[16] = 1e12;
+        assertThat(sgma(series(closes), 33, 32).getValue(32).isEqual(numFactory.one())).isTrue();
+
+        BarSeries series = series(1, 2, 3);
+        Indicator<Num> source = new FixedNumIndicator(series, Double.NaN, 2, 3);
+        assertThat(new SGMAIndicator(source, 3, 2).getValue(2).isNaN()).isTrue();
     }
 
     @Test
