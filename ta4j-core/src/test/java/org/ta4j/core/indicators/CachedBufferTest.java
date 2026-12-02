@@ -1166,7 +1166,10 @@ public class CachedBufferTest {
                 int next = 0;
                 for (int round = 0; (round < 30_000 || readersProbedDuringMutation.getCount() > 0)
                         && violation.get() == null; round++) {
-                    assertTrue(System.nanoTime() < deadline, "readers did not probe during mutation");
+                    // bound only the wait for missing probes; the timed Future#get calls
+                    // bound the fixed rounds
+                    assertTrue(readersProbedDuringMutation.getCount() == 0 || System.nanoTime() < deadline,
+                            "readers did not probe during mutation");
                     for (int k = 0; k < 40; k++) {
                         buffer.put(next, next);
                         next++;
@@ -1290,7 +1293,10 @@ public class CachedBufferTest {
                 long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
                 for (int round = 0; (round < 300 || readersProbedDuringMutation.getCount() > 0)
                         && violation.get() == null; round++) {
-                    assertTrue(System.nanoTime() < deadline, "readers did not probe during mutation");
+                    // bound only the wait for missing probes; the timed Future#get calls
+                    // bound the fixed rounds
+                    assertTrue(readersProbedDuringMutation.getCount() == 0 || System.nanoTime() < deadline,
+                            "readers did not probe during mutation");
                     for (int i = retained; i < 3_000; i++) {
                         buffer.put(i, i);
                     }
