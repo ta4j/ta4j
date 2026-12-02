@@ -12,6 +12,15 @@ import org.ta4j.core.num.Num;
 /**
  * Close Location Value (CLV) indicator.
  *
+ * <p>
+ * {@code CLV = ((close - low) - (high - close)) / (high - low)}, from
+ * {@code -1} (close at the low) to {@code 1} (close at the high). A bar without
+ * range ({@code high == low}) returns {@code 0}: its close sits neither above
+ * nor below the midpoint, so the bar adds no money flow to
+ * {@link org.ta4j.core.indicators.volume.AccumulationDistributionIndicator} and
+ * {@link org.ta4j.core.indicators.volume.ChaikinMoneyFlowIndicator}, as in
+ * TA-Lib's {@code AD}. Undefined prices return {@code NaN}.
+ *
  * @see <a href="http://www.investopedia.com/terms/c/close_location_value.asp">
  *      http://www.investopedia.com/terms/c/close_location_value.asp</a>
  */
@@ -35,7 +44,13 @@ public class CloseLocationValueIndicator extends CachedIndicator<Num> {
 
         final Num diffHighLow = high.minus(low);
 
-        return diffHighLow.isNaN() ? NaN.NaN : ((close.minus(low)).minus(high.minus(close))).dividedBy(diffHighLow);
+        if (diffHighLow.isNaN() || close.isNaN()) {
+            return NaN.NaN;
+        }
+        if (diffHighLow.isZero()) {
+            return getBarSeries().numFactory().zero();
+        }
+        return ((close.minus(low)).minus(high.minus(close))).dividedBy(diffHighLow);
     }
 
     /** @return {@code 0} */

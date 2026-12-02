@@ -49,7 +49,7 @@ public class CloseLocationValueIndicatorTest extends AbstractIndicatorTest<Indic
     @Test
     public void returnZeroIfHighEqualsLow() {
         CloseLocationValueIndicator clv = new CloseLocationValueIndicator(series);
-        assertNumEquals(NaN.NaN, clv.getValue(5));
+        assertNumEquals(0, clv.getValue(5));
         assertNumEquals(1, clv.getValue(6));
         assertNumEquals(0, clv.getValue(7));
     }
@@ -57,6 +57,14 @@ public class CloseLocationValueIndicatorTest extends AbstractIndicatorTest<Indic
     @Test
     public void returnsNaNWhenHighIsUndefined() {
         series.barBuilder().openPrice(10).closePrice(10).highPrice(NaN.NaN).lowPrice(10).add();
+        CloseLocationValueIndicator clv = new CloseLocationValueIndicator(series);
+
+        assertNumEquals(NaN.NaN, clv.getValue(8));
+    }
+
+    @Test
+    public void returnsNaNWhenCloseIsUndefinedOnBarWithoutRange() {
+        series.barBuilder().openPrice(10).closePrice(NaN.NaN).highPrice(10).lowPrice(10).add();
         CloseLocationValueIndicator clv = new CloseLocationValueIndicator(series);
 
         assertNumEquals(NaN.NaN, clv.getValue(8));
