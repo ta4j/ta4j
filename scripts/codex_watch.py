@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+from typing import NamedTuple
 from urllib.parse import quote, urlencode
 import zipfile
 
@@ -49,6 +50,13 @@ class GitHubError(RuntimeError):
 
 class SignatureError(GitHubError):
     pass
+
+
+class ReconciliationQueue(NamedTuple):
+    eligible: int
+    missed_merges: int
+    oldest_merge: tuple[int, str] | None
+    selected: list[tuple[int, str]]
 
 
 def gh(path, payload=None, pages=False, method=None, missing=False):
@@ -293,16 +301,17 @@ def discoverable(item):
 
 
 def merged_backlog(since, checkpointed):
-    """Eligible merged PRs updated since the watermark that still lack a checkpoint, by last update."""
+    """Eligible merges without checkpoints, with merge and last-update timestamps."""
     found = {}
     for page in range(1, DISCOVERY_PAGES + 1):
         batch = api("issues?" + urlencode({"state": "closed", "since": since, "sort": "updated",
                                            "direction": "desc", "per_page": 100, "page": page}))
         for issue in batch:
-            if (discoverable(issue.get("pull_request") or {}) and issue["number"] not in checkpointed
+            merged = issue.get("pull_request") or {}
+            if (discoverable(merged) and issue["number"] not in checkpointed
                     and ((issue.get("user") or {}).get("login") != "github-actions[bot]"
                          or correction_source(pr(issue["number"])) is None)):
-                found[issue["number"]] = issue["updated_at"]
+                found[issue["number"]] = {"merged_at": merged["merged_at"], "updated_at": issue["updated_at"]}
         if len(batch) < 100:
             return found
     raise GitHubError("Merged pull request discovery exceeded its page budget")
@@ -313,7 +322,9 @@ def discovery_watermark(published):
         backlog = merged_backlog(discovery_since(), checkpoint_numbers() | {published})
     except GitHubError:
         return None
-    oldest = min([datetime.now(timezone.utc), *map(datetime.fromisoformat, backlog.values())])
+    oldest = datetime.now(timezone.utc)
+    for entry in backlog.values():
+        oldest = min(oldest, datetime.fromisoformat(entry["updated_at"]))
     return (oldest - DISCOVERY_LAG).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
@@ -322,7 +333,7 @@ def tracked_corrections(state):
                for root, routes in state.get("links", {}).items())
 
 
-def reconcile_candidates():
+def reconciliation_queue():
     seeds = seed_data()
     recent = api("pulls?state=closed&sort=updated&direction=desc&per_page=25")
     open_prs = rows("pulls?state=open&per_page=100")
@@ -338,6 +349,7 @@ def reconcile_candidates():
         extra_states[number] = state
         items[number] = facts(pr(number))
     selected = []
+    missed = []
     for number, item in items.items():
         if item["correction_source"] is not None:
             continue
@@ -347,7 +359,7 @@ def reconcile_candidates():
         links = state.get("links", {})
         linked_change = tracked_corrections(state) and correction_dispositions(links) != state.get("dispositions", {})
         if linked_change:
-            selected.append((state.get("run", 0), number))
+            selected.append((state.get("run", 0), number, "linked corrective PR changed"))
             continue
         pending_roots = bool(state.get("closure_recheck") or (item["state"] == "merged" and state.get("pending_roots")))
         if item["state"] == "open" and state.get("pending_roots"):
@@ -358,10 +370,35 @@ def reconcile_candidates():
         if (state.get("terminal") and not state.get("retry") and not pending_roots and item["state"] != "open"
                 and state.get("head") == item["head"] and state.get("state") == item["state"]):
             continue
-        if (state.get("retry") or pending_roots or not state.get("complete") or any(state.get(key) != item[key]
-                                             for key in ("head", "base", "base_ref", "state", "draft"))):
-            selected.append((state.get("run", 0), number))
-    return [number for _, number in sorted(selected)[:3]]
+        if number in backlog and not state:
+            missed.append(number)
+            reason = "missed merge without a checkpoint"
+        elif state.get("retry"):
+            reason = "previous action needs a retry"
+        elif pending_roots:
+            reason = "pending finding needs follow-up"
+        elif not state:
+            reason = "unfinished baseline" if number in seed_numbers else "unreviewed open PR"
+        elif any(state.get(key) != item[key] for key in ("head", "base", "base_ref", "state", "draft")):
+            reason = "PR snapshot changed"
+        elif not state.get("complete"):
+            reason = "review coverage is incomplete"
+        else:
+            continue
+        selected.append((state.get("run", 0), number, reason))
+
+    oldest = min(missed, key=lambda number: (backlog[number]["merged_at"], number), default=None)
+    ordered = sorted(selected, key=lambda entry: (entry[1] != oldest, entry[0], entry[1]))
+    return ReconciliationQueue(
+        len(selected), len(missed),
+        (oldest, backlog[oldest]["merged_at"]) if oldest is not None else None,
+        [(number, "oldest missed merge (reserved slot)" if number == oldest else reason)
+         for _, number, reason in ordered[:3]],
+    )
+
+
+def reconcile_candidates():
+    return [number for number, _ in reconciliation_queue().selected]
 
 
 def prepare(item, direction, canary=False):
@@ -655,6 +692,23 @@ def write_summary(message):
         print(message, file=summary)
 
 
+def write_reconciliation_preview(queue):
+    lines = ["## Reconciliation preview", "",
+             f"Eligible PRs: {queue.eligible}",
+             f"Eligible merged PRs without checkpoints: {queue.missed_merges}"]
+    if queue.oldest_merge is None:
+        lines.append("Oldest waiting merge: none")
+    else:
+        number, merged_at = queue.oldest_merge
+        lines.append(f"Oldest waiting merge: #{number} ({merged_at})")
+    lines.extend(["", "PRs selected for the next pass:"])
+    lines.extend(f"- [#{number}](https://github.com/{REPO}/pull/{number}): {reason}"
+                 for number, reason in queue.selected)
+    if not queue.selected:
+        lines.append("- None")
+    write_summary("\n".join(lines))
+
+
 def publish(record, result, canary=False):
     current = record["pr"]
     number = current["number"]
@@ -806,7 +860,7 @@ def emit(name, value):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=("select", "prepare", "publish"))
+    parser.add_argument("command", choices=("select", "reconcile-preview", "prepare", "publish"))
     parser.add_argument("--directory", type=Path, default=Path("."))
     parser.add_argument("--pr", type=int)
     parser.add_argument("--direction", default="")
@@ -836,6 +890,9 @@ def main():
             numbers = [number for number in numbers if number == opts.only_pr]
         emit("numbers", numbers)
         emit("direction", direction or "reconcile")
+    elif opts.command == "reconcile-preview":
+        write_reconciliation_preview(reconciliation_queue())
+        emit("numbers", [])
     elif opts.command == "prepare":
         record = prepare(pr(opts.pr), opts.direction, opts.canary)
         emit("pending", record is not None)

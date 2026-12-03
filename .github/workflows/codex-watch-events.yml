@@ -20,6 +20,9 @@ jobs:
     steps:
       - name: Copy minimal event metadata
         id: event
+        env:
+          MODE: ${{ vars.TA4J_CORRECTNESS_WATCH_MODE }}
+          PREVIEW_PR: ${{ vars.TA4J_CORRECTNESS_WATCH_PREVIEW_PR }}
         run: |
           jq -c '
             def owned_correction:
@@ -35,6 +38,18 @@ jobs:
           if [[ -s "$RUNNER_TEMP/signal.json" ]]; then
             echo "present=true" >> "$GITHUB_OUTPUT"
           fi
+          {
+            if [[ "$MODE" == 'active' ]]; then
+              echo 'Downstream watch intake is active.'
+            elif [[ "$MODE" == 'preview' && -n "$PREVIEW_PR" ]]; then
+              echo 'Downstream watch intake is restricted to the designated canary; no public review or corrective PR can be created.'
+            else
+              echo 'Downstream watch intake is disabled.'
+            fi
+            if [[ ! -s "$RUNNER_TEMP/signal.json" ]]; then
+              echo 'No event metadata was relayed.'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Transfer event metadata
         if: steps.event.outputs.present == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

@@ -8,16 +8,17 @@ on:
     - cron: '23 14 * * 1'
   workflow_dispatch:
     inputs:
+      reconcile_preview:
+        description: Preview the reconciliation queue without starting reviews (leave pr blank)
+        type: boolean
+        default: false
       pr:
-        description: Pull request number to exercise
-        required: true
+        description: Pull request number for a single-PR run
         type: number
       preview:
-        description: Exercise the worker without publishing or changing checkpoints
+        description: For a single PR, do not publish or change checkpoints
         default: true
         type: boolean
-  pull_request:
-    types: [synchronize]
 
 permissions: {}
 
@@ -30,10 +31,8 @@ jobs:
          (vars.TA4J_CORRECTNESS_WATCH_MODE == 'preview' && vars.TA4J_CORRECTNESS_WATCH_PREVIEW_PR != ''))) ||
        (github.event_name == 'schedule' && vars.TA4J_CORRECTNESS_WATCH_MODE == 'active') ||
        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' &&
-        github.actor == 'TheCookieLab' && (inputs.preview || vars.TA4J_CORRECTNESS_WATCH_MODE == 'active')) ||
-       (github.event_name == 'pull_request' && github.actor == 'TheCookieLab' &&
-        github.event.pull_request.head.repo.full_name == github.repository &&
-        github.event.pull_request.head.ref == 'feature/codex-watch-validation'))
+        github.actor == 'TheCookieLab' &&
+        (inputs.reconcile_preview || inputs.preview || vars.TA4J_CORRECTNESS_WATCH_MODE == 'active')))
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:
@@ -53,7 +52,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           MANUAL_PR: ${{ inputs.pr }}
-          CANARY_PR: ${{ github.event.pull_request.number }}
+          RECONCILE_PREVIEW: ${{ inputs.reconcile_preview }}
           PREVIEW_PR: ${{ vars.TA4J_CORRECTNESS_WATCH_PREVIEW_PR }}
           MODE: ${{ vars.TA4J_CORRECTNESS_WATCH_MODE }}
         run: |
@@ -66,8 +65,21 @@ jobs:
               fi
               ;;
             schedule) python3 scripts/codex_watch.py select --direction reconcile ;;
-            workflow_dispatch) python3 scripts/codex_watch.py select --pr "$MANUAL_PR" ;;
-            pull_request) python3 scripts/codex_watch.py select --pr "$CANARY_PR" ;;
+            workflow_dispatch)
+              if [[ "$RECONCILE_PREVIEW" == 'true' ]]; then
+                if [[ -n "$MANUAL_PR" && "$MANUAL_PR" != '0' ]]; then
+                  echo "::error::Leave pr blank for a reconciliation preview."
+                  exit 1
+                fi
+                python3 scripts/codex_watch.py reconcile-preview
+              else
+                if [[ ! "$MANUAL_PR" =~ ^[1-9][0-9]*$ ]]; then
+                  echo "::error::Enter a positive PR number for a single-PR run."
+                  exit 1
+                fi
+                python3 scripts/codex_watch.py select --pr "$MANUAL_PR"
+              fi
+              ;;
           esac
 
   worker:
