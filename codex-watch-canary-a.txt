@@ -1,2 +1,2 @@
 Temporary correctness-watch canary input A.
-This file is changed in the second review and will not be merged.
+First live event: record two independent file fingerprints. Do not merge.
