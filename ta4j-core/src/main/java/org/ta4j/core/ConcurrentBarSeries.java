@@ -40,14 +40,19 @@ import java.util.Iterator;
  * For real-time data feeds, prefer {@link #ingestTrade(Instant, Num, Num)} and
  * {@link #ingestTrade(Instant, Number, Number)} to let the configured
  * {@link BarBuilder} handle bar rollovers. Direct bar mutations remain
- * available for reconciliation and data correction workflows. A retained bar
- * mutated directly (for example {@code bar.addPrice(...)}) changes its fields
- * before the series publishes the change under its write lock, so a concurrent
- * reader may observe the new values under the old revision until the next
- * query. Update the last bar through {@link #addPrice(Num)} or
- * {@link #addTrade(Num, Num)}, and correct any bar with
- * {@link #replaceBar(int, Bar)}, when readers must never see a bar change
- * without its revision.
+ * available for reconciliation and data correction workflows. A direct mutation
+ * of a retained {@link BaseBar} (for example {@code bar.addPrice(...)}) takes
+ * this series' write lock before any field changes and publishes the history
+ * revision before releasing it, so a reader holding the read lock never sees
+ * new values under the previous revision. The mutation waits for such readers
+ * to finish, and a bar shared by several concurrent series is locked on all of
+ * them without ever waiting for one lock while holding another. Inside
+ * {@link #withWriteLock(Runnable)} the lease is already held: peer series
+ * sharing the bar are invalidated after the outermost lease is released, so
+ * their readers can still see the bar mid-update. Bars that are not
+ * {@link BaseBar} instances do not report mutations; update the last one
+ * through {@link #addPrice(Num)} or {@link #addTrade(Num, Num)}, and correct
+ * any bar with {@link #replaceBar(int, Bar)}.
  *
  * <p>
  * Java serialization preserves bar data, the {@link NumFactory}, and the
@@ -488,6 +493,33 @@ public class ConcurrentBarSeries extends BaseBarSeries {
         } finally {
             this.writeLock.unlock();
         }
+    }
+
+    /**
+     * Whether the calling thread runs inside {@link #withWriteLock(Supplier)},
+     * where retained-bar callbacks are deferred until the outermost lease is
+     * released.
+     */
+    static boolean isDeferringRetainedMutationCallbacks() {
+        return DEFERRED_RETAINED_MUTATION_CALLBACKS.get() != null;
+    }
+
+    /** Takes this series' write lock for a direct retained-bar mutation. */
+    void lockForRetainedMutation() {
+        this.writeLock.lock();
+    }
+
+    /**
+     * Takes this series' write lock if it is free or already held by the calling
+     * thread.
+     */
+    boolean tryLockForRetainedMutation() {
+        return this.writeLock.tryLock();
+    }
+
+    /** Releases a lock taken for a direct retained-bar mutation. */
+    void unlockAfterRetainedMutation() {
+        this.writeLock.unlock();
     }
 
     private static DeferredRetainedMutationCallbacks beginDeferredRetainedMutationCallbacks(

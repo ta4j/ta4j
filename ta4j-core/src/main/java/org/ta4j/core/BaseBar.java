@@ -11,6 +11,7 @@ import java.lang.ref.WeakReference;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -28,6 +29,7 @@ public class BaseBar implements Bar {
     private static final long serialVersionUID = 8038383777467488147L;
 
     private static final ThreadLocal<MutationState> MUTATION_STATE = new ThreadLocal<>();
+    private static final ConcurrentBarSeries[] NO_WRITE_LEASES = new ConcurrentBarSeries[0];
 
     /**
      * Weak retaining-series registrations. The common single-owner case keeps only
@@ -559,10 +561,23 @@ public class BaseBar implements Bar {
         return trades;
     }
 
+    /**
+     * {@inheritDoc}
+     *
+     * <p>
+     * Called directly on a bar retained by {@link ConcurrentBarSeries} instances,
+     * this takes their write locks before any field changes; see
+     * {@link #addPrice(Num)}.
+     */
     @Override
     public void addTrade(Num tradeVolume, Num tradePrice) {
-        applyTrade(tradeVolume, tradePrice);
-        publishRetainedBarMutation();
+        final ConcurrentBarSeries[] leases = acquireRetainingSeriesWriteLeases();
+        try {
+            applyTrade(tradeVolume, tradePrice);
+            publishRetainedBarMutation();
+        } finally {
+            releaseRetainingSeriesWriteLeases(leases);
+        }
     }
 
     final synchronized RetainedBarMutationPublication deferAddTrade(final BaseBarSeries origin, final Num tradeVolume,
@@ -691,9 +706,24 @@ public class BaseBar implements Bar {
      * Adds a price to the bar, folding the existing open and close prices into
      * freshly initialized extrema so the OHLC invariant survives every mutation
      * path.
+     *
+     * <p>
+     * Called directly on a bar retained by {@link ConcurrentBarSeries} instances,
+     * this takes each series' write lock before any field changes and publishes the
+     * mutation before releasing them. A reader holding a series read lock therefore
+     * never sees the new values under the previous history revision, and the call
+     * waits for such readers to finish. No lock is awaited while holding another
+     * one taken here, so mutations of a bar shared by several concurrent series
+     * cannot deadlock each other. Calls made through a series, inside
+     * {@link ConcurrentBarSeries#withWriteLock(Runnable)} or from another bar
+     * mutation take no further locks: the enclosing operation already serializes
+     * its series and publishes peer series after the outermost lease is released.
+     * Bars retained only by {@link BaseBarSeries} instances, or by no series, take
+     * no locks.
      */
     @Override
     public void addPrice(Num price) {
+        final ConcurrentBarSeries[] leases = acquireRetainingSeriesWriteLeases();
         try {
             applyTradePrice(price);
             final MutationState state = currentMutationState();
@@ -703,6 +733,8 @@ public class BaseBar implements Bar {
         } catch (RuntimeException | Error failure) {
             publishRetainedBarMutationAfterFailure(failure);
             throw failure;
+        } finally {
+            releaseRetainingSeriesWriteLeases(leases);
         }
     }
 
@@ -776,6 +808,83 @@ public class BaseBar implements Bar {
         }
         if (trades < 0) {
             throw new InvalidObjectException("Number of trades cannot be negative, but was " + trades);
+        }
+    }
+
+    /**
+     * Takes the write lock of every {@link ConcurrentBarSeries} retaining this bar
+     * before a direct mutation changes any field, so the mutation and its history
+     * revision become visible to readers of those series together. Takes nothing
+     * when a series operation, an enclosing
+     * {@link ConcurrentBarSeries#withWriteLock(Runnable)} lease or another bar
+     * mutation on this thread already scopes the mutation, and for bars retained
+     * only by {@link BaseBarSeries} instances or by no series. A series that starts
+     * retaining the bar while the mutation runs is not locked by it.
+     *
+     * @return the series to pass to
+     *         {@link #releaseRetainingSeriesWriteLeases(ConcurrentBarSeries[])}
+     */
+    final ConcurrentBarSeries[] acquireRetainingSeriesWriteLeases() {
+        if (MUTATION_STATE.get() != null || ConcurrentBarSeries.isDeferringRetainedMutationCallbacks()) {
+            return NO_WRITE_LEASES;
+        }
+        final ConcurrentBarSeries[] series = concurrentRetainingSeries();
+        // Never block on a lock while holding another one taken here: block on the
+        // first series, only try the rest, and on contention release everything and
+        // block on the contended series first. Mutations of a bar shared by several
+        // series therefore cannot wait on each other in a cycle.
+        while (series.length > 0) {
+            series[0].lockForRetainedMutation();
+            int acquired = 1;
+            while (acquired < series.length && series[acquired].tryLockForRetainedMutation()) {
+                acquired++;
+            }
+            if (acquired == series.length) {
+                break;
+            }
+            releaseRetainingSeriesWriteLeases(series, acquired);
+            final ConcurrentBarSeries contended = series[acquired];
+            series[acquired] = series[0];
+            series[0] = contended;
+        }
+        return series;
+    }
+
+    static void releaseRetainingSeriesWriteLeases(final ConcurrentBarSeries[] series) {
+        releaseRetainingSeriesWriteLeases(series, series.length);
+    }
+
+    private static void releaseRetainingSeriesWriteLeases(final ConcurrentBarSeries[] series, final int count) {
+        for (int index = count - 1; index >= 0; index--) {
+            series[index].unlockAfterRetainedMutation();
+        }
+    }
+
+    /**
+     * Snapshots the concurrent series retaining this bar. The bar monitor is held
+     * only for the snapshot: series operations take their write lock before this
+     * monitor, so locking a series while holding it would invert that order.
+     */
+    private ConcurrentBarSeries[] concurrentRetainingSeries() {
+        synchronized (this) {
+            purgeClearedRetainingSeries();
+            if (retainingSeries == null) {
+                final BaseBarSeries owner = retainingSeriesOwner == null ? null : retainingSeriesOwner.get();
+                return owner instanceof ConcurrentBarSeries concurrentOwner
+                        ? new ConcurrentBarSeries[] { concurrentOwner }
+                        : NO_WRITE_LEASES;
+            }
+            final ConcurrentBarSeries[] concurrentSeries = new ConcurrentBarSeries[retainingSeries.size()];
+            int count = 0;
+            for (final RetainingSeriesRegistration registration : retainingSeries.keySet()) {
+                if (registration.get() instanceof ConcurrentBarSeries concurrent) {
+                    concurrentSeries[count++] = concurrent;
+                }
+            }
+            if (count == 0) {
+                return NO_WRITE_LEASES;
+            }
+            return count == concurrentSeries.length ? concurrentSeries : Arrays.copyOf(concurrentSeries, count);
         }
     }
 

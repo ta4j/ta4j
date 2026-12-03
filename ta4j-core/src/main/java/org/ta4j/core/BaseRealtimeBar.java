@@ -173,15 +173,20 @@ public class BaseRealtimeBar extends BaseBar implements RealtimeBar {
 
     @Override
     public void addTrade(final Num tradeVolume, final Num tradePrice, final Side side, final Liquidity liquidity) {
-        applyTrade(tradeVolume, tradePrice);
+        final ConcurrentBarSeries[] leases = acquireRetainingSeriesWriteLeases();
         try {
-            addSideData(tradeVolume, tradePrice, side);
-            addLiquidityData(tradeVolume, tradePrice, liquidity);
-        } catch (RuntimeException | Error failure) {
-            publishRetainedBarMutationAfterFailure(failure);
-            throw failure;
+            applyTrade(tradeVolume, tradePrice);
+            try {
+                addSideData(tradeVolume, tradePrice, side);
+                addLiquidityData(tradeVolume, tradePrice, liquidity);
+            } catch (RuntimeException | Error failure) {
+                publishRetainedBarMutationAfterFailure(failure);
+                throw failure;
+            }
+            publishRetainedBarMutation();
+        } finally {
+            releaseRetainingSeriesWriteLeases(leases);
         }
-        publishRetainedBarMutation();
     }
 
     private void addSideData(final Num tradeVolume, final Num tradePrice, final Side side) {
