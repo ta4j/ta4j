@@ -4,6 +4,7 @@
 package org.ta4j.core.indicators.volume;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.ta4j.core.TestUtils.assertNumEquals;
 
@@ -136,5 +137,53 @@ public class ChaikinMoneyFlowIndicatorTest {
         volumeSumControl.barBuilder().openPrice(2).lowPrice(1).highPrice(3).closePrice(2).volume(1).amount(0).add();
         assertThat(new ChaikinMoneyFlowIndicator(volumeSumControl, 2).getValue(1).bigDecimalValue())
                 .isEqualByComparingTo("0");
+    }
+
+    @Test
+    public void windowStartingBeforeTheRetainedHeadCountsOnlyRetainedBars() {
+        for (NumFactory factory : new NumFactory[] { DoubleNumFactory.getInstance(),
+                DecimalNumFactory.getInstance() }) {
+            BarSeries series = sixIdenticalBars(factory);
+            series.setMaximumBarCount(3);
+            var cmf = new ChaikinMoneyFlowIndicator(series, 3);
+
+            assertEquals(3, series.getBeginIndex());
+            for (int i = 3; i <= 5; i++) {
+                // evicted indices read the first retained bar: counting them would give 3, 1.5
+                assertNumEquals(1, cmf.getValue(i));
+            }
+        }
+    }
+
+    @Test
+    public void warmedInstanceRecomputesTheRetainedWindowAfterEviction() {
+        for (NumFactory factory : new NumFactory[] { DoubleNumFactory.getInstance(),
+                DecimalNumFactory.getInstance() }) {
+            BarSeries series = new MockBarSeriesBuilder().withNumFactory(factory).build();
+            for (int i = 0; i < 6; i++) {
+                // CLV 0 for the bars that will be evicted, CLV 1 for the retained ones
+                series.barBuilder().openPrice(2).lowPrice(1).highPrice(3).closePrice(i < 3 ? 2 : 3).volume(10).add();
+            }
+            var cmf = new ChaikinMoneyFlowIndicator(series, 3);
+            assertNumEquals(1.0 / 3, cmf.getValue(3));
+            assertNumEquals(2.0 / 3, cmf.getValue(4));
+            assertNumEquals(1, cmf.getValue(5));
+
+            series.setMaximumBarCount(3);
+
+            assertEquals(3, series.getBeginIndex());
+            for (int i = 3; i <= 5; i++) {
+                // only retained bars count now; the warmed values 1/3 and 2/3 are stale
+                assertNumEquals(1, cmf.getValue(i));
+            }
+        }
+    }
+
+    private static BarSeries sixIdenticalBars(NumFactory factory) {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(factory).build();
+        for (int i = 0; i < 6; i++) {
+            series.barBuilder().openPrice(2).lowPrice(1).highPrice(3).closePrice(3).volume(10).add(); // CLV 1
+        }
+        return series;
     }
 }

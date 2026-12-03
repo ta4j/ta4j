@@ -16,11 +16,12 @@ import org.ta4j.core.num.Num;
  * Chaikin Money Flow (CMF) indicator.
  *
  * <p>
- * {@code CMF = sum(CLV * volume) / sum(volume)} over {@code barCount} bars. A
- * sum or quotient that is not finite, or an intermediate or quotient that the
- * active {@code MathContext} cannot represent (e.g. {@code UNLIMITED}, or
- * {@code RoundingMode.UNNECESSARY} where rounding would be needed), returns
- * {@code NaN}.
+ * {@code CMF = sum(CLV * volume) / sum(volume)} over {@code barCount} bars; on
+ * a series that has evicted bars, the window starts no earlier than the first
+ * retained bar. A sum or quotient that is not finite, or an intermediate or
+ * quotient that the active {@code MathContext} cannot represent (e.g.
+ * {@code UNLIMITED}, or {@code RoundingMode.UNNECESSARY} where rounding would
+ * be needed), returns {@code NaN}.
  *
  * @see <a href=
  *      "http://stockcharts.com/school/doku.php?id=chart_school:technical_indicators:chaikin_money_flow_cmf">
@@ -63,9 +64,14 @@ public class ChaikinMoneyFlowIndicator extends CachedIndicator<Num> {
     @Override
     protected Num calculate(int index) {
         try {
-            int startIndex = Math.max(0, index - barCount + 1);
+            int beginIndex = Math.max(0, getBarSeries().getBeginIndex());
+            int requestedStart = Math.max(0, index - barCount + 1);
+            // evicted indices read the first retained bar, so a window reaching
+            // before the retained head would count that bar several times; start
+            // at the head like VolumeIndicator (below it the legacy window stays)
+            int startIndex = index < beginIndex ? requestedStart : Math.max(beginIndex, requestedStart);
             Num sumOfMoneyFlowVolume;
-            if (barCount > 1 && startIndex >= getBarSeries().getBeginIndex()
+            if (barCount > 1 && requestedStart >= beginIndex
                     && (!(getBarSeries().numFactory().zero() instanceof DecimalNum decimal)
                             || decimal.getMathContext().getPrecision() >= 16)) {
                 sumOfMoneyFlowVolume = moneyFlowTotal.getValue(index);
