@@ -914,6 +914,113 @@ public class ConcurrentBarSeriesTest extends AbstractIndicatorTest<BarSeries, Nu
     }
 
     @Test
+    public void directTradesWithCompanionsInEachOthersSeriesDoNotDeadlock() throws Exception {
+        final Bar firstCompanion = testBars.get(1);
+        final Bar secondCompanion = testBars.get(2);
+        final CompanionForwardingBar firstTerminal = new CompanionForwardingBar(testBars.get(3), secondCompanion,
+                CompanionMutation.PRICE);
+        final CompanionForwardingBar secondTerminal = new CompanionForwardingBar(testBars.get(4), firstCompanion,
+                CompanionMutation.PRICE);
+        final CoordinatedMutationLockPhases phases = new CoordinatedMutationLockPhases();
+        final ConcurrentBarSeries first = new ConcurrentBarSeries("first-direct-companion",
+                List.of(firstCompanion, firstTerminal), 0, 1, false, numFactory, barBuilderFactory,
+                new CoordinatedMutationReadWriteLock(phases));
+        final ConcurrentBarSeries second = new ConcurrentBarSeries("second-direct-companion",
+                List.of(secondCompanion, secondTerminal), 0, 1, false, numFactory, barBuilderFactory,
+                new CoordinatedMutationReadWriteLock(phases));
+        final long firstTrades = firstTerminal.getTrades();
+        final long secondTrades = secondTerminal.getTrades();
+
+        // Each direct trade holds its own series' write lock while its price hook
+        // changes the companion retained by the other series: the companion's
+        // publication must wait until the trade has released its lock.
+        final Future<?> firstTrade = executorService.submit(() -> firstTerminal.addTrade(numOf(1), numOf(20)));
+        final Future<?> secondTrade = executorService.submit(() -> secondTerminal.addTrade(numOf(1), numOf(30)));
+        try {
+            firstTrade.get(5, TimeUnit.SECONDS);
+            secondTrade.get(5, TimeUnit.SECONDS);
+        } finally {
+            firstTrade.cancel(true);
+            secondTrade.cancel(true);
+        }
+
+        assertEquals(firstTrades + 1, firstTerminal.getTrades());
+        assertEquals(secondTrades + 1, secondTerminal.getTrades());
+        assertEquals(2L, first.getBarHistoryRevision());
+        assertEquals(2L, second.getBarHistoryRevision());
+        assertEquals(0, first.getBarSeriesChangeSnapshot(0).earliestChangedIndex());
+        assertEquals(0, second.getBarSeriesChangeSnapshot(0).earliestChangedIndex());
+    }
+
+    @Test
+    public void directMutationLocksSeriesThatStartRetainingTheBarWhileItAwaitsItsLocks() {
+        final Duration period = Duration.ofMinutes(1);
+        final Instant start = Instant.parse("2024-05-01T00:00:00Z");
+        final HookedReadWriteLock firstLock = new HookedReadWriteLock();
+        final HookedReadWriteLock lateLock = new HookedReadWriteLock();
+        final AtomicBoolean lateLockHeldDuringMutation = new AtomicBoolean();
+        final BaseBar bar = new BaseBar(period, start, start.plus(period), numOf(10), numOf(10), numOf(10), numOf(10),
+                numFactory.zero(), numFactory.zero(), 0) {
+            @Override
+            public void addPrice(final Num price) {
+                lateLockHeldDuringMutation.set(lateLock.isWriteLockedByCurrentThread());
+                super.addPrice(price);
+            }
+        };
+        final ConcurrentBarSeries first = new ConcurrentBarSeries("first-late-owner", List.of(bar), 0, 0, false,
+                numFactory, barBuilderFactory, firstLock);
+        final AtomicReference<ConcurrentBarSeries> late = new AtomicReference<>();
+        // The late series starts retaining the bar once the mutation holds the lock
+        // of the only series it knew about, before any field changes.
+        firstLock.runAfterNextWriteLock(() -> late.set(new ConcurrentBarSeries("late-owner", List.of(bar), 0, 0, false,
+                numFactory, barBuilderFactory, lateLock)));
+        final long revision = first.getBarHistoryRevision();
+
+        bar.addTrade(numOf(2), numOf(20));
+
+        assertNotNull(late.get());
+        assertTrue(lateLockHeldDuringMutation.get(), "The mutation should hold the late series' write lock");
+        assertEquals(revision + 1, first.getBarHistoryRevision());
+        assertEquals(revision + 1, late.get().getBarHistoryRevision());
+        assertNumEquals(2, bar.getVolume());
+        assertEquals(1, bar.getTrades());
+    }
+
+    @Test
+    public void directMutationPublishesToSeriesThatStartRetainingTheBarMidMutationOnlyAfterUnlocking() {
+        final Duration period = Duration.ofMinutes(1);
+        final Instant start = Instant.parse("2024-05-01T00:00:00Z");
+        final HookedReadWriteLock firstLock = new HookedReadWriteLock();
+        final HookedReadWriteLock lateLock = new HookedReadWriteLock();
+        final AtomicReference<ConcurrentBarSeries> late = new AtomicReference<>();
+        final AtomicReference<Boolean> firstLockHeldWhenLateSeriesPublished = new AtomicReference<>();
+        final BaseBar bar = new BaseBar(period, start, start.plus(period), numOf(10), numOf(10), numOf(10), numOf(10),
+                numFactory.zero(), numFactory.zero(), 0) {
+            @Override
+            public void addPrice(final Num price) {
+                if (late.get() == null) {
+                    late.set(new ConcurrentBarSeries("late-owner", List.of(this), 0, 0, false, numFactory,
+                            barBuilderFactory, lateLock));
+                    lateLock.runAfterNextWriteLock(
+                            () -> firstLockHeldWhenLateSeriesPublished.set(firstLock.isWriteLockedByCurrentThread()));
+                }
+                super.addPrice(price);
+            }
+        };
+        final ConcurrentBarSeries first = new ConcurrentBarSeries("first-mid-mutation-owner", List.of(bar), 0, 0, false,
+                numFactory, barBuilderFactory, firstLock);
+        final long revision = first.getBarHistoryRevision();
+
+        bar.addTrade(numOf(2), numOf(20));
+
+        // Waiting for the late series' lock while holding the first series' lock
+        // could deadlock with a reader of the late series that reads the first.
+        assertEquals(Boolean.FALSE, firstLockHeldWhenLateSeriesPublished.get());
+        assertEquals(revision + 1, first.getBarHistoryRevision());
+        assertEquals(revision + 1, late.get().getBarHistoryRevision());
+    }
+
+    @Test
     public void mutationFailureStillInvalidatesEveryRetainingSeries() {
         final Duration period = Duration.ofMinutes(1);
         final Instant start = Instant.parse("2024-05-01T00:00:00Z");
@@ -1654,6 +1761,8 @@ public class ConcurrentBarSeriesTest extends AbstractIndicatorTest<BarSeries, Nu
 
     @Test
     public void directHistoricalTradeMutationCannotExposePartialValuesUnderReadLease() throws Exception {
+        record ObservedBar(long revision, Num closePrice, Num volume, Num amount, long trades) {
+        }
         final BlockingQueue<RetainedMutationEvent> events = new LinkedBlockingQueue<>();
         final AtomicReference<Thread> mutationThread = new AtomicReference<>();
         final MutationEventReadWriteLock lock = new MutationEventReadWriteLock(events, mutationThread);
@@ -1679,6 +1788,8 @@ public class ConcurrentBarSeriesTest extends AbstractIndicatorTest<BarSeries, Nu
                 barBuilderFactory, lock);
         final long revision = series.getBarHistoryRevision();
         final AtomicReference<Future<?>> mutation = new AtomicReference<>();
+        final AtomicReference<Future<?>> reader = new AtomicReference<>();
+        final AtomicReference<ObservedBar> observed = new AtomicReference<>();
         try {
             series.withReadLock(() -> {
                 mutation.set(executorService.submit(() -> {
@@ -1700,12 +1811,34 @@ public class ConcurrentBarSeriesTest extends AbstractIndicatorTest<BarSeries, Nu
                 assertNumEquals(10, bar.getClosePrice());
                 assertEquals(RetainedMutationEvent.WRITE_LOCK_ATTEMPT, firstEvent);
             });
+            // The mutation now holds the write lock with only the price applied. A
+            // reader that arrives at this checkpoint must queue behind it and see the
+            // complete trade under the new revision.
+            assertEquals(RetainedMutationEvent.PRICE_APPLIED, events.poll(10, TimeUnit.SECONDS));
+            reader.set(executorService
+                    .submit(() -> series.withReadLock(() -> observed.set(new ObservedBar(series.getBarHistoryRevision(),
+                            bar.getClosePrice(), bar.getVolume(), bar.getAmount(), bar.getTrades())))));
+            final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (!lock.hasQueuedThreads()) {
+                assertTrue(System.nanoTime() < deadline, "The reader should wait for the mutation's write lock");
+                Thread.sleep(1);
+            }
+            assertFalse(reader.get().isDone());
         } finally {
             finishTrade.countDown();
             if (mutation.get() != null) {
                 mutation.get().get(10, TimeUnit.SECONDS);
             }
+            if (reader.get() != null) {
+                reader.get().get(10, TimeUnit.SECONDS);
+            }
         }
+        final ObservedBar seen = observed.get();
+        assertEquals(revision + 1, seen.revision());
+        assertNumEquals(20, seen.closePrice());
+        assertNumEquals(2, seen.volume());
+        assertNumEquals(40, seen.amount());
+        assertEquals(1, seen.trades());
         assertNumEquals(20, bar.getClosePrice());
         assertNumEquals(2, bar.getVolume());
         assertNumEquals(40, bar.getAmount());
@@ -1724,8 +1857,8 @@ public class ConcurrentBarSeriesTest extends AbstractIndicatorTest<BarSeries, Nu
                 numFactory, barBuilderFactory);
         final ConcurrentBarSeries second = new ConcurrentBarSeries("shared-direct-second", List.of(shared), 0, 0, false,
                 numFactory, barBuilderFactory);
-        // The retaining series are locked in an unspecified order, so contend on each
-        // of them in turn: the mutation must wait for the contended series without
+        // The retaining series are locked in creation order, so contend on each of
+        // them in turn: the mutation must wait for the contended series without
         // keeping the other one locked.
         final List<List<ConcurrentBarSeries>> contentionRounds = List.of(List.of(first, second),
                 List.of(second, first));
@@ -3520,6 +3653,10 @@ public class ConcurrentBarSeriesTest extends AbstractIndicatorTest<BarSeries, Nu
             return writeLock;
         }
 
+        private boolean hasQueuedThreads() {
+            return delegate.hasQueuedThreads();
+        }
+
         private void recordMutationWriteLockAttempt() {
             if (Thread.currentThread() == mutationThread.get()) {
                 events.add(RetainedMutationEvent.WRITE_LOCK_ATTEMPT);
@@ -3736,6 +3873,70 @@ public class ConcurrentBarSeriesTest extends AbstractIndicatorTest<BarSeries, Nu
 
         private CoordinatedMutationReadWriteLock(final CoordinatedMutationLockPhases phases) {
             this.phases = phases;
+        }
+
+        @Override
+        public Lock readLock() {
+            return delegate.readLock();
+        }
+
+        @Override
+        public Lock writeLock() {
+            return writeLock;
+        }
+    }
+
+    /**
+     * Write lock that runs a hook once, right after its next acquisition, to change
+     * the world while a mutation holds the lock.
+     */
+    private static final class HookedReadWriteLock implements ReadWriteLock {
+
+        private final ReentrantReadWriteLock delegate = new ReentrantReadWriteLock();
+        private final AtomicReference<Runnable> afterNextWriteLock = new AtomicReference<>();
+        private final Lock writeLock = new Lock() {
+
+            @Override
+            public void lock() {
+                delegate.writeLock().lock();
+                final Runnable hook = afterNextWriteLock.getAndSet(null);
+                if (hook != null) {
+                    hook.run();
+                }
+            }
+
+            @Override
+            public void lockInterruptibly() throws InterruptedException {
+                delegate.writeLock().lockInterruptibly();
+            }
+
+            @Override
+            public boolean tryLock() {
+                return delegate.writeLock().tryLock();
+            }
+
+            @Override
+            public boolean tryLock(final long time, final TimeUnit unit) throws InterruptedException {
+                return delegate.writeLock().tryLock(time, unit);
+            }
+
+            @Override
+            public void unlock() {
+                delegate.writeLock().unlock();
+            }
+
+            @Override
+            public Condition newCondition() {
+                return delegate.writeLock().newCondition();
+            }
+        };
+
+        private void runAfterNextWriteLock(final Runnable hook) {
+            afterNextWriteLock.set(hook);
+        }
+
+        private boolean isWriteLockedByCurrentThread() {
+            return delegate.isWriteLockedByCurrentThread();
         }
 
         @Override

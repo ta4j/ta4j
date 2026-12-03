@@ -171,21 +171,39 @@ public class BaseRealtimeBar extends BaseBar implements RealtimeBar {
         return takerTrades;
     }
 
+    /**
+     * {@inheritDoc}
+     *
+     * <p>
+     * Called directly on a bar retained by {@link ConcurrentBarSeries} instances,
+     * this waits for each series' write lock before any field changes and publishes
+     * the complete trade, side and liquidity breakdowns included, before releasing
+     * the locks. Readers of those series therefore never see a partial trade or the
+     * new values under the previous history revision. Calls made through a series,
+     * inside a write lease or from another bar mutation take no locks of their own,
+     * and series that start retaining the bar afterwards or that retain a companion
+     * bar are published after the locks are released, as described for
+     * {@link BaseBar#addPrice(Num)}.
+     */
     @Override
     public void addTrade(final Num tradeVolume, final Num tradePrice, final Side side, final Liquidity liquidity) {
-        final ConcurrentBarSeries[] leases = acquireRetainingSeriesWriteLeases();
+        final MutationState scope = beginDirectMutation();
+        Throwable failure = null;
         try {
             applyTrade(tradeVolume, tradePrice);
             try {
                 addSideData(tradeVolume, tradePrice, side);
                 addLiquidityData(tradeVolume, tradePrice, liquidity);
-            } catch (RuntimeException | Error failure) {
-                publishRetainedBarMutationAfterFailure(failure);
-                throw failure;
+            } catch (RuntimeException | Error cause) {
+                publishRetainedBarMutationAfterFailure(cause);
+                throw cause;
             }
             publishRetainedBarMutation();
+        } catch (RuntimeException | Error cause) {
+            failure = cause;
+            throw cause;
         } finally {
-            releaseRetainingSeriesWriteLeases(leases);
+            endDirectMutation(scope, failure);
         }
     }
 
