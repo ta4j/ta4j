@@ -66,6 +66,23 @@ public class KalmanFilterIndicatorTest extends AbstractIndicatorTest<Indicator<N
     }
 
     @Test
+    public void unrepresentableCorrectionReturnsNaNAndReseedsInExactDecimalContexts() {
+        for (MathContext context : new MathContext[] { MathContext.UNLIMITED,
+                new MathContext(16, RoundingMode.UNNECESSARY) }) {
+            NumFactory exactFactory = DecimalNumFactory.getInstance(context);
+            BarSeries series = new MockBarSeriesBuilder().withNumFactory(exactFactory).withData(0, 10).build();
+            KalmanNoiseIndicator noise = new KalmanNoiseIndicator(
+                    new FixedIndicator<>(series, exactFactory.one(), exactFactory.numOf("0.5")));
+            ClosePriceIndicator close = new ClosePriceIndicator(series);
+            KalmanFilterIndicator subject = new KalmanFilterIndicator(close, noise, noise);
+
+            Assertions.assertTrue(subject.getValue(0).isNaN());
+            Assertions.assertEquals(exactFactory.numOf(10), subject.getValue(1));
+            Assertions.assertEquals(exactFactory.numOf(10), new KalmanFilterIndicator(close, noise, noise).getValue(1));
+        }
+    }
+
+    @Test
     public void extremeAndOrdinaryVariancesMatchIndependentJosephReference() {
         double[] measurements = { 0, 10, -5, 20 };
         for (double variance : new double[] { 1e-200, 1e-20, 1e-4, 1, 1e200, 1e308 }) {

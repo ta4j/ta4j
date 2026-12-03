@@ -26,12 +26,15 @@ import org.ta4j.core.num.Num;
  * normalizes by the larger variance if their sum overflows. Positive posterior
  * covariance is therefore retained for finite predicted covariance whenever
  * representable by the series numeric type, including very small measurement
- * noise. If prediction itself overflows, the current result is unavailable and
- * the filter reinitializes on the next usable observation.
+ * noise. If prediction overflows or correction arithmetic cannot be represented
+ * in the series numeric context, the current result is unavailable and the
+ * filter reinitializes on the next usable observation.
  *
  * @since 0.17
  */
 public class KalmanFilterIndicator extends CachedIndicator<Num> {
+    private static final KalmanState INVALID_STATE = new KalmanState(NaN.NaN, NaN.NaN, false, false);
+
     private final Indicator<Num> indicator;
     private final Indicator<Num> processNoiseIndicator;
     private final Indicator<Num> measurementNoiseIndicator;
@@ -141,32 +144,37 @@ public class KalmanFilterIndicator extends CachedIndicator<Num> {
     }
 
     private KalmanState correct(KalmanState previous, Num measurement, Num processNoise, Num measurementNoise) {
-        Num predictedErrorCovariance = previous.errorCovariance().plus(processNoise);
-        if (!Num.isFinite(predictedErrorCovariance)) {
-            return new KalmanState(NaN.NaN, NaN.NaN, false, false);
+        try {
+            Num predictedErrorCovariance = previous.errorCovariance().plus(processNoise);
+            if (!Num.isFinite(predictedErrorCovariance)) {
+                return INVALID_STATE;
+            }
+            boolean predictionLarger = predictedErrorCovariance.isGreaterThan(measurementNoise);
+            Num innovationCovariance = predictedErrorCovariance.plus(measurementNoise);
+            Num kalmanGain;
+            Num errorCovariance;
+            if (Num.isFinite(innovationCovariance)) {
+                // Preserve terminating divisions in exact decimal contexts. Subtract
+                // only when gain <= 1/2; otherwise R*K avoids cancellation.
+                kalmanGain = predictedErrorCovariance.dividedBy(innovationCovariance);
+                errorCovariance = predictionLarger ? measurementNoise.multipliedBy(kalmanGain)
+                        : getBarSeries().numFactory().one().minus(kalmanGain).multipliedBy(predictedErrorCovariance);
+            } else {
+                Num smaller = predictionLarger ? measurementNoise : predictedErrorCovariance;
+                Num larger = predictionLarger ? predictedErrorCovariance : measurementNoise;
+                Num ratio = smaller.dividedBy(larger);
+                Num denominator = getBarSeries().numFactory().one().plus(ratio);
+                kalmanGain = (predictionLarger ? getBarSeries().numFactory().one() : ratio).dividedBy(denominator);
+                // P*R/(P+R) without an overflowing sum or product.
+                errorCovariance = smaller.dividedBy(denominator);
+            }
+            Num estimate = previous.estimate().plus(kalmanGain.multipliedBy(measurement.minus(previous.estimate())));
+            boolean stateValid = Num.isFinite(estimate) && Num.isFinite(errorCovariance)
+                    && !errorCovariance.isNegative();
+            return new KalmanState(estimate, errorCovariance, stateValid, stateValid);
+        } catch (ArithmeticException unrepresentableCorrection) {
+            return INVALID_STATE;
         }
-        boolean predictionLarger = predictedErrorCovariance.isGreaterThan(measurementNoise);
-        Num innovationCovariance = predictedErrorCovariance.plus(measurementNoise);
-        Num kalmanGain;
-        Num errorCovariance;
-        if (Num.isFinite(innovationCovariance)) {
-            // Preserve terminating divisions in exact decimal contexts. Subtract
-            // only when gain <= 1/2; otherwise R*K avoids cancellation.
-            kalmanGain = predictedErrorCovariance.dividedBy(innovationCovariance);
-            errorCovariance = predictionLarger ? measurementNoise.multipliedBy(kalmanGain)
-                    : getBarSeries().numFactory().one().minus(kalmanGain).multipliedBy(predictedErrorCovariance);
-        } else {
-            Num smaller = predictionLarger ? measurementNoise : predictedErrorCovariance;
-            Num larger = predictionLarger ? predictedErrorCovariance : measurementNoise;
-            Num ratio = smaller.dividedBy(larger);
-            Num denominator = getBarSeries().numFactory().one().plus(ratio);
-            kalmanGain = (predictionLarger ? getBarSeries().numFactory().one() : ratio).dividedBy(denominator);
-            // P*R/(P+R) without an overflowing sum or product.
-            errorCovariance = smaller.dividedBy(denominator);
-        }
-        Num estimate = previous.estimate().plus(kalmanGain.multipliedBy(measurement.minus(previous.estimate())));
-        boolean stateValid = Num.isFinite(estimate) && Num.isFinite(errorCovariance) && !errorCovariance.isNegative();
-        return new KalmanState(estimate, errorCovariance, stateValid, stateValid);
     }
 
     private final class StateIndicator extends RecursiveCachedIndicator<KalmanState> {
