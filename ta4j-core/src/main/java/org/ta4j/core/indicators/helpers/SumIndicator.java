@@ -33,7 +33,8 @@ public class SumIndicator extends CachedIndicator<Num> {
     protected Num calculate(int index) {
         Num sum = getBarSeries().numFactory().zero();
         for (Indicator<Num> summand : summands) {
-            sum = sum.plus(summand.getValue(index));
+            Num value = summand.getValue(index);
+            sum = sum.plus(value);
         }
         return sum;
     }

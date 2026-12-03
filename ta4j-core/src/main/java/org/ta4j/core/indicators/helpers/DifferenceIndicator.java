@@ -47,14 +47,9 @@ public class DifferenceIndicator extends CachedIndicator<Num> {
         if (index - getBarSeries().getBeginIndex() < getCountOfUnstableBars()) {
             return NaN;
         }
-        // Get the value of the previous bar
-        Num previousValue = indicator.getValue(index - 1);
-
-        // Get the value of the current bar
-        Num currentValue = indicator.getValue(index);
-
-        // Calculate the difference between the values
-        return currentValue.minus(previousValue);
+        Num previous = indicator.getValue(index - 1);
+        Num current = indicator.getValue(index);
+        return current.minus(previous);
     }
 
     /** @return {@code 1} */

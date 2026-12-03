@@ -1,2 +1,0 @@
-Temporary correctness-watch canary input B.
-This independent control file is unchanged after the first review and will not be merged.
