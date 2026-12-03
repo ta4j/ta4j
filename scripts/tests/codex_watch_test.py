@@ -645,7 +645,10 @@ class CorrectnessWatchTests(unittest.TestCase):
             return []
         return api
 
-    def reconcile(self, api, items, checkpoints=set(), seeds={}, states={}, run=watch.reconcile_candidates):
+    def reconcile(self, api, items, checkpoints=None, seeds=None, states=None, run=watch.reconcile_candidates):
+        checkpoints = set() if checkpoints is None else checkpoints
+        seeds = {} if seeds is None else seeds
+        states = {} if states is None else states
         with patch.object(watch, "api", side_effect=api), patch.object(watch, "rows", return_value=[]), \
              patch.object(watch, "checkpoint_numbers", return_value=checkpoints), \
              patch.object(watch, "seed_data", return_value=seeds), \
