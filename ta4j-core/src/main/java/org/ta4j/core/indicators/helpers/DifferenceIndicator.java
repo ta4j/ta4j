@@ -48,8 +48,8 @@ public class DifferenceIndicator extends CachedIndicator<Num> {
             return NaN;
         }
         Num previous = indicator.getValue(index - 1);
-        Num current = indicator.getValue(index);
-        return current.minus(previous);
+        Num currentValue = indicator.getValue(index);
+        return currentValue.minus(previous);
     }
 
     /** @return {@code 1} */
