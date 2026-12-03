@@ -14,7 +14,7 @@
 ### Changed
 
 - **Depleted and sub-lot accounts keep backtesting**: A dynamic `PositionSizer` result of zero now skips the entry and continues instead of aborting the run. Fixed-amount overloads and exit sizing are unchanged.
-- **Pull request correctness watch**: GitHub PR activity can start fresh Codex reviews with durable per-PR coverage and scoped corrective actions. Maintainers can preview the workflow before activating it.
+- **Pull request correctness watch**: Maintainers can preview the reconciliation queue without running Codex or changing checkpoints. Each pass reserves one of its three slots for the oldest missed merge. The event relay reports whether intake is active, disabled, or limited to a canary; single-PR previews remain available.
 - **Position-specific holding costs in analysis**: `AnalysisCriterion` mark-to-market synthetic positions now use each position's own holding-cost model. Custom `TradingRecord` implementations with position-specific models can therefore see different outputs; plain records are unaffected.
 
 ### Breaking
