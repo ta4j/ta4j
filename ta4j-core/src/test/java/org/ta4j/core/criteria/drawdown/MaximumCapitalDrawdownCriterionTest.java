@@ -24,6 +24,7 @@ import org.ta4j.core.analysis.OpenPositionHandling;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
 import org.ta4j.core.num.DecimalNumFactory;
 import org.ta4j.core.num.DoubleNumFactory;
+import org.ta4j.core.num.Num;
 
 class MaximumCapitalDrawdownCriterionTest {
 
@@ -97,6 +98,24 @@ class MaximumCapitalDrawdownCriterionTest {
 
         assertSame(failure, assertThrows(ArithmeticException.class,
                 () -> new MaximumCapitalDrawdownCriterion(108).calculate(series, record)));
+    }
+
+    @Test
+    void undefinedEntryMarkDoesNotHideTheExitEquity() {
+        BarSeries series = exactSeries(2, 23, 10);
+        Num fillPrice = series.numFactory().numOf(10);
+        Num amount = series.numFactory().numOf(9);
+        BaseTradingRecord record = new BaseTradingRecord(Trade.buyAt(0, fillPrice, amount),
+                Trade.sellAt(1, fillPrice, amount));
+        CommittedCapitalEquity equity = new CommittedCapitalEquity(series, record, 100, EquityCurveMode.MARK_TO_MARKET,
+                OpenPositionHandling.MARK_TO_MARKET);
+
+        assertTrue(equity.getValue(0).isNaN());
+        assertNumEquals(100, equity.getValue(1));
+        assertTrue(new MaximumCapitalDrawdownCriterion(100).calculate(series, record).isNaN());
+        assertNumEquals(0,
+                new MaximumCapitalDrawdownCriterion(100, EquityCurveMode.REALIZED, OpenPositionHandling.IGNORE)
+                        .calculate(series, record));
     }
 
     private static BarSeries exactSeries(int precision, double... prices) {

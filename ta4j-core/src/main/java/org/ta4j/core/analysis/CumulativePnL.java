@@ -9,6 +9,7 @@ import java.util.Objects;
 import java.util.stream.Stream;
 
 import org.ta4j.core.*;
+import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.Num;
 
 /**
@@ -21,7 +22,9 @@ import org.ta4j.core.num.Num;
  * trading costs, position size, and position direction (long or short). Each
  * index in the series represents the total PnL up to that bar. The calculation
  * mode can be configured to mark open positions to market or to only realize
- * PnL at exits.
+ * PnL at exits. If the numeric context cannot compute an interim mark exactly
+ * and does not allow rounding, that sample is undefined; subsequent marks and
+ * realized exits are still calculated independently.
  * </p>
  *
  * @since 0.19
@@ -225,9 +228,16 @@ public final class CumulativePnL implements PerformanceIndicator {
             Num entryCost = entryInWindow ? entry.getCost() : zero;
             long firstMarkIndex = entryInWindow ? entryIndex : (long) seriesBegin + 1L;
             for (long index = firstMarkIndex; index < endIndex; index++) {
-                Num price = barSeries.getBar((int) index).getClosePrice();
-                Num costs = entryCost.plus(priced.holdingCostAt((int) index).minus(basisCost));
-                buffer.add((int) index, positionPnl(price, amount, basisValue, costs, isLong));
+                int markIndex = (int) index;
+                Num price = barSeries.getBar(markIndex).getClosePrice();
+                Num holdingCost = priced.holdingCostAt(markIndex);
+                try {
+                    Num costs = entryCost.plus(holdingCost.minus(basisCost));
+                    buffer.add(markIndex, positionPnl(price, amount, basisValue, costs, isLong));
+                } catch (ArithmeticException e) {
+                    // An undefined mark is local to this slot, not part of realized PnL.
+                    buffer.add(markIndex, NaN.NaN);
+                }
             }
             boolean exited = exit != null && exit.getIndex() <= endIndex;
             Num exitPrice = exited ? exit.getPricePerAsset() : barSeries.getBar(endIndex).getClosePrice();

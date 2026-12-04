@@ -5,9 +5,12 @@ package org.ta4j.core.analysis;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.ta4j.core.TestUtils.assertNumEquals;
 import java.util.ConcurrentModificationException;
 import java.util.List;
+import java.math.MathContext;
+import java.math.RoundingMode;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -41,6 +44,28 @@ public class CumulativePnLTest extends AbstractIndicatorTest<org.ta4j.core.Indic
 
     public CumulativePnLTest(NumFactory numFactory) {
         super(numFactory);
+    }
+
+    @Test
+    void anUnrepresentableEntryMarkDoesNotPoisonTheNextMarkOrRealizedExit() {
+        NumFactory exact = DecimalNumFactory.getInstance(new MathContext(2, RoundingMode.UNNECESSARY));
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(exact).withData(23, 200, 11, 10).build();
+        Num fillPrice = exact.numOf(10);
+        Num amount = exact.numOf(9);
+        BaseTradingRecord record = new BaseTradingRecord(Trade.buyAt(0, fillPrice, amount),
+                Trade.sellAt(3, fillPrice, amount));
+        CumulativePnL marked = new CumulativePnL(series, record, EquityCurveMode.MARK_TO_MARKET);
+
+        assertTrue(marked.getValue(0).isNaN()); // 23 * 9 cannot be represented.
+        assertTrue(marked.getValue(1).isNaN()); // 200 * 9 is exact, but subtracting the basis is not.
+        assertNumEquals(9, marked.getValue(2));
+        assertNumEquals(0, marked.getValue(3));
+
+        CumulativePnL realized = new CumulativePnL(series, record, EquityCurveMode.REALIZED);
+        assertNumEquals(0, realized.getValue(0));
+        assertNumEquals(0, realized.getValue(1));
+        assertNumEquals(0, realized.getValue(2));
+        assertNumEquals(0, realized.getValue(3));
     }
 
     @Test
