@@ -29,6 +29,8 @@
 
 ### Fixed
 
+- `VolumeIndicator` preserves one-bar volumes and recovers rolling totals after overflow, strict decimal rounding failures, or cancellation. Unrepresentable windows return `NaN`.
+
 - **Correctness watch recovers missed merges**: Weekly reconciliation now finds pull requests merged after the watch rollout whose events were all missed, and reviews them. Discovery pages through closed items from a durable watermark on the state branch, so busy weeks cannot hide a merge. Earlier history, closed-unmerged pull requests and the watch's own corrective pull requests stay excluded.
 - **Release badge and changelog ownership**: The README badge follows the latest published GitHub release rather than a prepared candidate. Release preparation moves pending changes into the canonical `release/<version>.md` GitHub release body. Historical changes are archived by version; `CHANGELOG.md` remains the pending change list. The artifact manifest now requires the standard JARs for every declared reactor module rather than relying on a hardcoded module list.
 - **Threshold percentage changes no longer rescan history for every bar (`CF-756`)**: `PercentageChangeIndicator` with a notification threshold and `DifferencePercentageIndicator` reuse the previous replay once it rejoins, so a full pass reads each source bar about once instead of quadratically often. Results are unchanged.
