@@ -24,10 +24,10 @@ import org.ta4j.core.num.Num;
  * can exceed 1 (100%). Unlike {@link MaximumDrawdownCriterion}, this metric
  * accounts for position size against the supplied capital.
  * <p>
- * An empty window returns zero. A nonempty window without a positive peak, or
- * with non-finite equity or an unrepresentable ratio, returns NaN. Equity
- * entering a retained window is its first reference; no discarded peak is
- * assumed.
+ * An empty window or a record without positions returns zero. Otherwise, a
+ * window without a positive peak, or with unrepresentable capital, equity, or
+ * drawdown, returns NaN. Equity entering a retained window is its first
+ * reference; no discarded peak is assumed.
  *
  * @since 0.30.2
  */
@@ -69,8 +69,16 @@ public final class MaximumCapitalDrawdownCriterion extends AbstractEquityCurveSe
      */
     @Override
     public Num calculate(BarSeries series, TradingRecord tradingRecord) {
-        CommittedCapitalEquity equity = new CommittedCapitalEquity(series, tradingRecord, capital, equityCurveMode,
-                openPositionHandling);
+        // The window projector represents a disjoint window as an empty record at
+        // a retained anchor. With no positions there is no drawdown to evaluate.
+        if (tradingRecord.getPositions().isEmpty() && tradingRecord.getOpenPositions().isEmpty()) {
+            Position current = tradingRecord.getCurrentPosition();
+            if (current == null || !current.isOpened()) {
+                return series.numFactory().zero();
+            }
+        }
+        CommittedCapitalEquity equity = CommittedCapitalEquity.forAnalysis(series, tradingRecord, capital,
+                equityCurveMode, openPositionHandling);
         return Drawdown.amount(series, tradingRecord, equity);
     }
 

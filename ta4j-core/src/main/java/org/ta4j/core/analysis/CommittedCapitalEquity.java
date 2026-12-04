@@ -3,6 +3,7 @@
  */
 package org.ta4j.core.analysis;
 
+import java.math.BigDecimal;
 import java.util.Objects;
 import java.util.stream.Stream;
 
@@ -11,6 +12,7 @@ import org.ta4j.core.Position;
 import org.ta4j.core.TradingRecord;
 import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.Num;
+import org.ta4j.core.num.NumFactory;
 
 /**
  * Committed capital plus the net P&amp;L of a trading record in the same
@@ -40,12 +42,60 @@ public final class CommittedCapitalEquity implements PerformanceIndicator {
      */
     public CommittedCapitalEquity(BarSeries series, TradingRecord tradingRecord, Number capital,
             EquityCurveMode equityCurveMode, OpenPositionHandling openPositionHandling) {
-        Num initial = series.numFactory().numOf(Objects.requireNonNull(capital, "capital"));
-        if (!Num.isFinite(initial) || !initial.isPositive()) {
+        this(series, tradingRecord, requireRepresentableCapital(series.numFactory(), capital), equityCurveMode,
+                openPositionHandling);
+    }
+
+    /**
+     * Captures a curve for a criterion that receives its series at evaluation time.
+     * A positive capital that the series cannot represent yields undefined equity
+     * without changing the series precision or rounding policy.
+     *
+     * @param series               the pricing series
+     * @param tradingRecord        the positions and their costs
+     * @param capital              positive committed capital, before series
+     *                             conversion
+     * @param equityCurveMode      whether to include unrealized P&amp;L
+     * @param openPositionHandling how to handle positions still open at the end
+     * @return the captured curve, retaining its bounds even when equity is
+     *         undefined
+     * @throws IllegalArgumentException if the configured capital is not positive
+     * @since 0.30.2
+     */
+    public static CommittedCapitalEquity forAnalysis(BarSeries series, TradingRecord tradingRecord, BigDecimal capital,
+            EquityCurveMode equityCurveMode, OpenPositionHandling openPositionHandling) {
+        if (Objects.requireNonNull(capital, "capital").signum() <= 0) {
             throw new IllegalArgumentException("Capital must be positive and finite");
         }
-        this.capital = initial;
+        NumFactory factory = series.numFactory();
+        Num initial;
+        try {
+            initial = factory.numOf(capital);
+        } catch (ArithmeticException e) {
+            initial = NaN.NaN;
+        }
+        if (!isPositiveFinite(initial)) {
+            initial = NaN.NaN;
+        }
+        return new CommittedCapitalEquity(series, tradingRecord, initial, equityCurveMode, openPositionHandling);
+    }
+
+    private CommittedCapitalEquity(BarSeries series, TradingRecord tradingRecord, Num capital,
+            EquityCurveMode equityCurveMode, OpenPositionHandling openPositionHandling) {
+        this.capital = capital;
         this.pnl = new CumulativePnL(series, tradingRecord, equityCurveMode, openPositionHandling);
+    }
+
+    private static Num requireRepresentableCapital(NumFactory factory, Number capital) {
+        Num initial = factory.numOf(Objects.requireNonNull(capital, "capital"));
+        if (!isPositiveFinite(initial)) {
+            throw new IllegalArgumentException("Capital must be positive and finite");
+        }
+        return initial;
+    }
+
+    private static boolean isPositiveFinite(Num value) {
+        return Num.isFinite(value) && value.isPositive();
     }
 
     /**
@@ -84,6 +134,9 @@ public final class CommittedCapitalEquity implements PerformanceIndicator {
     }
 
     private Num withCapital(Num value) {
+        if (capital.isNaN()) {
+            return NaN.NaN;
+        }
         Num equity;
         try {
             equity = value.plus(capital);
