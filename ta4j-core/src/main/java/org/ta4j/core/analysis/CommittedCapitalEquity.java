@@ -16,7 +16,8 @@ import org.ta4j.core.num.Num;
  * Committed capital plus the net P&amp;L of a trading record in the same
  * monetary unit. Captures the bounds and carried results of
  * {@link CumulativePnL}. This is a fixed-capital performance curve, not a
- * margin or liquidation model.
+ * margin or liquidation model. Equity values that cannot be represented by the
+ * series' numeric arithmetic are returned as {@link NaN#NaN}.
  *
  * @since 0.30.2
  */
@@ -83,7 +84,12 @@ public final class CommittedCapitalEquity implements PerformanceIndicator {
     }
 
     private Num withCapital(Num value) {
-        Num equity = value.plus(capital);
+        Num equity;
+        try {
+            equity = value.plus(capital);
+        } catch (ArithmeticException e) {
+            return NaN.NaN;
+        }
         return Num.isFinite(equity) ? equity : NaN.NaN;
     }
 

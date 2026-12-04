@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.ta4j.core.TestUtils.assertNumEquals;
 
 import java.math.MathContext;
+import java.math.RoundingMode;
 
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -315,6 +316,19 @@ public class MaximumDrawdownCriterionTest extends AbstractCriterionTest {
         assertTrue(equity.getValue(1).isNaN());
         assertTrue(Drawdown.amount(series, record, equity).isNaN());
         assertTrue(Drawdown.amount(series, record, equity, false).isNaN());
+    }
+
+    @Test
+    void unrepresentableEquityInvalidatesBothDrawdownModes() {
+        NumFactory exact = DecimalNumFactory.getInstance(new MathContext(2, RoundingMode.UNNECESSARY));
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(exact).withData(10, 19).build();
+        BaseTradingRecord record = new BaseTradingRecord(Trade.buyAt(0, series), Trade.sellAt(1, series));
+        CommittedCapitalEquity equity = new CommittedCapitalEquity(series, record, 99, EquityCurveMode.MARK_TO_MARKET,
+                OpenPositionHandling.MARK_TO_MARKET);
+
+        assertTrue(new MaximumCapitalDrawdownCriterion(99).calculate(series, record).isNaN());
+        assertTrue(Drawdown.amount(series, record, equity, false).isNaN());
+        assertNumEquals(0, new MaximumCapitalDrawdownCriterion(90).calculate(series, record));
     }
 
     private BarSeries series(double... closes) {
