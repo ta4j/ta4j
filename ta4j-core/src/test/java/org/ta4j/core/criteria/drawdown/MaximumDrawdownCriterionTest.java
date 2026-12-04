@@ -4,19 +4,28 @@
 package org.ta4j.core.criteria.drawdown;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.ta4j.core.TestUtils.assertNumEquals;
 
+import java.math.MathContext;
+
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import org.ta4j.core.AnalysisCriterion;
+import org.ta4j.core.BarSeries;
 import org.ta4j.core.BaseTradingRecord;
 import org.ta4j.core.ConstrainedSeriesSupport;
 import org.ta4j.core.Position;
 import org.ta4j.core.Trade;
+import org.ta4j.core.analysis.AnalysisContext;
+import org.ta4j.core.analysis.AnalysisWindow;
+import org.ta4j.core.analysis.CommittedCapitalEquity;
 import org.ta4j.core.analysis.EquityCurveMode;
 import org.ta4j.core.analysis.OpenPositionHandling;
 import org.ta4j.core.criteria.AbstractCriterionTest;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
+import org.ta4j.core.num.DecimalNumFactory;
 import org.ta4j.core.num.NumFactory;
 
 public class MaximumDrawdownCriterionTest extends AbstractCriterionTest {
@@ -176,5 +185,114 @@ public class MaximumDrawdownCriterionTest extends AbstractCriterionTest {
                 }
             }
         }
+    }
+
+    @Test
+    void sizeChangesCapitalDrawdownButNotPriceDrawdown() {
+        BarSeries series = series(100, 80);
+        BaseTradingRecord unlevered = closed(series, 1);
+        BaseTradingRecord levered = closed(series, 10);
+        MaximumDrawdownCriterion price = new MaximumDrawdownCriterion();
+
+        assertNumEquals(0.20, price.calculate(series, unlevered));
+        assertNumEquals(0.20, price.calculate(series, levered));
+        assertNumEquals(0.20, capitalCriterion().calculate(series, unlevered));
+        assertNumEquals(2.00, capitalCriterion().calculate(series, levered));
+    }
+
+    @Test
+    void drawdownStartsAtTheCarriedEquityBeforeTheFirstRetainedBar() {
+        BarSeries series = series(100, 80, 100, 95, 95);
+        BaseTradingRecord record = new BaseTradingRecord(Trade.buyAt(0, series), Trade.sellAt(1, series),
+                Trade.buyAt(3, numFactory.hundred(), numFactory.one()), Trade.sellAt(4, series));
+        series.setMaximumBarCount(2);
+
+        assertNumEquals(0.0625, capitalCriterion().calculate(series, record));
+    }
+
+    @Test
+    void drawdownIsUndefinedWithoutAPositiveRetainedReference() {
+        BarSeries series = series(100, 80, 100, 90);
+        BaseTradingRecord record = new BaseTradingRecord(Trade.buyAt(0, series, numOf(6)),
+                Trade.sellAt(1, series, numOf(6)), Trade.buyAt(2, series), Trade.sellAt(3, series));
+
+        assertNumEquals(1.30, capitalCriterion().calculate(series, record));
+        series.setMaximumBarCount(2);
+        assertTrue(capitalCriterion().calculate(series, record).isNaN());
+    }
+
+    @Test
+    void recordedFundingIsIncludedOnceAndOnlyWhenAccrued() {
+        BarSeries series = series(100, 100, 100);
+        BaseTradingRecord record = new BaseTradingRecord();
+        record.operate(Trade.buyAt(0, series));
+        record.recordHoldingCost(1, numOf(5));
+        record.recordHoldingCost(2, numOf(-2));
+        record.operate(Trade.sellAt(2, series));
+        CommittedCapitalEquity equity = new CommittedCapitalEquity(series, record, 100, EquityCurveMode.MARK_TO_MARKET,
+                OpenPositionHandling.MARK_TO_MARKET);
+
+        assertNumEquals(100, equity.getValue(0));
+        assertNumEquals(95, equity.getValue(1));
+        assertNumEquals(97, equity.getValue(2));
+        assertNumEquals(0.05, capitalCriterion().calculate(series, record));
+    }
+
+    @Test
+    void boundedAnalysisHonorsOpenSettingsAndDoesNotReadTheLaterExit() {
+        BarSeries series = series(100, 80, 110);
+        BaseTradingRecord record = closed(series, 1);
+        AnalysisWindow window = new AnalysisWindow.BarRange(0, 1);
+        AnalysisContext mark = AnalysisContext.defaults().withOpenPositionHandling(OpenPositionHandling.MARK_TO_MARKET);
+        MaximumCapitalDrawdownCriterion ignore = new MaximumCapitalDrawdownCriterion(100,
+                EquityCurveMode.MARK_TO_MARKET, OpenPositionHandling.IGNORE);
+        MaximumCapitalDrawdownCriterion realized = new MaximumCapitalDrawdownCriterion(100, EquityCurveMode.REALIZED,
+                OpenPositionHandling.MARK_TO_MARKET);
+
+        assertNumEquals(0.20, capitalCriterion().calculate(series, record, window, mark));
+        assertNumEquals(0, capitalCriterion().calculate(series, record, window, AnalysisContext.defaults()));
+        assertNumEquals(0, ignore.calculate(series, record, window, mark));
+        assertNumEquals(0, realized.calculate(series, record, window, mark));
+    }
+
+    @Test
+    void serializesCapitalAndEquitySettings() {
+        BarSeries series = series(100, 80);
+        BaseTradingRecord record = closed(series, 1);
+        AnalysisCriterion original = new MaximumCapitalDrawdownCriterion(200, EquityCurveMode.REALIZED,
+                OpenPositionHandling.IGNORE);
+
+        assertNumEquals(0.10, AnalysisCriterion.fromJson(original.toJson()).calculate(series, record));
+    }
+
+    @Test
+    void validatesCapitalAndReturnsZeroOnAnEmptySeries() {
+        assertThrows(IllegalArgumentException.class, () -> new MaximumCapitalDrawdownCriterion(0));
+        assertThrows(IllegalArgumentException.class,
+                () -> new MaximumCapitalDrawdownCriterion(Double.POSITIVE_INFINITY));
+        assertNumEquals(0, capitalCriterion().calculate(series(), new BaseTradingRecord()));
+    }
+
+    @Test
+    void unlimitedDecimalContextRetainsExactRatiosAndReturnsNaNForRepeatingRatios() {
+        NumFactory exact = DecimalNumFactory.getInstance(MathContext.UNLIMITED);
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(exact).withData(100, 99).build();
+        BaseTradingRecord record = new BaseTradingRecord(Trade.buyAt(0, series), Trade.sellAt(1, series));
+
+        assertNumEquals(0.5, new MaximumCapitalDrawdownCriterion(2).calculate(series, record));
+        assertTrue(new MaximumCapitalDrawdownCriterion(3).calculate(series, record).isNaN());
+    }
+
+    private BarSeries series(double... closes) {
+        return new MockBarSeriesBuilder().withNumFactory(numFactory).withData(closes).build();
+    }
+
+    private BaseTradingRecord closed(BarSeries series, int amount) {
+        return new BaseTradingRecord(Trade.buyAt(0, series, numOf(amount)),
+                Trade.sellAt(series.getEndIndex(), series, numOf(amount)));
+    }
+
+    private MaximumCapitalDrawdownCriterion capitalCriterion() {
+        return new MaximumCapitalDrawdownCriterion(100);
     }
 }

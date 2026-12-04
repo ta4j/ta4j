@@ -223,7 +223,7 @@ public final class CumulativePnL implements PerformanceIndicator {
             Num basisValue = basisPrice.multipliedBy(amount);
             Num basisCost = entryInWindow ? zero : priced.holdingCostAt(seriesBegin);
             Num entryCost = entryInWindow ? entry.getCost() : zero;
-            long firstMarkIndex = (long) Math.max(entryIndex, seriesBegin) + 1L;
+            long firstMarkIndex = entryInWindow ? entryIndex : (long) seriesBegin + 1L;
             for (long index = firstMarkIndex; index < endIndex; index++) {
                 Num price = barSeries.getBar((int) index).getClosePrice();
                 Num costs = entryCost.plus(priced.holdingCostAt((int) index).minus(basisCost));

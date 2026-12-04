@@ -203,6 +203,25 @@ public class CumulativePnLTest extends AbstractIndicatorTest<org.ta4j.core.Indic
     }
 
     @Test
+    public void marksEntryBarAtCloseAndChargesEntryFeeOnce() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(95d, 95d, 95d).build();
+        BaseTradingRecord record = new BaseTradingRecord(TradeType.BUY, new FixedTransactionCostModel(2d),
+                new ZeroCostModel());
+        record.enter(0, numFactory.hundred(), numFactory.one());
+        record.recordHoldingCost(0, numFactory.one());
+        record.exit(2, numFactory.numOf(95d), numFactory.one());
+
+        CumulativePnL marked = new CumulativePnL(series, record, EquityCurveMode.MARK_TO_MARKET);
+        assertNumEquals(-8, marked.getValue(0));
+        assertNumEquals(-8, marked.getValue(1));
+        assertNumEquals(-10, marked.getValue(2));
+
+        CumulativePnL realized = new CumulativePnL(series, record, EquityCurveMode.REALIZED);
+        assertNumEquals(0, realized.getValue(0));
+        assertNumEquals(-10, realized.getValue(2));
+    }
+
+    @Test
     public void sizedPnlDeductsWholeTradeFeesWithoutPerUnitRounding() {
         BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(100d, 101d).build();
         var fees = new FixedTransactionCostModel(1d);
