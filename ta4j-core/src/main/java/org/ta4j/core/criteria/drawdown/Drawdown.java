@@ -67,7 +67,8 @@ public final class Drawdown {
      * @param curve         the equity curve to scan
      * @param relative      {@code true} to express drawdown relative to the peak,
      *                      {@code false} for absolute terms
-     * @return the maximum drawdown amount
+     * @return the maximum drawdown amount, or NaN if a committed-capital sample is
+     *         undefined
      *
      * @since 0.19
      */
@@ -103,7 +104,8 @@ public final class Drawdown {
         var peak = zero;
         var maxDrawdown = zero;
         var maxLength = 0;
-        boolean requiresPositivePeak = relative && curve instanceof CommittedCapitalEquity;
+        boolean committedCapital = curve instanceof CommittedCapitalEquity;
+        boolean requiresPositivePeak = relative && committedCapital;
 
         int begin;
         int end;
@@ -142,13 +144,13 @@ public final class Drawdown {
                         : curve.getValue(begin - 1);
                 peakIndex = begin - 1;
             }
-            if (requiresPositivePeak && !Num.isFinite(peak)) {
+            if (committedCapital && !Num.isFinite(peak)) {
                 return new Scan(NaN.NaN, 0);
             }
             for (long i = begin; i <= end; i++) {
                 int index = (int) i;
                 Num value = curve.getValue(index);
-                if (requiresPositivePeak && !Num.isFinite(value)) {
+                if (committedCapital && !Num.isFinite(value)) {
                     return new Scan(NaN.NaN, 0);
                 }
                 // A first slot level with the baseline is the peak itself: no move preceded it.
@@ -163,12 +165,12 @@ public final class Drawdown {
                 try {
                     drop = relative ? peak.minus(value).dividedBy(peak) : peak.minus(value);
                 } catch (ArithmeticException ex) {
-                    if (!requiresPositivePeak) {
+                    if (!committedCapital) {
                         throw ex;
                     }
                     return new Scan(NaN.NaN, 0);
                 }
-                if (requiresPositivePeak && !Num.isFinite(drop)) {
+                if (committedCapital && !Num.isFinite(drop)) {
                     return new Scan(NaN.NaN, 0);
                 }
                 if (drop.isGreaterThan(maxDrawdown)) {

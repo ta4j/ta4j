@@ -21,11 +21,13 @@ import org.ta4j.core.Trade;
 import org.ta4j.core.analysis.AnalysisContext;
 import org.ta4j.core.analysis.AnalysisWindow;
 import org.ta4j.core.analysis.CommittedCapitalEquity;
+import org.ta4j.core.analysis.CumulativePnL;
 import org.ta4j.core.analysis.EquityCurveMode;
 import org.ta4j.core.analysis.OpenPositionHandling;
 import org.ta4j.core.criteria.AbstractCriterionTest;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
 import org.ta4j.core.num.DecimalNumFactory;
+import org.ta4j.core.num.DoubleNumFactory;
 import org.ta4j.core.num.NumFactory;
 
 public class MaximumDrawdownCriterionTest extends AbstractCriterionTest {
@@ -219,6 +221,9 @@ public class MaximumDrawdownCriterionTest extends AbstractCriterionTest {
         assertNumEquals(1.30, capitalCriterion().calculate(series, record));
         series.setMaximumBarCount(2);
         assertTrue(capitalCriterion().calculate(series, record).isNaN());
+        CommittedCapitalEquity equity = new CommittedCapitalEquity(series, record, 100, EquityCurveMode.MARK_TO_MARKET,
+                OpenPositionHandling.MARK_TO_MARKET);
+        assertNumEquals(10, Drawdown.amount(series, record, equity, false));
     }
 
     @Test
@@ -281,6 +286,35 @@ public class MaximumDrawdownCriterionTest extends AbstractCriterionTest {
 
         assertNumEquals(0.5, new MaximumCapitalDrawdownCriterion(2).calculate(series, record));
         assertTrue(new MaximumCapitalDrawdownCriterion(3).calculate(series, record).isNaN());
+    }
+
+    @Test
+    void capitalCurveReanchorsPrunedReadsWithoutChangingRawPnL() {
+        BarSeries series = series(100, 110, 100, 100);
+        BaseTradingRecord record = new BaseTradingRecord(Trade.buyAt(0, series), Trade.sellAt(1, series));
+        series.setMaximumBarCount(2);
+        CumulativePnL pnl = new CumulativePnL(series, record);
+        CommittedCapitalEquity equity = new CommittedCapitalEquity(series, record, 100, EquityCurveMode.MARK_TO_MARKET,
+                OpenPositionHandling.MARK_TO_MARKET);
+
+        assertNumEquals(0, pnl.getValue(0));
+        assertNumEquals(110, equity.getValue(2));
+        assertNumEquals(110, equity.getValue(0));
+        assertNumEquals(100, equity.getValue(-1));
+    }
+
+    @Test
+    void nonFiniteCapitalEquityInvalidatesBothDrawdownModes() {
+        NumFactory doubles = DoubleNumFactory.getInstance();
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(doubles).withData(1, 1).build();
+        BaseTradingRecord record = new BaseTradingRecord(Trade.buyAt(0, series),
+                Trade.sellAt(1, doubles.numOf(Double.MAX_VALUE), doubles.one()));
+        CommittedCapitalEquity equity = new CommittedCapitalEquity(series, record, Double.MAX_VALUE,
+                EquityCurveMode.MARK_TO_MARKET, OpenPositionHandling.MARK_TO_MARKET);
+
+        assertTrue(equity.getValue(1).isNaN());
+        assertTrue(Drawdown.amount(series, record, equity).isNaN());
+        assertTrue(Drawdown.amount(series, record, equity, false).isNaN());
     }
 
     private BarSeries series(double... closes) {

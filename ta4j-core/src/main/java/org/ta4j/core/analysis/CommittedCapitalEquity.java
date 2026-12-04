@@ -49,12 +49,17 @@ public final class CommittedCapitalEquity implements PerformanceIndicator {
 
     /**
      * {@inheritDoc}
-     * 
+     * <p>
+     * Nonnegative indices before a nonempty captured window read its first retained
+     * equity value. This does not change the entering baseline.
+     *
      * @since 0.30.2
      */
     @Override
     public Num getValue(int index) {
-        return withCapital(pnl.getValue(index));
+        int begin = pnl.getBeginIndex();
+        int effectiveIndex = index >= 0 && index < begin && begin <= pnl.getEndIndex() ? begin : index;
+        return withCapital(pnl.getValue(effectiveIndex));
     }
 
     /**
