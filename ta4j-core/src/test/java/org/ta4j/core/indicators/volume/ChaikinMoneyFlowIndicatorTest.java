@@ -3,13 +3,28 @@
  */
 package org.ta4j.core.indicators.volume;
 
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.ta4j.core.TestUtils.assertNumEquals;
 
 import org.junit.jupiter.api.Test;
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
+import org.ta4j.core.num.DoubleNumFactory;
+import org.ta4j.core.num.NaN;
 
 public class ChaikinMoneyFlowIndicatorTest {
+
+    @Test
+    public void recoversAfterVolumeDenominatorOverflows() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(DoubleNumFactory.getInstance()).build();
+        for (double volume : new double[] { 1e308, 1e308, 1, 1 }) {
+            series.barBuilder().lowPrice(0).highPrice(4).closePrice(3).volume(volume).amount(0).add();
+        }
+        ChaikinMoneyFlowIndicator cmf = new ChaikinMoneyFlowIndicator(series, 2);
+        assertSame(NaN.NaN, cmf.getValue(1));
+        assertNumEquals(0.5, cmf.getValue(2));
+        assertNumEquals(0.5, cmf.getValue(3));
+    }
 
     @Test
     public void getValue() {
