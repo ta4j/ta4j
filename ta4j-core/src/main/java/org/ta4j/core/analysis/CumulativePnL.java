@@ -22,9 +22,9 @@ import org.ta4j.core.num.Num;
  * trading costs, position size, and position direction (long or short). Each
  * index in the series represents the total PnL up to that bar. The calculation
  * mode can be configured to mark open positions to market or to only realize
- * PnL at exits. If the numeric context cannot compute an interim mark exactly
- * and does not allow rounding, that sample is undefined; subsequent marks and
- * realized exits are still calculated independently.
+ * PnL at exits. Unrepresentable arithmetic yields NaN for the affected values.
+ * Interim and terminal marks do not become realized PnL. An undefined realized
+ * contribution, by contrast, remains undefined wherever it is carried.
  * </p>
  *
  * @since 0.19
@@ -213,8 +213,7 @@ public final class CumulativePnL implements PerformanceIndicator {
             if (exit == null || !captured.carriesBeforeWindow(position)) {
                 return;
             }
-            Num costs = entry.getCost().plus(exit.getCost()).plus(priced.holdingCost());
-            Num deltaExit = positionPnl(exit.getPricePerAsset(), exit.getAmount(), entry.getValue(), costs, isLong);
+            Num deltaExit = realizedPnl(entry, exit, priced.holdingCost(), isLong);
             buffer.addRange(seriesBegin, lastCapturedIndex, deltaExit);
             buffer.addBaseline(deltaExit);
             return;
@@ -223,43 +222,64 @@ public final class CumulativePnL implements PerformanceIndicator {
         if (equityCurveMode == EquityCurveMode.MARK_TO_MARKET) {
             boolean entryInWindow = entryIndex >= seriesBegin;
             Num basisPrice = entryInWindow ? entry.getPricePerAsset() : barSeries.getBar(seriesBegin).getClosePrice();
-            Num basisValue = basisPrice.multipliedBy(amount);
+            Num basisValue = tradeValue(basisPrice, amount);
             Num basisCost = entryInWindow ? zero : priced.holdingCostAt(seriesBegin);
             Num entryCost = entryInWindow ? entry.getCost() : zero;
             long firstMarkIndex = entryInWindow ? entryIndex : (long) seriesBegin + 1L;
             for (long index = firstMarkIndex; index < endIndex; index++) {
                 int markIndex = (int) index;
                 Num price = barSeries.getBar(markIndex).getClosePrice();
-                Num holdingCost = priced.holdingCostAt(markIndex);
-                try {
-                    Num costs = entryCost.plus(holdingCost.minus(basisCost));
-                    buffer.add(markIndex, positionPnl(price, amount, basisValue, costs, isLong));
-                } catch (ArithmeticException e) {
-                    // An undefined mark is local to this slot, not part of realized PnL.
-                    buffer.add(markIndex, NaN.NaN);
-                }
+                Num delta = positionPnl(price, amount, basisValue, entryCost, null, priced.holdingCostAt(markIndex),
+                        basisCost, isLong);
+                buffer.add(markIndex, delta);
             }
             boolean exited = exit != null && exit.getIndex() <= endIndex;
             Num exitPrice = exited ? exit.getPricePerAsset() : barSeries.getBar(endIndex).getClosePrice();
             Num exitAmount = exited ? exit.getAmount() : amount;
             Num exitCost = exited ? exit.getCost() : zero;
-            Num costs = entryCost.plus(exitCost).plus(priced.holdingCost().minus(basisCost));
-            Num deltaExit = positionPnl(exitPrice, exitAmount, basisValue, costs, isLong);
-            buffer.addRange(endIndex, captured.bufferEndIndex(), deltaExit);
+            Num terminal = positionPnl(exitPrice, exitAmount, basisValue, entryCost, exitCost, priced.holdingCost(),
+                    basisCost, isLong);
+            buffer.addRange(endIndex, captured.bufferEndIndex(), terminal);
             return;
         }
 
         if (exit != null && endIndex >= exit.getIndex()) {
-            Num costs = entry.getCost().plus(exit.getCost()).plus(priced.holdingCost());
-            Num deltaExit = positionPnl(exit.getPricePerAsset(), exit.getAmount(), entry.getValue(), costs, isLong);
+            Num deltaExit = realizedPnl(entry, exit, priced.holdingCost(), isLong);
             buffer.addRange(exit.getIndex(), captured.bufferEndIndex(), deltaExit);
         }
     }
 
-    private static Num positionPnl(Num price, Num amount, Num basisValue, Num costs, boolean isLong) {
-        Num markValue = price.multipliedBy(amount);
-        Num priceChange = isLong ? markValue.minus(basisValue) : basisValue.minus(markValue);
-        return priceChange.minus(costs);
+    private static Num realizedPnl(Trade entry, Trade exit, Num holdingCost, boolean isLong) {
+        Num basisValue = tradeValue(entry.getPricePerAsset(), entry.getAmount());
+        return positionPnl(exit.getPricePerAsset(), exit.getAmount(), basisValue, entry.getCost(), exit.getCost(),
+                holdingCost, null, isLong);
+    }
+
+    private static Num tradeValue(Num price, Num amount) {
+        try {
+            return price.multipliedBy(amount);
+        } catch (ArithmeticException e) {
+            return NaN.NaN;
+        }
+    }
+
+    private static Num positionPnl(Num price, Num amount, Num basisValue, Num entryCost, Num exitCost, Num holdingCost,
+            Num basisCost, boolean isLong) {
+        if (!Num.isFinite(basisValue)) {
+            return NaN.NaN;
+        }
+        try {
+            // Absent adjustments are omitted to preserve the existing numeric context.
+            Num transactionCost = exitCost == null ? entryCost : entryCost.plus(exitCost);
+            Num effectiveHoldingCost = basisCost == null ? holdingCost : holdingCost.minus(basisCost);
+            Num costs = transactionCost.plus(effectiveHoldingCost);
+            Num markValue = price.multipliedBy(amount);
+            Num priceChange = isLong ? markValue.minus(basisValue) : basisValue.minus(markValue);
+            Num pnl = priceChange.minus(costs);
+            return Num.isFinite(pnl) ? pnl : NaN.NaN;
+        } catch (ArithmeticException e) {
+            return NaN.NaN;
+        }
     }
 
     /**

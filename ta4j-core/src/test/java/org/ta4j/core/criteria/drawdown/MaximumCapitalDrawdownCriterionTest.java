@@ -19,6 +19,7 @@ import org.ta4j.core.Trade;
 import org.ta4j.core.analysis.AnalysisContext;
 import org.ta4j.core.analysis.AnalysisWindow;
 import org.ta4j.core.analysis.CommittedCapitalEquity;
+import org.ta4j.core.analysis.CumulativePnL;
 import org.ta4j.core.analysis.EquityCurveMode;
 import org.ta4j.core.analysis.OpenPositionHandling;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
@@ -116,6 +117,27 @@ class MaximumCapitalDrawdownCriterionTest {
         assertNumEquals(0,
                 new MaximumCapitalDrawdownCriterion(100, EquityCurveMode.REALIZED, OpenPositionHandling.IGNORE)
                         .calculate(series, record));
+    }
+
+    @Test
+    void terminalOpenMarkHasTheSameArithmeticContractAsAnInterimMark() {
+        for (BarSeries series : new BarSeries[] { exactSeries(2, 10, 23), exactSeries(2, 10, 23, 11) }) {
+            Num fill = series.numFactory().numOf(10);
+            Num amount = series.numFactory().numOf(9);
+            BaseTradingRecord record = new BaseTradingRecord(Trade.buyAt(0, fill, amount));
+            CumulativePnL pnl = new CumulativePnL(series, record);
+            CommittedCapitalEquity equity = new CommittedCapitalEquity(series, record, 90,
+                    EquityCurveMode.MARK_TO_MARKET, OpenPositionHandling.MARK_TO_MARKET);
+            assertNumEquals(0, pnl.getValue(0));
+            assertTrue(pnl.getValue(1).isNaN());
+            assertNumEquals(90, equity.getValue(0));
+            assertTrue(equity.getValue(1).isNaN());
+            assertTrue(new MaximumCapitalDrawdownCriterion(90).calculate(series, record).isNaN());
+            if (series.getEndIndex() == 2) {
+                assertNumEquals(9, pnl.getValue(2));
+                assertNumEquals(99, equity.getValue(2));
+            }
+        }
     }
 
     private static BarSeries exactSeries(int precision, double... prices) {

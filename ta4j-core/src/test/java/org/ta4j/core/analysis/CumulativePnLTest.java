@@ -69,6 +69,65 @@ public class CumulativePnLTest extends AbstractIndicatorTest<org.ta4j.core.Indic
     }
 
     @Test
+    void undefinedRealizedPnlRemainsUndefinedWhenCarriedAcrossPruning() {
+        NumFactory exact = DecimalNumFactory.getInstance(new MathContext(2, RoundingMode.UNNECESSARY));
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(exact).withData(10, 23, 11).build();
+        BaseTradingRecord record = new BaseTradingRecord(Trade.buyAt(0, series, exact.numOf(9)),
+                Trade.sellAt(1, series, exact.numOf(9)));
+
+        CumulativePnL realized = new CumulativePnL(series, record, EquityCurveMode.REALIZED);
+        assertNumEquals(0, realized.getValue(0));
+        assertTrue(realized.getValue(1).isNaN());
+        assertTrue(realized.getValue(2).isNaN());
+
+        series.setMaximumBarCount(1);
+        CumulativePnL pruned = new CumulativePnL(series, record);
+        assertTrue(pruned.getBaselineValue().isNaN());
+        assertTrue(pruned.getValue(2).isNaN());
+    }
+
+    @Test
+    void realizedSumsAreGuardedInTheRetainedSlotsAndCarriedBaseline() {
+        NumFactory exact = DecimalNumFactory.getInstance(new MathContext(2, RoundingMode.UNNECESSARY));
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(exact).withData(10, 90, 10, 37, 11).build();
+        BaseTradingRecord record = new BaseTradingRecord(Trade.buyAt(0, series), Trade.sellAt(1, series),
+                Trade.buyAt(2, series), Trade.sellAt(3, series));
+
+        CumulativePnL realized = new CumulativePnL(series, record, EquityCurveMode.REALIZED);
+        assertNumEquals(80, realized.getValue(1));
+        assertNumEquals(80, realized.getValue(2));
+        assertTrue(realized.getValue(3).isNaN());
+        assertTrue(realized.getValue(4).isNaN());
+
+        series.setMaximumBarCount(3);
+        CumulativePnL prunedOnce = new CumulativePnL(series, record, EquityCurveMode.REALIZED);
+        assertNumEquals(80, prunedOnce.getBaselineValue());
+        assertNumEquals(80, prunedOnce.getValue(2));
+        assertTrue(prunedOnce.getValue(3).isNaN());
+
+        series.setMaximumBarCount(1);
+        CumulativePnL prunedTwice = new CumulativePnL(series, record, EquityCurveMode.REALIZED);
+        assertTrue(prunedTwice.getBaselineValue().isNaN());
+        assertTrue(prunedTwice.getValue(4).isNaN());
+    }
+
+    @Test
+    void anUnrepresentableRebasingValueDoesNotThrowOrCreateRealizedPnl() {
+        NumFactory exact = DecimalNumFactory.getInstance(new MathContext(2, RoundingMode.UNNECESSARY));
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(exact).withData(10, 23, 11).build();
+        BaseTradingRecord record = new BaseTradingRecord(Trade.buyAt(0, series, exact.numOf(9)));
+        series.setMaximumBarCount(2);
+
+        CumulativePnL marked = new CumulativePnL(series, record);
+        assertNumEquals(0, marked.getBaselineValue());
+        assertNumEquals(0, marked.getValue(1));
+        assertTrue(marked.getValue(2).isNaN());
+
+        CumulativePnL realized = new CumulativePnL(series, record, EquityCurveMode.REALIZED);
+        assertNumEquals(0, realized.getValue(2));
+    }
+
+    @Test
     public void capturesRollingWindowUnderOneReadLease() {
         AtomicBoolean appendBeforeLock = new AtomicBoolean();
         ConcurrentBarSeries series = ConstrainedSeriesSupport.rollingSeriesWithAppendBeforeReadLock(numFactory,
