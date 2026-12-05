@@ -28,6 +28,7 @@ import org.ta4j.core.mocks.MockBarSeriesBuilder;
 import org.ta4j.core.num.DoubleNumFactory;
 import org.ta4j.core.mocks.MockBarBuilder;
 import org.ta4j.core.num.DecimalNumFactory;
+import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.Num;
 import org.ta4j.core.num.NumFactory;
 
@@ -733,5 +734,59 @@ public class ProcessCapabilityCriterionTest extends AbstractCriterionTest {
                 tradingRecord);
 
         assertTrue(Num.isFinite(capability));
+    }
+
+    private static final NumFactory UNLIMITED = DecimalNumFactory.getInstance(MathContext.UNLIMITED);
+
+    @Test
+    public void unlimitedDecimalComputesExactCpkInEitherPositionOrder() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(UNLIMITED).withData(1, 1, 1, 3).build();
+        TradingRecord record = new BaseTradingRecord(Trade.buyAt(0, series), Trade.sellAt(1, series),
+                Trade.buyAt(2, series), Trade.sellAt(3, series));
+        BarSeries reversedSeries = new MockBarSeriesBuilder().withNumFactory(UNLIMITED).withData(1, 3, 1, 1).build();
+        TradingRecord reversedRecord = new BaseTradingRecord(Trade.buyAt(0, reversedSeries),
+                Trade.sellAt(1, reversedSeries), Trade.buyAt(2, reversedSeries), Trade.sellAt(3, reversedSeries));
+
+        // Gross returns [1, 3]: mean 2, sigma 1.
+        assertExactCpk("1", new ProcessCapabilityCriterion(-1).calculate(series, record));
+        assertExactCpk("1", new ProcessCapabilityCriterion(-1).calculate(reversedSeries, reversedRecord));
+        assertExactCpk("0.5", new ProcessCapabilityCriterion(-1, 3.5).calculate(series, record));
+    }
+
+    @Test
+    public void unlimitedDecimalZeroVarianceScoresZero() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(UNLIMITED).withData(3, 3, 3, 3).build();
+        TradingRecord record = new BaseTradingRecord(Trade.buyAt(0, series), Trade.sellAt(1, series),
+                Trade.buyAt(2, series), Trade.sellAt(3, series));
+
+        assertExactCpk("0", new ProcessCapabilityCriterion(-1).calculate(series, record));
+    }
+
+    @Test
+    @Timeout(value = 10, unit = TimeUnit.SECONDS)
+    public void unlimitedDecimalNonTerminatingCpkIsNaN() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(UNLIMITED).withData(1, 1, 1, 3).build();
+        TradingRecord record = new BaseTradingRecord(Trade.buyAt(0, series), Trade.sellAt(1, series),
+                Trade.buyAt(2, series), Trade.sellAt(3, series));
+        BarSeries threeReturns = new MockBarSeriesBuilder().withNumFactory(UNLIMITED)
+                .withData(1, 1, 1, 2, 1, 3)
+                .build();
+        TradingRecord threeReturnRecord = new BaseTradingRecord(Trade.buyAt(0, threeReturns),
+                Trade.sellAt(1, threeReturns), Trade.buyAt(2, threeReturns), Trade.sellAt(3, threeReturns),
+                Trade.buyAt(4, threeReturns), Trade.sellAt(5, threeReturns));
+        BarSeries shortSeries = new MockBarSeriesBuilder().withNumFactory(UNLIMITED).withData(1, 1, 3, 1).build();
+        TradingRecord shortRecord = new BaseTradingRecord(Trade.buyAt(0, shortSeries), Trade.sellAt(1, shortSeries),
+                Trade.sellAt(2, shortSeries), Trade.buyAt(3, shortSeries));
+
+        // 2/3, an irrational sqrt(2/3) sigma, a 1/3 short price ratio, and an
+        // exact operand span beyond the digit budget.
+        assertEquals(NaN.NaN, new ProcessCapabilityCriterion(0).calculate(series, record));
+        assertEquals(NaN.NaN, new ProcessCapabilityCriterion(0).calculate(threeReturns, threeReturnRecord));
+        assertEquals(NaN.NaN, new ProcessCapabilityCriterion(0).calculate(shortSeries, shortRecord));
+        assertEquals(NaN.NaN, new ProcessCapabilityCriterion(new BigDecimal("1e-999999999")).calculate(series, record));
+    }
+
+    private static void assertExactCpk(String expected, Num cpk) {
+        assertEquals(0, new BigDecimal(expected).compareTo(cpk.bigDecimalValue()), cpk::toString);
     }
 }

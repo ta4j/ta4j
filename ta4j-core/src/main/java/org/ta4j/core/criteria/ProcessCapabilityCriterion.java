@@ -4,6 +4,7 @@
 package org.ta4j.core.criteria;
 
 import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.math.MathContext;
 import java.util.ArrayList;
 import java.util.List;
@@ -16,6 +17,7 @@ import org.ta4j.core.TradingRecord;
 import org.ta4j.core.criteria.pnl.GrossReturnCriterion;
 import org.ta4j.core.num.Num;
 import org.ta4j.core.num.DecimalNum;
+import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.NumFactory;
 
 /**
@@ -61,6 +63,15 @@ import org.ta4j.core.num.NumFactory;
  * only marginally beyond the representation range or the rounding gap still
  * scores its full positive capability instead of collapsing to zero.
  *
+ * <p>
+ * An unlimited-precision {@code DecimalNum} series computes Cpk exactly as
+ * {@code (sum - n * LSL) / (3 * sqrt(n * sumOfSquares - sum^2))} (and the
+ * mirrored upper side), so no intermediate such as a normalized mean has to
+ * terminate. Gross returns [1, 3] with an LSL of -1 score exactly 1. Cpk is
+ * {@code NaN} when it is not a terminating decimal (for example 2/3 or an
+ * irrational root), when a gross return does not terminate, or when the exact
+ * operands would span more than 10,000 digits.
+ *
  * @since 0.24.2
  */
 public class ProcessCapabilityCriterion extends AbstractAnalysisCriterion {
@@ -70,6 +81,13 @@ public class ProcessCapabilityCriterion extends AbstractAnalysisCriterion {
      * cancellation of realistic ratios while bounding adversarial exponent gaps.
      */
     private static final int CANCELLATION_PRECISION = 10_000;
+
+    private static final int EXACT_DIGIT_LIMIT = 10_000;
+
+    // Keeps squared and quotient scales inside int range.
+    private static final long EXACT_SCALE_LIMIT = Integer.MAX_VALUE / 4;
+
+    private static final BigDecimal THREE = BigDecimal.valueOf(3);
 
     private final BigDecimal lsl;
     private final BigDecimal usl;
@@ -151,6 +169,9 @@ public class ProcessCapabilityCriterion extends AbstractAnalysisCriterion {
     @Override
     public Num calculate(BarSeries series, TradingRecord tradingRecord) {
         NumFactory factory = series.numFactory();
+        if (factory.one() instanceof DecimalNum decimalOne && decimalOne.getMathContext().getPrecision() == 0) {
+            return calculateExactCpk(series, tradingRecord, factory);
+        }
         List<Num> values = new ArrayList<>();
         for (Position position : tradingRecord.getContainedPositions(series)) {
             if (!position.isClosed()) {
@@ -400,6 +421,96 @@ public class ProcessCapabilityCriterion extends AbstractAnalysisCriterion {
         }
         BigDecimal upperCapability = centeredUsl.subtract(mean, context).divide(threeSigma, context);
         return factory.numOf(lowerCapability.min(upperCapability));
+    }
+
+    private Num calculateExactCpk(BarSeries series, TradingRecord tradingRecord, NumFactory factory) {
+        List<BigDecimal> returns = new ArrayList<>();
+        for (Position position : tradingRecord.getContainedPositions(series)) {
+            if (!position.isClosed()) {
+                continue;
+            }
+            Num entryPrice = position.getEntry().getPricePerAsset(series);
+            Num exitPrice = position.getExit().getPricePerAsset(series);
+            if (!Num.isFinite(entryPrice) || !Num.isFinite(exitPrice) || entryPrice.isZero()) {
+                return factory.zero();
+            }
+            BigDecimal entry = entryPrice.bigDecimalValue();
+            BigDecimal exit = exitPrice.bigDecimalValue();
+            if (!withinExactBudget(List.of(entry, exit))) {
+                return NaN.NaN;
+            }
+            BigDecimal ratio = exactQuotient(exit, entry);
+            if (ratio == null) {
+                return NaN.NaN;
+            }
+            returns.add(position.getEntry().isBuy() ? ratio : BigDecimal.TWO.subtract(ratio));
+        }
+        if (returns.isEmpty()) {
+            return factory.zero();
+        }
+        List<BigDecimal> operands = new ArrayList<>(returns);
+        operands.add(lsl);
+        if (usl != null) {
+            operands.add(usl);
+        }
+        if (!withinExactBudget(operands)) {
+            return NaN.NaN;
+        }
+        BigDecimal count = BigDecimal.valueOf(returns.size());
+        BigDecimal sum = BigDecimal.ZERO;
+        BigDecimal sumOfSquares = BigDecimal.ZERO;
+        for (BigDecimal value : returns) {
+            sum = sum.add(value);
+            sumOfSquares = sumOfSquares.add(value.multiply(value));
+        }
+        BigDecimal scaledVariance = count.multiply(sumOfSquares).subtract(sum.multiply(sum));
+        if (scaledVariance.signum() == 0) {
+            return factory.zero();
+        }
+        BigDecimal distance = sum.subtract(count.multiply(lsl));
+        if (usl != null) {
+            distance = distance.min(count.multiply(usl).subtract(sum));
+        }
+        if (distance.signum() == 0) {
+            return factory.zero();
+        }
+        BigDecimal root = exactSqrt(scaledVariance);
+        BigDecimal cpk = root == null ? null : exactQuotient(distance, root.multiply(THREE));
+        return cpk == null ? NaN.NaN : factory.numOf(cpk);
+    }
+
+    private static boolean withinExactBudget(List<BigDecimal> operands) {
+        long mostSignificant = Long.MIN_VALUE;
+        long leastSignificant = Long.MAX_VALUE;
+        for (BigDecimal operand : operands) {
+            long scale = operand.scale();
+            if (Math.abs(scale) > EXACT_SCALE_LIMIT) {
+                return false;
+            }
+            mostSignificant = Math.max(mostSignificant, operand.precision() - scale);
+            leastSignificant = Math.min(leastSignificant, -scale);
+        }
+        return mostSignificant - leastSignificant <= EXACT_DIGIT_LIMIT;
+    }
+
+    private static BigDecimal exactQuotient(BigDecimal dividend, BigDecimal divisor) {
+        try {
+            return dividend.divide(divisor);
+        } catch (ArithmeticException nonTerminating) {
+            return null;
+        }
+    }
+
+    private static BigDecimal exactSqrt(BigDecimal value) {
+        BigDecimal stripped = value.stripTrailingZeros();
+        BigInteger unscaled = stripped.unscaledValue();
+        int scale = stripped.scale();
+        if ((scale & 1) != 0) {
+            unscaled = unscaled.multiply(BigInteger.TEN);
+            scale++;
+        }
+        BigInteger root = unscaled.sqrt();
+        return root.multiply(root).equals(unscaled) ? new BigDecimal(root, scale / 2) : null;
     }
 
     private static Num scaledDistance(BigDecimal rawDistance, Num deviationScale, Num threeScaledSigma,
