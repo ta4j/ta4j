@@ -3,6 +3,7 @@
 
 import argparse
 import base64
+from datetime import datetime, timedelta, timezone
 import hashlib
 from html import escape
 import io
@@ -18,6 +19,10 @@ REPO = "ta4j/ta4j"
 RELAY = ".github/workflows/codex-watch-events.yml"
 STATE = "automation/codex-watch-state"
 FIX_PREFIX = "automation/codex-watch-fixes/"
+DISCOVERY = "discovery.json"
+ROLLOUT = "2026-12-02T00:57:53Z"
+DISCOVERY_PAGES = 20
+DISCOVERY_LAG = timedelta(days=1)
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 ROOT = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+){0,9}\Z")
 JAVA = re.compile(r"ta4j-(?:core|examples)/src/(?:main|test)/java/(?:[A-Za-z0-9_]+/)*[A-Za-z0-9_]+\.java\Z")
@@ -201,13 +206,16 @@ def create_ref(branch, start):
 
 def save_state(number, record, canary=False):
     path = state_path(number, canary)
+    since = discovery_watermark(number) if record.get("state") == "merged" and not canary else None
     if not ref(STATE):
         create_ref(STATE, ref("master"))
     for attempt in range(5):
         cursor = ref(STATE)
+        files = {path: json.dumps(record, separators=(",", ":"), sort_keys=True) + "\n"}
+        if since and since > discovery_since(cursor):
+            files[DISCOVERY] = json.dumps({"since": since}) + "\n"
         try:
-            graph_commit(STATE, cursor, f"Checkpoint ta4j PR #{number}",
-                         {path: json.dumps(record, separators=(",", ":"), sort_keys=True) + "\n"})
+            graph_commit(STATE, cursor, f"Checkpoint ta4j PR #{number}", files)
             return
         except SignatureError:
             raise
@@ -274,6 +282,41 @@ def checkpoint_numbers():
             if entry["type"] == "blob" and re.fullmatch(r"[1-9][0-9]*\.json", entry["path"])}
 
 
+def discovery_since(branch=None):
+    branch = branch or ref(STATE)
+    data = file_at(DISCOVERY, branch, missing=True) if branch else None
+    return max(json.loads(data)["since"], ROLLOUT) if data else ROLLOUT
+
+
+def discoverable(item):
+    return bool(item.get("merged_at")) and item["merged_at"] >= ROLLOUT
+
+
+def merged_backlog(since, checkpointed):
+    """Eligible merged PRs updated since the watermark that still lack a checkpoint, by last update."""
+    found = {}
+    for page in range(1, DISCOVERY_PAGES + 1):
+        batch = api("issues?" + urlencode({"state": "closed", "since": since, "sort": "updated",
+                                           "direction": "desc", "per_page": 100, "page": page}))
+        for issue in batch:
+            if (discoverable(issue.get("pull_request") or {}) and issue["number"] not in checkpointed
+                    and ((issue.get("user") or {}).get("login") != "github-actions[bot]"
+                         or correction_source(pr(issue["number"])) is None)):
+                found[issue["number"]] = issue["updated_at"]
+        if len(batch) < 100:
+            return found
+    raise GitHubError("Merged pull request discovery exceeded its page budget")
+
+
+def discovery_watermark(published):
+    try:
+        backlog = merged_backlog(discovery_since(), checkpoint_numbers() | {published})
+    except GitHubError:
+        return None
+    oldest = min([datetime.now(timezone.utc), *map(datetime.fromisoformat, backlog.values())])
+    return (oldest - DISCOVERY_LAG).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def tracked_corrections(state):
     return any("fix" in routes and state.get("dispositions", {}).get(root) == "open"
                for root, routes in state.get("links", {}).items())
@@ -285,8 +328,10 @@ def reconcile_candidates():
     open_prs = rows("pulls?state=open&per_page=100")
     items = {item["number"]: facts(item) for item in recent + open_prs}
     seed_numbers = set(map(int, seeds))
+    checkpointed = checkpoint_numbers()
+    backlog = merged_backlog(discovery_since(), checkpointed)
     extra_states = {}
-    for number in (seed_numbers | checkpoint_numbers()) - items.keys():
+    for number in (seed_numbers | checkpointed | backlog.keys()) - items.keys():
         state = old_state(number)
         if number not in seed_numbers and state.get("terminal") and not state.get("retry") and not state.get("closure_recheck") and not tracked_corrections(state):
             continue
@@ -297,7 +342,7 @@ def reconcile_candidates():
         if item["correction_source"] is not None:
             continue
         state = extra_states[number] if number in extra_states else old_state(number)
-        if item["state"] != "open" and number not in seed_numbers and not state:
+        if item["state"] != "open" and number not in seed_numbers and number not in backlog and not state:
             continue
         links = state.get("links", {})
         linked_change = tracked_corrections(state) and correction_dispositions(links) != state.get("dispositions", {})
@@ -353,7 +398,7 @@ def prepare(item, direction, canary=False):
     inputs_changed = any(prior.get(key) != current[key] for key in ("head", "base", "base_ref"))
     keep_coverage = status == "merged" and (
         bool(seed) or (bool(prior) and (not prior.get("complete") or inputs_changed))
-        or (direction == "closed" and not prior)
+        or (direction in {"closed", "reconcile"} and not prior and (direction == "closed" or discoverable(item)))
     )
     if status != "open" and not unresolved and not keep_coverage:
         if not prior and not seed:

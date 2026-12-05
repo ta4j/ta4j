@@ -8,6 +8,7 @@ import tempfile
 from pathlib import Path
 import unittest
 from unittest.mock import patch
+from urllib.parse import parse_qsl
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -17,6 +18,10 @@ import codex_watch as watch
 class CorrectnessWatchTests(unittest.TestCase):
     head = "a" * 40
     base = "b" * 40
+
+    def setUp(self):
+        self.discovery_since = watch.discovery_since
+        self.enterContext(patch.object(watch, "discovery_since", return_value=watch.ROLLOUT))
 
     def item(self, **updates):
         return {
@@ -621,6 +626,111 @@ class CorrectnessWatchTests(unittest.TestCase):
             self.assertIsNone(watch.correction(record, result))
             create.assert_not_called()
 
+
+    after = "2026-12-03T00:00:00Z"
+
+    def merged(self, number=17, merged_at=after, **updates):
+        return self.item(number=number, state="closed", merged_at=merged_at, user={"login": "contributor"},
+                         author_association="NONE") | updates
+
+    def issue(self, item):
+        return {"number": item["number"], "updated_at": item.get("merged_at") or self.after,
+                "user": item["user"], "pull_request": {"merged_at": item.get("merged_at")}}
+
+    def issues(self, *pages):
+        def api(path, **_):
+            if path.startswith("issues?"):
+                page = int(dict(part.split("=") for part in path.split("?", 1)[1].split("&"))["page"])
+                return pages[page - 1] if page <= len(pages) else []
+            return []
+        return api
+
+    def reconcile(self, api, items, checkpoints=set(), seeds={}, states={}):
+        with patch.object(watch, "api", side_effect=api), patch.object(watch, "rows", return_value=[]), \
+             patch.object(watch, "checkpoint_numbers", return_value=checkpoints), \
+             patch.object(watch, "seed_data", return_value=seeds), \
+             patch.object(watch, "old_state", side_effect=lambda number, canary=False: states.get(number, {})), \
+             patch.object(watch, "pr", side_effect=lambda number: items[number]):
+            return watch.reconcile_candidates()
+
+    def test_missed_merged_pr_is_discovered_and_reviewed_by_reconciliation(self):
+        item = self.merged()
+        self.assertEqual([17], self.reconcile(self.issues([self.issue(item)]), {17: item}))
+        change = {"filename": "A.java", "sha": self.head, "status": "modified", "patch": "+a"}
+        with patch.object(watch, "old_state", return_value={}), patch.object(watch, "seed_data", return_value={}), \
+             patch.object(watch, "snapshot_files", return_value=[change]) as snapshot, \
+             patch.object(watch, "rows", return_value=[]), patch.object(watch, "related_evidence", return_value={}), \
+             patch.object(watch, "ref", return_value=self.base):
+            record = watch.prepare(item, "reconcile")
+        snapshot.assert_called_once()
+        self.assertTrue(record["probe"])
+        self.assertEqual(watch.fingerprints([change]), record["manifest"])
+
+    def test_completed_checkpoint_prevents_duplicate_discovery_review(self):
+        item = self.merged()
+        stored = watch.facts(item) | {"complete": True, "terminal": True, "run": 3}
+        self.assertEqual([], self.reconcile(self.issues([self.issue(item)]), {17: item}, {17}, states={17: stored}))
+        with patch.object(watch, "old_state", return_value=stored), patch.object(watch, "seed_data", return_value={}), \
+             patch.object(watch, "snapshot_files") as snapshot:
+            self.assertIsNone(watch.prepare(item, "reconcile"))
+            snapshot.assert_not_called()
+
+    def test_discovery_pages_past_busy_closure_periods(self):
+        noise = [self.issue(self.merged(number, merged_at=None)) for number in range(1000, 1100)]
+        item = self.merged()
+        self.assertEqual([17], self.reconcile(self.issues(noise, [self.issue(item)]), {17: item}))
+        with patch.object(watch, "api", return_value=noise), self.assertRaises(watch.GitHubError):
+            watch.merged_backlog(watch.ROLLOUT, set())
+
+    def test_pre_rollout_history_stays_excluded_unless_seeded_or_tracked(self):
+        item = self.merged(merged_at="2026-11-01T00:00:00Z")
+        api = self.issues([self.issue(item)])
+        self.assertEqual([], self.reconcile(api, {17: item}))
+        self.assertEqual([17], self.reconcile(api, {17: item}, seeds={"17": {}}))
+        self.assertEqual([17], self.reconcile(api, {17: item}, {17}, states={17: watch.facts(item) | {"complete": False}}))
+        with patch.object(watch, "old_state", return_value={}), patch.object(watch, "seed_data", return_value={}):
+            self.assertIsNone(watch.prepare(item, "reconcile"))
+
+    def test_discovery_keeps_unmerged_and_owned_correction_exclusions(self):
+        unmerged = self.merged(merged_at=None)
+        owned = self.merged(number=117, user={"login": "github-actions[bot]"})
+        owned["head"] |= {"ref": f"{watch.FIX_PREFIX}pr-17-window", "repo": {"id": 82, "full_name": watch.REPO}}
+        items = {17: unmerged, 117: owned}
+        self.assertEqual([], self.reconcile(self.issues([self.issue(unmerged), self.issue(owned)]), items))
+        with patch.object(watch, "old_state", return_value={}), patch.object(watch, "seed_data", return_value={}):
+            self.assertIsNone(watch.prepare(unmerged, "reconcile"))
+            self.assertIsNone(watch.prepare(owned, "reconcile"))
+
+    def test_watermark_keeps_tied_oldest_pending_merges_in_the_next_scan(self):
+        class Frozen(watch.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return watch.datetime(2026, 12, 10, tzinfo=tz)
+
+        pending = {number: self.merged(number=number, merged_at="2026-12-05T06:00:00Z") for number in (18, 19)}
+        published = self.merged(merged_at="2026-12-05T03:00:00Z")
+        listed = [self.issue(item) for item in (*pending.values(), published)]
+
+        def api(path, **_):
+            if not path.startswith("issues?"):
+                return []
+            query = dict(parse_qsl(path.split("?", 1)[1]))
+            return [issue for issue in listed if issue["updated_at"] > query["since"]] if query["page"] == "1" else []
+
+        stored = {}
+        with patch.object(watch, "discovery_since", side_effect=self.discovery_since), \
+             patch.object(watch, "datetime", Frozen), patch.object(watch, "ref", return_value=self.base), \
+             patch.object(watch, "file_at", side_effect=lambda *_, **__: stored.get("since")):
+            with patch.object(watch, "api", side_effect=api), patch.object(watch, "checkpoint_numbers", return_value=set()), \
+                 patch.object(watch, "graph_commit") as commit:
+                watch.save_state(17, {"state": "merged", "complete": True})
+            files = commit.call_args.args[3]
+            self.assertEqual({"pr/17.json", watch.DISCOVERY}, set(files))
+            stored["since"] = files[watch.DISCOVERY]
+            self.assertEqual([18, 19], self.reconcile(api, pending | {17: published}, {17}))
+            self.assertEqual("2026-12-04T06:00:00Z", json.loads(files[watch.DISCOVERY])["since"])
+        with patch.object(watch, "file_at", return_value=json.dumps({"since": "2026-01-01T00:00:00Z"})):
+            self.assertEqual(watch.ROLLOUT, self.discovery_since(self.base))
 
 if __name__ == "__main__":
     unittest.main()
