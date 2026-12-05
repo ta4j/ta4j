@@ -31,6 +31,15 @@ import org.ta4j.core.num.NumFactory;
  * reaches the retained head is seeded there.
  *
  * <p>
+ * The recurrence is evaluated in the algebraically identical difference form
+ * {@code y[i] = y[i-1] + b0*(x[i]-x[i-1]) + (b0+b1)*(x[i-1]-x[i-2]) + (b0+b1+b2)*x[i-2] + (a1-1)*(y[i-1]-y[i-2]) + (a1-1+a2)*y[i-2]},
+ * whose terms stay small for large finite inputs: a constant input reaches its
+ * steady state without intermediate overflow, even near
+ * {@link Double#MAX_VALUE}. A bar whose arithmetic fails (for example a strict
+ * {@link java.math.MathContext} that cannot round) or whose result is not
+ * finite yields {@code NaN}; the next bars are then seeded as described above.
+ *
+ * <p>
  * Package-private support type for {@link SuperSmootherIndicator} and
  * {@link RoofingFilterIndicator}; it is not serialized and is rebuilt by their
  * constructors.
@@ -47,11 +56,12 @@ final class TwoPoleFilterIndicator extends RecursiveCachedIndicator<Num> {
 
     private final Indicator<Num> source;
     private final Seed seed;
-    private final Num b0;
-    private final Num b1;
-    private final Num b2;
-    private final Num a1;
-    private final Num a2;
+    // Coefficients of the difference form (see the class Javadoc).
+    private final Num inputStep;
+    private final Num inputCurve;
+    private final Num inputLevel;
+    private final Num outputStep;
+    private final Num outputLevel;
 
     private TwoPoleFilterIndicator(Indicator<Num> source, Seed seed, double b0, double b1, double b2, double a1,
             double a2) {
@@ -59,11 +69,13 @@ final class TwoPoleFilterIndicator extends RecursiveCachedIndicator<Num> {
         this.source = source;
         this.seed = seed;
         NumFactory numFactory = getBarSeries().numFactory();
-        this.b0 = numFactory.numOf(b0);
-        this.b1 = numFactory.numOf(b1);
-        this.b2 = numFactory.numOf(b2);
-        this.a1 = numFactory.numOf(a1);
-        this.a2 = numFactory.numOf(a2);
+        // Combined in double, like the coefficients themselves, so construction
+        // needs no rounding under a strict MathContext.
+        this.inputStep = numFactory.numOf(b0);
+        this.inputCurve = numFactory.numOf(b0 + b1);
+        this.inputLevel = numFactory.numOf(b0 + b1 + b2);
+        this.outputStep = numFactory.numOf(a1 - 1d);
+        this.outputLevel = numFactory.numOf(a1 - 1d + a2);
     }
 
     /**
@@ -144,11 +156,19 @@ final class TwoPoleFilterIndicator extends RecursiveCachedIndicator<Num> {
                 || !Num.isFinite(olderInput)) {
             return seedValue(current);
         }
-        return b0.multipliedBy(current)
-                .plus(b1.multipliedBy(previousInput))
-                .plus(b2.multipliedBy(olderInput))
-                .plus(a1.multipliedBy(previousOutput))
-                .plus(a2.multipliedBy(olderOutput));
+        try {
+            Num change = inputStep.multipliedBy(current.minus(previousInput))
+                    .plus(inputCurve.multipliedBy(previousInput.minus(olderInput)))
+                    .plus(inputLevel.multipliedBy(olderInput))
+                    .plus(outputStep.multipliedBy(previousOutput.minus(olderOutput)))
+                    .plus(outputLevel.multipliedBy(olderOutput));
+            Num value = previousOutput.plus(change);
+            return Num.isFinite(value) ? value : NaN;
+        } catch (ArithmeticException e) {
+            // Data-dependent failure such as rounding a DecimalNum under a strict
+            // MathContext: the value is undefined, not a caller error.
+            return NaN;
+        }
     }
 
     private Num seedValue(Num current) {

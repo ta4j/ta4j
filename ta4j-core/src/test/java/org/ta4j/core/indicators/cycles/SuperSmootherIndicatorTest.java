@@ -9,8 +9,11 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.ta4j.core.TestUtils.assertNumEquals;
 
+import java.math.MathContext;
+import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.IntToDoubleFunction;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -20,6 +23,8 @@ import org.ta4j.core.indicators.AbstractIndicatorTest;
 import org.ta4j.core.indicators.helpers.ClosePriceIndicator;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
 import org.ta4j.core.mocks.MockIndicator;
+import org.ta4j.core.num.DecimalNumFactory;
+import org.ta4j.core.num.DoubleNumFactory;
 import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.Num;
 import org.ta4j.core.num.NumFactory;
@@ -50,6 +55,24 @@ public class SuperSmootherIndicatorTest extends AbstractIndicatorTest<Indicator<
 
     static void addBar(BarSeries series, double close) {
         series.barBuilder().openPrice(close).closePrice(close).highPrice(close).lowPrice(close).add();
+    }
+
+    /**
+     * A source on its own {@code factory} series, independent of the test's
+     * parameter.
+     */
+    static Indicator<Num> sourceOf(NumFactory factory, int barCount, IntToDoubleFunction value) {
+        BarSeries sourceSeries = new MockBarSeriesBuilder().withNumFactory(factory).build();
+        List<Num> values = new ArrayList<>();
+        for (int i = 0; i < barCount; i++) {
+            addBar(sourceSeries, 1);
+            values.add(factory.numOf(value.applyAsDouble(i)));
+        }
+        return new MockIndicator(sourceSeries, values);
+    }
+
+    static NumFactory strictDecimalFactory() {
+        return DecimalNumFactory.getInstance(new MathContext(17, RoundingMode.UNNECESSARY));
     }
 
     @BeforeEach
@@ -133,6 +156,31 @@ public class SuperSmootherIndicatorTest extends AbstractIndicatorTest<Indicator<
         assertTrue(smoother.getValue(20).isNaN());
         assertNumEquals(50.0, smoother.getValue(21));
         assertNumEquals(50.0, smoother.getValue(39));
+    }
+
+    @Test
+    public void arithmeticFailureYieldsNaNAndRecovers() {
+        // The impulse needs rounding that RoundingMode.UNNECESSARY refuses.
+        NumFactory strict = strictDecimalFactory();
+        SuperSmootherIndicator impulse = new SuperSmootherIndicator(sourceOf(strict, 30, i -> i == 10 ? 99 : 0), 10);
+        SuperSmootherIndicator control = new SuperSmootherIndicator(sourceOf(strict, 30, i -> 0), 10);
+
+        assertTrue(impulse.getValue(9).isNaN());
+        assertTrue(impulse.getValue(10).isNaN());
+        for (int i = 11; i < 30; i++) {
+            assertTrue(impulse.getValue(i).isZero(), "index " + i);
+        }
+        assertTrue(control.getValue(10).isZero());
+    }
+
+    @Test
+    public void extremeFiniteInputDoesNotOverflow() {
+        SuperSmootherIndicator smoother = new SuperSmootherIndicator(
+                sourceOf(DoubleNumFactory.getInstance(), 30, i -> Double.MAX_VALUE), 10);
+
+        for (int i = smoother.getCountOfUnstableBars(); i < 30; i++) {
+            assertEquals(Double.MAX_VALUE, smoother.getValue(i).doubleValue(), 0d, "index " + i);
+        }
     }
 
     @Test

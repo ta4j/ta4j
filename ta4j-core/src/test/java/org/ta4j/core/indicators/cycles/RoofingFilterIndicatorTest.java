@@ -11,6 +11,8 @@ import static org.ta4j.core.TestUtils.assertNumEquals;
 import static org.ta4j.core.indicators.cycles.SuperSmootherIndicatorTest.addBar;
 import static org.ta4j.core.indicators.cycles.SuperSmootherIndicatorTest.cyclePrice;
 import static org.ta4j.core.indicators.cycles.SuperSmootherIndicatorTest.seriesOf;
+import static org.ta4j.core.indicators.cycles.SuperSmootherIndicatorTest.sourceOf;
+import static org.ta4j.core.indicators.cycles.SuperSmootherIndicatorTest.strictDecimalFactory;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -23,6 +25,7 @@ import org.ta4j.core.Indicator;
 import org.ta4j.core.indicators.AbstractIndicatorTest;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
 import org.ta4j.core.mocks.MockIndicator;
+import org.ta4j.core.num.DoubleNumFactory;
 import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.Num;
 import org.ta4j.core.num.NumFactory;
@@ -104,6 +107,33 @@ public class RoofingFilterIndicatorTest extends AbstractIndicatorTest<Indicator<
         assertTrue(roofing.getValue(80).isNaN());
         assertNumEquals(0.0, roofing.getValue(81));
         assertNumEquals(0.0, roofing.getValue(119));
+    }
+
+    @Test
+    public void arithmeticFailureYieldsNaNAndRecovers() {
+        // The impulse needs rounding that RoundingMode.UNNECESSARY refuses.
+        NumFactory strict = strictDecimalFactory();
+        RoofingFilterIndicator impulse = new RoofingFilterIndicator(sourceOf(strict, 80, i -> i == 58 ? 99 : 0), 48,
+                10);
+        RoofingFilterIndicator control = new RoofingFilterIndicator(sourceOf(strict, 80, i -> 0), 48, 10);
+
+        assertTrue(impulse.getValue(57).isNaN());
+        assertTrue(impulse.getValue(58).isNaN());
+        for (int i = 59; i < 80; i++) {
+            assertTrue(impulse.getValue(i).isZero(), "index " + i);
+        }
+        assertTrue(control.getValue(58).isZero());
+    }
+
+    @Test
+    public void extremeFiniteInputDoesNotOverflow() {
+        RoofingFilterIndicator roofing = new RoofingFilterIndicator(
+                sourceOf(DoubleNumFactory.getInstance(), 80, i -> Double.MAX_VALUE), 48, 10);
+
+        // A constant has no cycles, so the high-pass stage removes it entirely.
+        for (int i = roofing.getCountOfUnstableBars(); i < 80; i++) {
+            assertNumEquals(0.0, roofing.getValue(i));
+        }
     }
 
     @Test
