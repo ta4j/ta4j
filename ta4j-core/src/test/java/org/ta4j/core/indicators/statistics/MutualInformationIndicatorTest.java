@@ -8,6 +8,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.ta4j.core.TestUtils.assertNumEquals;
 
+import java.math.MathContext;
+import java.math.RoundingMode;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
@@ -52,6 +54,71 @@ public class MutualInformationIndicatorTest extends AbstractIndicatorTest<Indica
                 Integer.MAX_VALUE);
 
         assertNumEquals(numOf(Math.log(5.0)), mutualInformation.getValue(4), 1.0e-12);
+    }
+
+    @Test
+    public void clampsLargeRoundedBinCoordinatesBeforeNarrowing() {
+        NumFactory factory = DecimalNumFactory.getInstance(new MathContext(3, RoundingMode.HALF_UP));
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(factory).withData(0, 0, 1, 1).build();
+        Indicator<Num> first = indicator(factory, series, "0", "0", "1", "1");
+        Indicator<Num> second = indicator(factory, series, "0", "0", "1", "1");
+        MutualInformationIndicator mutualInformation = new MutualInformationIndicator(first, second, 4,
+                Integer.MAX_VALUE);
+        Num[] values = { factory.zero(), factory.one() };
+        MutualInformationIndicator.BinMapper mapper = MutualInformationIndicator.BinMapper.from(values, values.length,
+                Integer.MAX_VALUE);
+
+        assertEquals(0, mapper.bin(values[0]));
+        assertEquals(Integer.MAX_VALUE - 1, mapper.bin(values[1]));
+        assertNumEquals(factory.numOf("0.693"), mutualInformation.getValue(3), 0.002);
+    }
+
+    @Test
+    public void clampsMixedPrecisionInteriorCoordinateBeforeNarrowing() {
+        NumFactory factory = DecimalNumFactory.getInstance(new MathContext(3, RoundingMode.HALF_UP));
+        NumFactory preciseFactory = DecimalNumFactory.getInstance(new MathContext(10, RoundingMode.HALF_UP));
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(factory).withData(0, 0, 1).build();
+        Indicator<Num> first = new MockIndicator(series,
+                List.of(factory.zero(), preciseFactory.numOf("0.999"), factory.one()));
+        Indicator<Num> second = indicator(factory, series, "0", "1", "1");
+        MutualInformationIndicator mutualInformation = new MutualInformationIndicator(first, second, 3,
+                Integer.MAX_VALUE);
+
+        assertNumEquals(factory.numOf("0.637"), mutualInformation.getValue(2), 0.003);
+    }
+
+    @Test
+    public void preservesDistinctBinsWhenBinCountRoundsDown() {
+        NumFactory factory = DecimalNumFactory.getInstance(new MathContext(3, RoundingMode.HALF_UP));
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(factory).withData(0, 1, 1).build();
+        Indicator<Num> first = indicator(factory, series, "0", "1.25", "1.26");
+        Indicator<Num> second = indicator(factory, series, "0", "1.25", "1.26");
+        MutualInformationIndicator mutualInformation = new MutualInformationIndicator(first, second, 3, 1234);
+
+        assertNumEquals(factory.numOf("1.10"), mutualInformation.getValue(2), 0.02);
+    }
+
+    @Test
+    public void mapsMaximumToLastBinWhenRoundedWidthIsTooWide() {
+        NumFactory factory = DecimalNumFactory.getInstance(new MathContext(3, RoundingMode.HALF_UP));
+        Num[] values = { factory.zero(), factory.numOf("2.23") };
+        MutualInformationIndicator.BinMapper mapper = MutualInformationIndicator.BinMapper.from(values, values.length,
+                Integer.MAX_VALUE);
+
+        assertEquals(0, mapper.bin(values[0]));
+        assertEquals(Integer.MAX_VALUE - 1, mapper.bin(values[1]));
+    }
+
+    @Test
+    public void clampsSinglePrecisionCoordinateAtBinCount() {
+        float interior = Math.scalb(Float.MIN_VALUE, 31);
+        Num[] values = { FloatNum.valueOf(0f), FloatNum.valueOf(interior), FloatNum.valueOf(Math.nextUp(interior)) };
+        MutualInformationIndicator.BinMapper mapper = MutualInformationIndicator.BinMapper.from(values, values.length,
+                Integer.MAX_VALUE);
+
+        assertEquals(0, mapper.bin(values[0]));
+        assertEquals(Integer.MAX_VALUE - 1, mapper.bin(values[1]));
+        assertEquals(Integer.MAX_VALUE - 1, mapper.bin(values[2]));
     }
 
     @Test
