@@ -186,4 +186,18 @@ public class ChaikinMoneyFlowIndicatorTest {
         }
         return series;
     }
+
+    @Test
+    public void barWithoutRangeAddsVolumeButNoMoneyFlow() {
+        BarSeries series = new MockBarSeriesBuilder().build();
+        series.barBuilder().closePrice(10d).highPrice(12d).lowPrice(8d).volume(200d).add();
+        series.barBuilder().closePrice(8d).highPrice(10d).lowPrice(7d).volume(100d).add(); // -100 / 3
+        series.barBuilder().openPrice(9d).closePrice(9d).highPrice(9d).lowPrice(9d).volume(500d).add(); // no range
+        series.barBuilder().closePrice(30d).highPrice(30d).lowPrice(3d).volume(600d).add(); // +600
+
+        var cmf = new ChaikinMoneyFlowIndicator(series, 2);
+
+        assertNumEquals((-100d / 3) / 600, cmf.getValue(2));
+        assertNumEquals(600d / 1100, cmf.getValue(3));
+    }
 }
