@@ -43,6 +43,16 @@ public class McGinleysMAIndicatorTest extends AbstractIndicatorTest<Indicator<Nu
     }
 
     @Test
+    public void speedRatioUsesFourthPowerOfPriceRatio() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(10, 20).build();
+        MCGinleyMAIndicator mcg = new MCGinleyMAIndicator(new ClosePriceIndicator(series), 2);
+
+        assertNumEquals(10, mcg.getValue(0));
+        // 10 + (20 - 10) / (2 * (20 / 10)^4) = 10 + 10 / 32
+        assertNumEquals(10.3125, mcg.getValue(1));
+    }
+
+    @Test
     public void headAdvanceReanchorsRecursionAtFirstRetainedBar() {
         // McGinley recurses into index - 1, so when the recursion is severed by
         // a head advance it must re-anchor at the first retained bar instead of
