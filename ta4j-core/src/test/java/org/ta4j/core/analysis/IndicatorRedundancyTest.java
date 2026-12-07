@@ -263,6 +263,22 @@ class IndicatorRedundancyTest {
     }
 
     @Test
+    void logChangesSurviveRatiosOutsideTheDoubleRange() {
+        BarSeries series = randomWalk(43);
+        double[] swings = new double[BARS];
+        for (int i = 0; i < BARS; i++) {
+            swings[i] = i % 2 == 0 ? 1e-200 : 1e200;
+        }
+
+        IndicatorRedundancy.Report report = IndicatorRedundancy.of(series)
+                .add("swings", fixed(series, swings), IndicatorRedundancy.View.LOG_CHANGE)
+                .add("copy", fixed(series, swings), IndicatorRedundancy.View.LOG_CHANGE)
+                .analyze();
+
+        assertThat(report.dropped()).containsExactly("copy");
+    }
+
+    @Test
     void constantIndicatorsAreNeverRedundant() {
         BarSeries series = randomWalk(41);
         double[] tenths = new double[BARS];

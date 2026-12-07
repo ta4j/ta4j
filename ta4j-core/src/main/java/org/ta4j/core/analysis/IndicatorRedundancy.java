@@ -312,6 +312,14 @@ public final class IndicatorRedundancy {
         return value;
     }
 
+    private static double logChange(double current, double previous) {
+        if (!(current > 0d && previous > 0d)) {
+            return Double.NaN;
+        }
+        double ratio = current / previous;
+        return Double.isFinite(ratio) && ratio > 0d ? Math.log(ratio) : Math.log(current) - Math.log(previous);
+    }
+
     private static double square(double value) {
         return value * value;
     }
@@ -1145,7 +1153,7 @@ public final class IndicatorRedundancy {
                     double current = CachedIndicator.readNonTransient(indicator::getValue, start + row).doubleValue();
                     double value = switch (source.view()) {
                     case CHANGE -> current - previous;
-                    case LOG_CHANGE -> current > 0d && previous > 0d ? Math.log(current / previous) : Double.NaN;
+                    case LOG_CHANGE -> logChange(current, previous);
                     case LEVEL -> current;
                     };
                     raw[column][row] = value;
