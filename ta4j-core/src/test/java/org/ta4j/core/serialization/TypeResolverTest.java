@@ -5,6 +5,7 @@ package org.ta4j.core.serialization;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -21,6 +22,16 @@ class TypeResolverTest {
     @AfterEach
     void unregisterPlugins() {
         MockPlugins.unregisterAll();
+    }
+
+    @Test
+    void resolversNeverSeeSimpleOrTa4jNames() throws Exception {
+        Class<?> pluginIndicator = MockPlugins.firstVersion().loadClass(MockPlugins.INDICATOR);
+        TypeResolver.register(MockPlugins.FIRST_OWNER, name -> Optional.of(pluginIndicator));
+
+        assertNull(ComponentDescriptor.builder().withType("NamedStrategy").build().getTypeClass());
+        assertNull(RegisteredTypeResolvers.resolve("org.ta4j.core.Missing", Object.class));
+        assertSame(pluginIndicator, RegisteredTypeResolvers.resolve("com.acme.Anything", Object.class));
     }
 
     @Test

@@ -29,10 +29,11 @@ final class RegisteredTypeResolvers {
 
     /**
      * @return the newest registered resolution of {@code typeName} assignable to
-     *         {@code expectedType}, or {@code null}
+     *         {@code expectedType}, or {@code null}; simple and ta4j names never
+     *         reach resolvers, so a resolver cannot alias a built-in type
      */
     static <T> Class<? extends T> resolve(String typeName, Class<T> expectedType) {
-        if (typeName == null || typeName.isBlank()) {
+        if (typeName == null || typeName.indexOf('.') < 0 || typeName.startsWith(DescriptorTrust.CORE_PACKAGE_PREFIX)) {
             return null;
         }
         List<Registration> snapshot = List.copyOf(REGISTRATIONS);

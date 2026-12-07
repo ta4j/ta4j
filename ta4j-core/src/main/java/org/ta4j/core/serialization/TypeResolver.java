@@ -14,9 +14,12 @@ import java.util.Optional;
  * (de)serialization and by {@link ComponentDescriptor#getTypeClass()} after
  * ta4j's own lookup finds nothing. They receive the descriptor's type name
  * exactly as written, which for a type outside ta4j is its binary name (for
- * example {@code com.acme.MyRule} or {@code com.acme.Outer$MyRule}). ta4j still
- * checks that a resolved class has the expected supertype and reports a missing
- * class and a class of the wrong kind with one message.
+ * example {@code com.acme.MyRule} or {@code com.acme.Outer$MyRule}); simple
+ * names and names under {@code org.ta4j.core} are never passed to them, so
+ * built-in types cannot be aliased. Classes in the default package are
+ * therefore not resolvable. ta4j still checks that a resolved class has the
+ * expected supertype and reports a missing class and a class of the wrong kind
+ * with one message.
  * <p>
  * Registering a resolver is an explicit opt-in, so its types also resolve from
  * untrusted descriptors, like a registered {@code NamedRule}; untrusted
