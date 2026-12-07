@@ -321,6 +321,28 @@ public final class MockPlugins {
                     }
                 }
                 """);
+        sources.put(PACKAGE + ".Toggle", """
+                package acme.plugin;
+
+                import org.ta4j.core.BarSeries;
+                import org.ta4j.core.TradingRecord;
+                import org.ta4j.core.rules.named.NamedRule;
+
+                public class Toggle extends NamedRule {
+                    public Toggle() {
+                        super(Toggle.class);
+                    }
+
+                    public Toggle(BarSeries series, String... parameters) {
+                        super(Toggle.class, parameters);
+                    }
+
+                    @Override
+                    public boolean isSatisfied(int index, TradingRecord tradingRecord) {
+                        return true;
+                    }
+                }
+                """);
         sources.put("ClosePriceIndicator", """
                 import org.ta4j.core.BarSeries;
                 import org.ta4j.core.indicators.CachedIndicator;

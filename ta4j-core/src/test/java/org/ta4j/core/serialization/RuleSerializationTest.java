@@ -1425,4 +1425,44 @@ public class RuleSerializationTest {
             assertEquals(rule.isSatisfied(3), restored.isSatisfied(3), type);
         }
     }
+
+    @Test
+    void registeredNamedRuleChildrenMatchByClassWhateverTheirName() throws Exception {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3, 4, 5).build();
+        TypeResolver.register(MockPlugins.FIRST_OWNER, TypeResolver.definedBy(MockPlugins.firstVersion()));
+        Class<? extends NamedRule> toggleType = MockPlugins.firstVersion()
+                .loadClass(MockPlugins.PACKAGE + ".Toggle")
+                .asSubclass(NamedRule.class);
+        NamedRule.registerImplementation(MockPlugins.FIRST_OWNER, toggleType);
+        ComponentDescriptor descriptor = ComponentDescriptor.builder()
+                .withType("AndRule")
+                .addComponent(ComponentDescriptor.builder().withType(toggleType.getName()).build())
+                .addComponent(RuleSerialization.describe(BooleanRule.TRUE))
+                .build();
+
+        Rule restored = RuleSerialization.fromDescriptor(series, descriptor);
+
+        assertSame(AndRule.class, restored.getClass());
+        assertThat(restored.isSatisfied(3)).isTrue();
+    }
+
+    @Test
+    void ruleChildrenSkipNewerResolversOfTheWrongKind() throws Exception {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3, 4, 5).build();
+        String signal = MockPlugins.PACKAGE + ".Signal";
+        TypeResolver.register(MockPlugins.FIRST_OWNER, TypeResolver.definedBy(MockPlugins.firstVersion()));
+        TypeResolver.register(MockPlugins.SECOND_OWNER,
+                name -> signal.equals(name) ? Optional.of(BooleanRule.class) : Optional.empty());
+        @SuppressWarnings("unchecked")
+        Indicator<Num> plugin = (Indicator<Num>) MockPlugins.firstVersion()
+                .loadClass(signal)
+                .getConstructor(Indicator.class)
+                .newInstance(new ClosePriceIndicator(series));
+        Rule rule = new OverIndicatorRule(plugin, new ClosePriceIndicator(series));
+        ComponentDescriptor descriptor = ComponentSerialization.parse(RuleSerialization.describe(rule).toString());
+
+        Rule restored = RuleSerialization.fromDescriptor(series, descriptor);
+
+        assertEquals(rule.isSatisfied(3), restored.isSatisfied(3));
+    }
 }

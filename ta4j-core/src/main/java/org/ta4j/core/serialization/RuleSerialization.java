@@ -924,10 +924,24 @@ public final class RuleSerialization {
         if (childType == null) {
             return false;
         }
-        Class<?> plugin = isTa4jType(childType) ? null : RegisteredTypeResolvers.resolve(childType, Object.class);
-        if (plugin != null && !plugin.getName().startsWith(DescriptorTrust.CORE_PACKAGE_PREFIX)
-                && (Indicator.class.isAssignableFrom(plugin) || Rule.class.isAssignableFrom(plugin))) {
-            return paramType.isAssignableFrom(plugin);
+        Class<? extends Rule> namedRule = registeredNamedRule(childType);
+        if (namedRule != null) {
+            return paramType.isAssignableFrom(namedRule);
+        }
+        if (!isTa4jType(childType)) {
+            boolean resolved = false;
+            for (Class<?> kind : List.of(Indicator.class, Rule.class)) {
+                Class<?> plugin = RegisteredTypeResolvers.resolve(childType, kind);
+                if (plugin != null && !plugin.getName().startsWith(DescriptorTrust.CORE_PACKAGE_PREFIX)) {
+                    if (paramType.isAssignableFrom(plugin)) {
+                        return true;
+                    }
+                    resolved = true;
+                }
+            }
+            if (resolved) {
+                return false;
+            }
         }
 
         // Check if child is an Indicator and paramType is Indicator
