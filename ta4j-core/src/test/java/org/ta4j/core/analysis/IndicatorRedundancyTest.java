@@ -357,6 +357,30 @@ class IndicatorRedundancyTest {
     }
 
     @Test
+    void dropsADuplicateEvenWhenTheKeptSetSaturatesAPeriod() {
+        BarSeries series = randomWalk(79);
+        Random random = new Random(83);
+        int independent = (BARS - 1) / 4 - 1;
+        IndicatorRedundancy redundancy = IndicatorRedundancy.of(series);
+        double[] first = null;
+        for (int column = 0; column < independent; column++) {
+            double[] values = new double[BARS];
+            for (int i = 0; i < BARS; i++) {
+                values[i] = random.nextGaussian();
+            }
+            first = first == null ? values : first;
+            redundancy.add("noise" + column, fixed(series, values), IndicatorRedundancy.View.LEVEL);
+        }
+
+        IndicatorRedundancy.Report report = redundancy.add("copy", fixed(series, first), IndicatorRedundancy.View.LEVEL)
+                .analyze();
+
+        assertThat(report.dropped()).containsExactly("copy");
+        assertThat(report.explain("copy").worstPeriodSharedVariance()).isGreaterThan(0.99);
+        assertThat(report.explain("copy").explainedBy()).containsExactly("noise0");
+    }
+
+    @Test
     void retriesWhenADependencySeriesChangesDuringTheRead() {
         BarSeries series = randomWalk(71);
         BarSeries other = randomWalk(73);

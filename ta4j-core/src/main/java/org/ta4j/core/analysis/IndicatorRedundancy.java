@@ -232,13 +232,27 @@ public final class IndicatorRedundancy {
         for (int candidate = 0; candidate < count; candidate++) {
             double shared = kept.isEmpty() ? 0d : jointShare(whole, candidate, kept);
             double worst = kept.isEmpty() ? 0d : worstJointShare(periods, periodSizes, candidate, kept);
-            boolean redundant = !kept.isEmpty() && worst >= threshold;
             int target = candidate;
-            List<Integer> explaining = redundant
-                    ? explanation(kept, chosen -> worstJointShare(periods, periodSizes, target, chosen), threshold)
-                    : Double.isNaN(shared) ? List.of()
-                            : explanation(kept, chosen -> jointShare(whole, target, chosen),
-                                    shared - EXPLANATION_SLACK);
+            ToDoubleFunction<List<Integer>> periodShare = chosen -> worstJointShare(periods, periodSizes, target,
+                    chosen);
+            List<Integer> pair = List.of();
+            if (Double.isNaN(worst) && periods != null) {
+                // The kept set saturates a period; only single predictors are retried, since a
+                // subset search would overfit it.
+                for (int option : kept) {
+                    double pairShare = periodShare.applyAsDouble(List.of(option));
+                    if (pairShare >= threshold && !(pairShare <= worst)) {
+                        worst = pairShare;
+                        pair = List.of(option);
+                    }
+                }
+            }
+            boolean redundant = !kept.isEmpty() && worst >= threshold;
+            List<Integer> explaining = !pair.isEmpty() ? pair
+                    : redundant ? explanation(kept, periodShare, threshold)
+                            : Double.isNaN(shared) ? List.of()
+                                    : explanation(kept, chosen -> jointShare(whole, target, chosen),
+                                            shared - EXPLANATION_SLACK);
             List<String> explainedBy = explaining.stream().map(names::get).toList();
             List<Integer> others = new ArrayList<>(count - 1);
             for (int other = 0; other < count; other++) {
