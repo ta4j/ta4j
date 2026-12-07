@@ -12,6 +12,7 @@ import java.io.InvalidObjectException;
 import java.io.ObjectInputStream;
 import java.io.IOException;
 import java.io.Serial;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.Lock;
@@ -40,14 +41,37 @@ import java.util.Iterator;
  * For real-time data feeds, prefer {@link #ingestTrade(Instant, Num, Num)} and
  * {@link #ingestTrade(Instant, Number, Number)} to let the configured
  * {@link BarBuilder} handle bar rollovers. Direct bar mutations remain
- * available for reconciliation and data correction workflows. A retained bar
- * mutated directly (for example {@code bar.addPrice(...)}) changes its fields
- * before the series publishes the change under its write lock, so a concurrent
- * reader may observe the new values under the old revision until the next
- * query. Update the last bar through {@link #addPrice(Num)} or
- * {@link #addTrade(Num, Num)}, and correct any bar with
- * {@link #replaceBar(int, Bar)}, when readers must never see a bar change
- * without its revision.
+ * available for reconciliation and data correction workflows.
+ * </p>
+ *
+ * <p>
+ * A direct mutation of a retained {@link BaseBar} (for example
+ * {@code bar.addPrice(...)}) takes the write lock of every concurrent series
+ * retaining the bar when the mutation starts, and publishes the history
+ * revisions of those series before releasing their locks. A reader holding the
+ * read lock of one of them therefore never sees new values under the previous
+ * revision, and the mutation waits for such readers to finish. The locks are
+ * taken in series creation order and the mutation never waits for one lock
+ * while holding another: on contention it releases them all, waits for the
+ * contended lock and starts over. The guarantee has limits:
+ * </p>
+ * <ul>
+ * <li>A series that starts retaining the bar while the mutation runs is not
+ * locked; it is invalidated after the locks are released.</li>
+ * <li>A bar subclass whose {@code addPrice} or {@code addTrade} also changes a
+ * companion bar does so without locking the companion's series. Their callbacks
+ * run after the locks are released, so readers of the companion's series can
+ * see the companion bar mid-update.</li>
+ * <li>Inside {@link #withWriteLock(Runnable)} only this series' lock is held. A
+ * direct mutation there takes no further locks, even for a bar retained only by
+ * other series, and their callbacks run after the outermost lease is released,
+ * so their readers can see the bar mid-update.</li>
+ * </ul>
+ *
+ * <p>
+ * Bars that are not {@link BaseBar} instances do not report mutations; update
+ * the last one through {@link #addPrice(Num)} or {@link #addTrade(Num, Num)},
+ * and correct any bar with {@link #replaceBar(int, Bar)}.
  *
  * <p>
  * Java serialization preserves bar data, the {@link NumFactory}, and the
@@ -61,8 +85,10 @@ public class ConcurrentBarSeries extends BaseBarSeries {
 
     private static final long serialVersionUID = -1868546230609071876L;
     private static final ThreadLocal<DeferredRetainedMutationCallbacks> DEFERRED_RETAINED_MUTATION_CALLBACKS = new ThreadLocal<>();
+    private static final AtomicLong RETAINED_MUTATION_LOCK_ORDERS = new AtomicLong();
     private transient Lock readLock;
     private transient Lock writeLock;
+    private transient long retainedMutationLockOrder;
 
     private transient BarBuilder tradeBarBuilder;
 
@@ -126,6 +152,7 @@ public class ConcurrentBarSeries extends BaseBarSeries {
         ReadWriteLock rwLock = Objects.requireNonNull(readWriteLock, "readWriteLock cannot be null");
         this.readLock = rwLock.readLock();
         this.writeLock = rwLock.writeLock();
+        this.retainedMutationLockOrder = RETAINED_MUTATION_LOCK_ORDERS.getAndIncrement();
     }
 
     @Serial
@@ -488,6 +515,42 @@ public class ConcurrentBarSeries extends BaseBarSeries {
         } finally {
             this.writeLock.unlock();
         }
+    }
+
+    /**
+     * Whether the calling thread runs inside {@link #withWriteLock(Supplier)},
+     * where retained-bar callbacks are deferred until the outermost lease is
+     * released.
+     */
+    static boolean isDeferringRetainedMutationCallbacks() {
+        return DEFERRED_RETAINED_MUTATION_CALLBACKS.get() != null;
+    }
+
+    /**
+     * Position of this series' write lock in the order direct retained-bar
+     * mutations take their locks. Series are ordered by creation, so concurrent
+     * mutations of a shared bar always compete for the same lock first.
+     */
+    long retainedMutationLockOrder() {
+        return retainedMutationLockOrder;
+    }
+
+    /** Takes this series' write lock for a direct retained-bar mutation. */
+    void lockForRetainedMutation() {
+        this.writeLock.lock();
+    }
+
+    /**
+     * Takes this series' write lock if it is free or already held by the calling
+     * thread.
+     */
+    boolean tryLockForRetainedMutation() {
+        return this.writeLock.tryLock();
+    }
+
+    /** Releases a lock taken for a direct retained-bar mutation. */
+    void unlockAfterRetainedMutation() {
+        this.writeLock.unlock();
     }
 
     private static DeferredRetainedMutationCallbacks beginDeferredRetainedMutationCallbacks(
