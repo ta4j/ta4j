@@ -3,17 +3,22 @@
  */
 package org.ta4j.core.analysis;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.ConcurrentModificationException;
+import java.util.Deque;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Function;
+import java.util.function.ToDoubleFunction;
 
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.Indicator;
@@ -52,12 +57,14 @@ import org.ta4j.core.num.Num;
  * from the first bar at which all of them are stable, and drops bars where any
  * view is undefined. Values are converted to {@code double} once: the results
  * are statistical estimates, and the fits run on primitive arrays. If the
- * series history changes while values are read, the run retries
- * {@value #MAX_READ_ATTEMPTS} times, then throws
- * {@link ConcurrentModificationException}. A series that does not track history
- * revisions ({@link BarSeries#getBarHistoryRevision()} returns {@code -1}) can
- * only be checked for appends and evictions, so it must not replace bars while
- * a run reads it.
+ * history of the series, or of another series an indicator depends on, changes
+ * while values are read, the run retries {@value #MAX_READ_ATTEMPTS} times,
+ * then throws {@link ConcurrentModificationException}. A series that does not
+ * track history revisions ({@link BarSeries#getBarHistoryRevision()} returns
+ * {@code -1}) can only be checked for appends and evictions, so it must not
+ * replace bars while a run reads it. Editing a bar in place (for example
+ * {@code Bar#addPrice}) is not seen until the series publishes a new revision,
+ * so such edits during a run are outside this guarantee.
  *
  * <p>
  * Instances are single-use builders and are not thread-safe; reports are
@@ -226,7 +233,13 @@ public final class IndicatorRedundancy {
             double shared = kept.isEmpty() ? 0d : jointShare(whole, candidate, kept);
             double worst = kept.isEmpty() ? 0d : worstJointShare(periods, periodSizes, candidate, kept);
             boolean redundant = !kept.isEmpty() && worst >= threshold;
-            List<String> explainedBy = explanation(whole, candidate, kept, shared).stream().map(names::get).toList();
+            int target = candidate;
+            List<Integer> explaining = redundant
+                    ? explanation(kept, chosen -> worstJointShare(periods, periodSizes, target, chosen), threshold)
+                    : Double.isNaN(shared) ? List.of()
+                            : explanation(kept, chosen -> jointShare(whole, target, chosen),
+                                    shared - EXPLANATION_SLACK);
+            List<String> explainedBy = explaining.stream().map(names::get).toList();
             List<Integer> others = new ArrayList<>(count - 1);
             for (int other = 0; other < count; other++) {
                 if (other != candidate) {
@@ -312,6 +325,24 @@ public final class IndicatorRedundancy {
         return value;
     }
 
+    private static double change(Num current, Num previous) {
+        if (!Num.isFinite(current) || !Num.isFinite(previous)) {
+            return Double.NaN;
+        }
+        return current.minus(previous).doubleValue();
+    }
+
+    private static double logChange(Num current, Num previous) {
+        if (!Num.isFinite(current) || !Num.isFinite(previous) || !current.isPositive() || !previous.isPositive()) {
+            return Double.NaN;
+        }
+        double relative = current.minus(previous).dividedBy(previous).doubleValue();
+        if (Double.isFinite(relative) && relative > -1d) {
+            return Math.log1p(relative);
+        }
+        return logChange(current.doubleValue(), previous.doubleValue());
+    }
+
     private static double logChange(double current, double previous) {
         if (!(current > 0d && previous > 0d)) {
             return Double.NaN;
@@ -343,23 +374,20 @@ public final class IndicatorRedundancy {
         return worst;
     }
 
-    private static List<Integer> explanation(double[][] correlation, int target, List<Integer> kept, double full) {
-        if (kept.isEmpty() || Double.isNaN(full)) {
-            return List.of();
-        }
+    private static List<Integer> explanation(List<Integer> kept, ToDoubleFunction<List<Integer>> share, double goal) {
         List<Integer> chosen = new ArrayList<>();
         List<Integer> remaining = new ArrayList<>(kept);
         double reached = 0d;
-        while (!remaining.isEmpty() && reached < full - EXPLANATION_SLACK) {
-            int best = -1;
-            double bestShare = -1d;
+        while (!remaining.isEmpty() && reached < goal) {
+            int best = remaining.get(0);
+            double bestShare = Double.NEGATIVE_INFINITY;
             for (int option : remaining) {
                 chosen.add(option);
-                double share = jointShare(correlation, target, chosen);
+                double candidate = share.applyAsDouble(chosen);
                 chosen.remove(chosen.size() - 1);
-                if (share > bestShare) {
+                if (candidate > bestShare) {
                     best = option;
-                    bestShare = share;
+                    bestShare = candidate;
                 }
             }
             chosen.add(best);
@@ -473,10 +501,11 @@ public final class IndicatorRedundancy {
      *                                  adjusted for the number of kept indicators;
      *                                  {@code NaN} when undefined or when a period
      *                                  has too few samples for that many indicators
-     * @param explainedBy               earlier kept indicators, added greedily
-     *                                  until they give nearly all of
-     *                                  {@code sharedVariance}, most explanatory
-     *                                  first
+     * @param explainedBy               earlier kept indicators, most explanatory
+     *                                  first, added greedily: for a redundant
+     *                                  indicator until they clear the threshold in
+     *                                  every period, otherwise until they give
+     *                                  nearly all of {@code sharedVariance}
      * @param uniqueShare               share of its variance no other analyzed
      *                                  indicator explains; {@code NaN} when
      *                                  undefined
@@ -1088,9 +1117,26 @@ public final class IndicatorRedundancy {
 
     private record Bounds(int begin, int end, long revision) {
 
-        static Bounds capture(BarSeries series) {
-            return series.withReadLock(
-                    () -> new Bounds(series.getBeginIndex(), series.getEndIndex(), series.getBarHistoryRevision()));
+        static List<Bounds> capture(List<BarSeries> series) {
+            List<Bounds> bounds = new ArrayList<>(series.size());
+            for (BarSeries each : series) {
+                bounds.add(each.withReadLock(
+                        () -> new Bounds(each.getBeginIndex(), each.getEndIndex(), each.getBarHistoryRevision())));
+            }
+            return bounds;
+        }
+
+        // An eviction re-anchors windowed sources at the new head, so values read
+        // before and after it are not comparable; a plain append keeps them.
+        static boolean extended(List<Bounds> before, List<Bounds> after) {
+            for (int i = 0; i < before.size(); i++) {
+                Bounds was = before.get(i);
+                Bounds now = after.get(i);
+                if (now.revision() != was.revision() || now.begin() != was.begin() || now.end() < was.end()) {
+                    return false;
+                }
+            }
+            return true;
         }
     }
 
@@ -1101,25 +1147,21 @@ public final class IndicatorRedundancy {
         }
 
         static Samples read(BarSeries series, List<Source> sources) {
+            List<BarSeries> observed = observedSeries(series, sources);
             for (int attempt = 0; attempt < MAX_READ_ATTEMPTS; attempt++) {
-                Bounds before = Bounds.capture(series);
+                List<Bounds> before = Bounds.capture(observed);
                 Samples samples;
                 try {
-                    samples = readWithin(before, sources);
+                    samples = readWithin(before.get(0), sources);
                 } catch (TransientValueException transientRead) {
                     continue;
                 } catch (RuntimeException failure) {
-                    if (Bounds.capture(series).equals(before)) {
+                    if (Bounds.extended(before, Bounds.capture(observed))) {
                         throw failure;
                     }
                     continue;
                 }
-                Bounds after = Bounds.capture(series);
-                // An eviction re-anchors windowed sources at the new head, so values
-                // read before and after it are not comparable.
-                boolean consistent = after.revision() == before.revision() && after.end() >= before.end()
-                        && after.begin() == before.begin();
-                if (consistent) {
+                if (Bounds.extended(before, Bounds.capture(observed))) {
                     return samples;
                 }
             }
@@ -1127,15 +1169,35 @@ public final class IndicatorRedundancy {
                     + MAX_READ_ATTEMPTS + " attempts to read a consistent history");
         }
 
+        private static List<BarSeries> observedSeries(BarSeries series, List<Source> sources) {
+            List<BarSeries> observed = new ArrayList<>();
+            observed.add(series);
+            Set<Indicator<?>> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+            Deque<Indicator<?>> pending = new ArrayDeque<>();
+            sources.forEach(source -> pending.add(source.indicator()));
+            while (!pending.isEmpty()) {
+                Indicator<?> indicator = pending.removeLast();
+                if (!visited.add(indicator)) {
+                    continue;
+                }
+                BarSeries dependencySeries = indicator.getBarSeries();
+                if (dependencySeries != null
+                        && observed.stream().noneMatch(known -> IndicatorUtils.isSameSeries(known, dependencySeries))) {
+                    observed.add(dependencySeries);
+                }
+                pending.addAll(indicator.getDependencies());
+            }
+            return observed;
+        }
+
         private static Samples readWithin(Bounds bounds, List<Source> sources) {
             int count = sources.size();
-            long unstable = 0L;
-            boolean anyChange = false;
+            long warmUp = 0L;
             for (Source source : sources) {
-                unstable = Math.max(unstable, source.indicator().getCountOfUnstableBars());
-                anyChange |= source.view() != View.LEVEL;
+                long lag = source.view() == View.LEVEL ? 0L : 1L;
+                warmUp = Math.max(warmUp, source.indicator().getCountOfUnstableBars() + lag);
             }
-            long first = Math.max(0L, bounds.begin()) + unstable + (anyChange ? 1L : 0L);
+            long first = Math.max(0L, bounds.begin()) + warmUp;
             if (bounds.end() < 0 || first > bounds.end()) {
                 return new Samples(-1, -1, new double[count][0]);
             }
@@ -1147,14 +1209,14 @@ public final class IndicatorRedundancy {
             for (int column = 0; column < count; column++) {
                 Source source = sources.get(column);
                 Indicator<Num> indicator = source.indicator();
-                double previous = source.view() == View.LEVEL ? Double.NaN
-                        : CachedIndicator.readNonTransient(indicator::getValue, start - 1).doubleValue();
+                Num previous = source.view() == View.LEVEL ? null
+                        : CachedIndicator.readNonTransient(indicator::getValue, start - 1);
                 for (int row = 0; row < length; row++) {
-                    double current = CachedIndicator.readNonTransient(indicator::getValue, start + row).doubleValue();
+                    Num current = CachedIndicator.readNonTransient(indicator::getValue, start + row);
                     double value = switch (source.view()) {
-                    case CHANGE -> current - previous;
+                    case CHANGE -> change(current, previous);
                     case LOG_CHANGE -> logChange(current, previous);
-                    case LEVEL -> current;
+                    case LEVEL -> current.doubleValue();
                     };
                     raw[column][row] = value;
                     if (!Double.isFinite(value)) {

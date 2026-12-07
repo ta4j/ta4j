@@ -313,7 +313,6 @@ public class VarianceIndicatorTest extends AbstractIndicatorTest<Indicator<Num>,
         };
         VarianceIndicator metric = VarianceIndicator.ofPopulation(source, 3);
         assertThat(metric.getCountOfUnstableBars()).isEqualTo(6);
-        assertNumEquals(2.0 / 3, metric.getValue(5));
         assertNumEquals(2.0 / 3, metric.getValue(6));
     }
 

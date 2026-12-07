@@ -16,16 +16,19 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 
 import org.junit.jupiter.api.Test;
+import org.ta4j.core.Bar;
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.Indicator;
 import org.ta4j.core.indicators.AbstractIndicator;
 import org.ta4j.core.indicators.CachedIndicator;
 import org.ta4j.core.indicators.StochasticOscillatorKIndicator;
 import org.ta4j.core.indicators.WilliamsRIndicator;
+import org.ta4j.core.indicators.averages.EMAIndicator;
 import org.ta4j.core.indicators.averages.SMAIndicator;
 import org.ta4j.core.indicators.helpers.ClosePriceIndicator;
 import org.ta4j.core.indicators.helpers.FixedIndicator;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
+import org.ta4j.core.num.DecimalNumFactory;
 import org.ta4j.core.num.DoubleNumFactory;
 import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.Num;
@@ -249,6 +252,132 @@ class IndicatorRedundancyTest {
         Indicator<Num> broken = new AbstractIndicator<>(series) {
             @Override
             public Num getValue(int index) {
+                throw new IllegalStateException("broken");
+            }
+
+            @Override
+            public int getCountOfUnstableBars() {
+                return 0;
+            }
+        };
+
+        IndicatorRedundancy analysis = IndicatorRedundancy.of(series).add("broken", broken);
+        assertThrows(IllegalStateException.class, analysis::analyze);
+    }
+
+    @Test
+    void warmUpCountsTheChangeLagPerSource() {
+        BarSeries series = randomWalk(53);
+        ClosePriceIndicator close = new ClosePriceIndicator(series);
+        EMAIndicator ema = new EMAIndicator(close, 10);
+        int emaWarmUp = ema.getCountOfUnstableBars();
+
+        IndicatorRedundancy.Report mixed = IndicatorRedundancy.of(series)
+                .add("ema", ema, IndicatorRedundancy.View.LEVEL)
+                .add("close", close, IndicatorRedundancy.View.CHANGE)
+                .analyze();
+        IndicatorRedundancy.Report changes = IndicatorRedundancy.of(series)
+                .add("ema", ema, IndicatorRedundancy.View.CHANGE)
+                .add("close", close, IndicatorRedundancy.View.CHANGE)
+                .analyze();
+
+        assertThat(mixed.startIndex()).isEqualTo(emaWarmUp);
+        assertThat(changes.startIndex()).isEqualTo(emaWarmUp + 1);
+    }
+
+    @Test
+    void changesKeepDecimalPrecisionBeyondDouble() {
+        NumFactory decimals = DecimalNumFactory.getInstance(40);
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(decimals).build();
+        Random random = new Random(59);
+        Num[] values = new Num[BARS];
+        Num base = decimals.numOf("100000000000000000000");
+        for (int i = 0; i < BARS; i++) {
+            series.barBuilder().openPrice(1).highPrice(1).lowPrice(1).closePrice(1).add();
+            values[i] = base.plus(decimals.numOf(random.nextInt(2)));
+        }
+
+        IndicatorRedundancy.Report report = IndicatorRedundancy.of(series)
+                .add("level", new FixedIndicator<>(series, values), IndicatorRedundancy.View.CHANGE)
+                .add("copy", new FixedIndicator<>(series, values), IndicatorRedundancy.View.CHANGE)
+                .add("logLevel", new FixedIndicator<>(series, values), IndicatorRedundancy.View.LOG_CHANGE)
+                .analyze();
+
+        assertThat(report.pair("level", "copy").correlation()).isCloseTo(1d, within(1e-9));
+        assertThat(report.dropped()).containsExactly("copy", "logLevel");
+    }
+
+    @Test
+    void explainsADropByTheFitsThatCausedIt() {
+        BarSeries series = randomWalk(61);
+        Random random = new Random(67);
+        double[] driver = new double[BARS];
+        double[] flipped = new double[BARS];
+        for (int i = 0; i < BARS; i++) {
+            driver[i] = random.nextGaussian();
+            flipped[i] = i < BARS / 2 ? driver[i] : -driver[i];
+        }
+
+        IndicatorRedundancy.Report report = IndicatorRedundancy.of(series)
+                .add("driver", fixed(series, driver), IndicatorRedundancy.View.LEVEL)
+                .add("flipped", fixed(series, flipped), IndicatorRedundancy.View.LEVEL)
+                .analyze();
+
+        assertThat(report.dropped()).containsExactly("flipped");
+        assertThat(report.explain("flipped").sharedVariance()).isLessThan(0.5);
+        assertThat(report.explain("flipped").explainedBy()).containsExactly("driver");
+    }
+
+    @Test
+    void retriesWhenADependencySeriesChangesDuringTheRead() {
+        BarSeries series = randomWalk(71);
+        BarSeries other = randomWalk(73);
+        ClosePriceIndicator otherClose = new ClosePriceIndicator(other);
+        AtomicBoolean replaced = new AtomicBoolean();
+        AtomicInteger firstReads = new AtomicInteger();
+        Indicator<Num> borrowed = new AbstractIndicator<>(series) {
+            @Override
+            public Num getValue(int index) {
+                if (index == 0) {
+                    firstReads.incrementAndGet();
+                }
+                if (index == 100 && replaced.compareAndSet(false, true)) {
+                    Bar last = other.getLastBar();
+                    other.addBar(other.barBuilder()
+                            .timePeriod(last.getTimePeriod())
+                            .endTime(last.getEndTime())
+                            .openPrice(1)
+                            .highPrice(1)
+                            .lowPrice(1)
+                            .closePrice(1)
+                            .build(), true);
+                }
+                return otherClose.getValue(index);
+            }
+
+            @Override
+            public int getCountOfUnstableBars() {
+                return 0;
+            }
+
+            @Override
+            public List<Indicator<?>> getDependencies() {
+                return List.of(otherClose);
+            }
+        };
+
+        IndicatorRedundancy.of(series).add("borrowed", borrowed, IndicatorRedundancy.View.LEVEL).analyze();
+
+        assertThat(firstReads).hasValue(2);
+    }
+
+    @Test
+    void propagatesReadFailuresAfterAHarmlessAppend() {
+        BarSeries series = randomWalk(79);
+        Indicator<Num> broken = new AbstractIndicator<>(series) {
+            @Override
+            public Num getValue(int index) {
+                series.barBuilder().openPrice(100).highPrice(101).lowPrice(99).closePrice(100).add();
                 throw new IllegalStateException("broken");
             }
 

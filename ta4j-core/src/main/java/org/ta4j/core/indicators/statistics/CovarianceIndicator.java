@@ -10,6 +10,7 @@ import org.ta4j.core.indicators.IndicatorUtils;
 import org.ta4j.core.indicators.averages.SMAIndicator;
 import org.ta4j.core.indicators.helpers.RunningTotalIndicator;
 import org.ta4j.core.num.DecimalNum;
+import org.ta4j.core.num.DoubleNum;
 import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.Num;
 
@@ -126,8 +127,8 @@ public class CovarianceIndicator extends CachedIndicator<Num> {
             Num count = getBarSeries().numFactory().numOf(observations);
             Num firstIncrement = firstDifference.dividedBy(count);
             Num secondIncrement = secondDifference.dividedBy(count);
-            if (firstIncrement.isZero() && !firstDifference.isZero()
-                    || secondIncrement.isZero() && !secondDifference.isZero()) {
+            if (lostPrecision(firstIncrement, firstDifference, count)
+                    || lostPrecision(secondIncrement, secondDifference, count)) {
                 return calculateWithoutAnchors(startIndex, index);
             }
             firstAverageOffset = firstAverageOffset.plus(firstIncrement);
@@ -137,6 +138,14 @@ public class CovarianceIndicator extends CachedIndicator<Num> {
         }
         Num covariance = coDeviationTotal.dividedBy(getBarSeries().numFactory().numOf(numberOfObservations));
         return Num.isFinite(covariance) ? covariance : calculateWithoutAnchors(startIndex, index);
+    }
+
+    private static boolean lostPrecision(Num increment, Num difference, Num count) {
+        if (increment.isZero() || !Num.isFinite(difference)) {
+            return increment.isZero() && !difference.isZero();
+        }
+        return increment instanceof DoubleNum && Math.abs(increment.doubleValue()) < Double.MIN_NORMAL
+                && !increment.multipliedBy(count).isEqual(difference);
     }
 
     private Num exactCovariance(int startIndex, int index, Num firstAnchor, Num secondAnchor) {
@@ -213,8 +222,8 @@ public class CovarianceIndicator extends CachedIndicator<Num> {
             Num secondMeanChange = secondFinite ? secondDifference.dividedBy(count)
                     : secondValue.dividedBy(count).minus(secondMean.dividedBy(count));
             // A lost mean change only matters once a later observation reuses that mean.
-            if (i < index && (firstMeanChange.isZero() && !firstDifference.isZero()
-                    || secondMeanChange.isZero() && !secondDifference.isZero())) {
+            if (i < index && (lostPrecision(firstMeanChange, firstDifference, count)
+                    || lostPrecision(secondMeanChange, secondDifference, count))) {
                 return NaN.NaN;
             }
             Num previousWeight = getBarSeries().numFactory().numOf(observations - 1).dividedBy(count);
