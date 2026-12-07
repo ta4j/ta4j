@@ -10,6 +10,7 @@ import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import org.ta4j.core.Indicator;
 import org.ta4j.core.indicators.CachedIndicator;
 import org.ta4j.core.num.DecimalNum;
+import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.Num;
 import org.ta4j.core.num.NumFactory;
 
@@ -124,6 +125,9 @@ public class VarianceIndicator extends CachedIndicator<Num> {
                 }
             }
         }
+        if (numFactory.zero() instanceof DecimalNum decimal && decimal.getMathContext().getPrecision() == 0) {
+            return exactVariance(startIndex, index, numberOfObservations, numFactory);
+        }
         Num anchor = indicator.getValue(startIndex);
         Num averageOffset = numFactory.zero();
         Num squaredDeviationTotal = numFactory.zero();
@@ -155,6 +159,29 @@ public class VarianceIndicator extends CachedIndicator<Num> {
             return numFactory.zero();
         }
         return squaredDeviationTotal.dividedBy(numFactory.numOf(divisor));
+    }
+
+    private Num exactVariance(int startIndex, int index, int count, NumFactory numFactory) {
+        int divisor = sampleType.isSample() ? count - 1 : count;
+        if (divisor <= 0) {
+            return numFactory.zero();
+        }
+        Num anchor = indicator.getValue(startIndex);
+        Num sum = numFactory.zero();
+        Num sumOfSquares = numFactory.zero();
+        for (int i = startIndex; i <= index; i++) {
+            Num offset = indicator.getValue(i).minus(anchor);
+            sum = sum.plus(offset);
+            sumOfSquares = sumOfSquares.plus(offset.multipliedBy(offset));
+        }
+        Num n = numFactory.numOf(count);
+        try {
+            return n.multipliedBy(sumOfSquares)
+                    .minus(sum.multipliedBy(sum))
+                    .dividedBy(n.multipliedBy(numFactory.numOf(divisor)));
+        } catch (ArithmeticException nonTerminating) {
+            return NaN.NaN;
+        }
     }
 
     private Num advance(int expected, int previousStart, long expectedRevision, long revision, int earliestChange,

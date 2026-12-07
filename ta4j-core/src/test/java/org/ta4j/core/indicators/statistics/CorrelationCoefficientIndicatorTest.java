@@ -12,11 +12,13 @@ import org.ta4j.core.mocks.MockBarBuilderFactory;
 import org.ta4j.core.BaseBarSeriesBuilder;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.within;
 
 import static org.ta4j.core.indicators.IndicatorSerializationRoundTripTestSupport.serializationSeries;
 import static org.ta4j.core.indicators.IndicatorSerializationRoundTripTestSupport.stableIndexes;
 
 import java.util.List;
+import java.math.MathContext;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.ta4j.core.TestUtils.assertNumEquals;
@@ -32,6 +34,9 @@ import org.ta4j.core.indicators.helpers.ClosePriceIndicator;
 import org.ta4j.core.indicators.helpers.VolumeIndicator;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
 import org.ta4j.core.num.Num;
+import org.ta4j.core.num.DoubleNumFactory;
+import org.ta4j.core.num.DecimalNumFactory;
+import org.ta4j.core.indicators.helpers.FixedIndicator;
 import org.ta4j.core.num.NumFactory;
 
 public class CorrelationCoefficientIndicatorTest extends AbstractIndicatorTest<Indicator<Num>, Num> {
@@ -230,5 +235,35 @@ public class CorrelationCoefficientIndicatorTest extends AbstractIndicatorTest<I
             barSeries.barBuilder().closePrice(value[0]).volume(value[1]).add();
         }
         return barSeries;
+    }
+
+    @Test
+    public void extremeScalesKeepCorrelationScaleInvariant() {
+        NumFactory doubles = DoubleNumFactory.getInstance();
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(doubles).withData(1, 2).build();
+        for (double scale : new double[] { 1e100, 1e-100 }) {
+            Indicator<Num> up = new FixedIndicator<>(series, doubles.numOf(scale), doubles.numOf(3 * scale));
+            Indicator<Num> down = new FixedIndicator<>(series, doubles.numOf(3 * scale), doubles.numOf(scale));
+
+            assertThat(CorrelationCoefficientIndicator.ofPopulation(up, up, 2).getValue(1).doubleValue()).isCloseTo(1,
+                    within(1e-12));
+            assertThat(CorrelationCoefficientIndicator.ofSample(up, up, 2).getValue(1).doubleValue()).isCloseTo(1,
+                    within(1e-12));
+            assertThat(CorrelationCoefficientIndicator.ofPopulation(up, down, 2).getValue(1).doubleValue())
+                    .isCloseTo(-1, within(1e-12));
+            assertThat(CorrelationCoefficientIndicator.ofSample(down, up, 2).getValue(1).doubleValue()).isCloseTo(-1,
+                    within(1e-12));
+        }
+    }
+
+    @Test
+    public void unlimitedPrecisionSelfCorrelationIsOne() {
+        NumFactory unlimited = DecimalNumFactory.getInstance(MathContext.UNLIMITED);
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(unlimited).withData(0, 1, 1, 1).build();
+        Indicator<Num> source = new FixedIndicator<>(series, unlimited.zero(), unlimited.one(), unlimited.one(),
+                unlimited.one());
+
+        assertThat(CorrelationCoefficientIndicator.ofPopulation(source, source, 4).getValue(3))
+                .isEqualByComparingTo(unlimited.one());
     }
 }

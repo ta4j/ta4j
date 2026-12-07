@@ -87,6 +87,10 @@ public class CovarianceIndicator extends CachedIndicator<Num> {
         if (!Num.isFinite(firstAnchor) || !Num.isFinite(secondAnchor)) {
             return NaN.NaN;
         }
+        if (getBarSeries().numFactory().zero() instanceof DecimalNum decimal
+                && decimal.getMathContext().getPrecision() == 0) {
+            return exactCovariance(startIndex, index, firstAnchor, secondAnchor);
+        }
         Num firstAverageOffset = getBarSeries().numFactory().zero();
         Num secondAverageOffset = getBarSeries().numFactory().zero();
         Num coDeviationTotal = getBarSeries().numFactory().zero();
@@ -112,6 +116,31 @@ public class CovarianceIndicator extends CachedIndicator<Num> {
                     .plus(firstDifference.multipliedBy(secondOffset.minus(secondAverageOffset)));
         }
         return coDeviationTotal.dividedBy(getBarSeries().numFactory().numOf(numberOfObservations));
+    }
+
+    private Num exactCovariance(int startIndex, int index, Num firstAnchor, Num secondAnchor) {
+        Num zero = getBarSeries().numFactory().zero();
+        Num firstSum = zero;
+        Num secondSum = zero;
+        Num productSum = zero;
+        for (int i = startIndex; i <= index; i++) {
+            Num firstValue = indicator1.getValue(i);
+            Num secondValue = indicator2.getValue(i);
+            if (!Num.isFinite(firstValue) || !Num.isFinite(secondValue)) {
+                return NaN.NaN;
+            }
+            Num firstOffset = firstValue.minus(firstAnchor);
+            Num secondOffset = secondValue.minus(secondAnchor);
+            firstSum = firstSum.plus(firstOffset);
+            secondSum = secondSum.plus(secondOffset);
+            productSum = productSum.plus(firstOffset.multipliedBy(secondOffset));
+        }
+        Num n = getBarSeries().numFactory().numOf(index - startIndex + 1);
+        try {
+            return n.multipliedBy(productSum).minus(firstSum.multipliedBy(secondSum)).dividedBy(n.multipliedBy(n));
+        } catch (ArithmeticException nonTerminating) {
+            return NaN.NaN;
+        }
     }
 
     private Num calculateFromRunningSums(int index, int numberOfObservations) {

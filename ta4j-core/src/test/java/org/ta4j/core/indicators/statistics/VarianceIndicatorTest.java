@@ -4,6 +4,7 @@
 package org.ta4j.core.indicators.statistics;
 
 import java.util.List;
+import java.math.MathContext;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -313,5 +314,27 @@ public class VarianceIndicatorTest extends AbstractIndicatorTest<Indicator<Num>,
         assertThat(metric.getCountOfUnstableBars()).isEqualTo(6);
         assertNumEquals(2.0 / 3, metric.getValue(5));
         assertNumEquals(2.0 / 3, metric.getValue(6));
+    }
+
+    @Test
+    public void unlimitedPrecisionVarianceUsesExactCenteredSums() {
+        NumFactory unlimited = DecimalNumFactory.getInstance(MathContext.UNLIMITED);
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(unlimited).withData(0, 1, 1, 1).build();
+        Indicator<Num> source = new FixedIndicator<>(series, unlimited.zero(), unlimited.one(), unlimited.one(),
+                unlimited.one());
+
+        assertThat(VarianceIndicator.ofPopulation(source, 4).getValue(3))
+                .isEqualByComparingTo(unlimited.numOf("0.1875"));
+        assertThat(VarianceIndicator.ofSample(source, 4).getValue(3)).isEqualByComparingTo(unlimited.numOf("0.25"));
+    }
+
+    @Test
+    public void unlimitedPrecisionNonterminatingVarianceIsNaN() {
+        NumFactory unlimited = DecimalNumFactory.getInstance(MathContext.UNLIMITED);
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(unlimited).withData(0, 1, 1).build();
+        Indicator<Num> source = new FixedIndicator<>(series, unlimited.zero(), unlimited.one(), unlimited.one());
+
+        assertThat(VarianceIndicator.ofPopulation(source, 3).getValue(2).isNaN()).isTrue();
+        assertThat(VarianceIndicator.ofSample(source, 3).getValue(2).isNaN()).isTrue();
     }
 }

@@ -4,6 +4,7 @@
 package org.ta4j.core.indicators.statistics;
 
 import java.util.List;
+import java.math.MathContext;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -23,6 +24,7 @@ import org.ta4j.core.indicators.helpers.FixedIndicator;
 import org.ta4j.core.indicators.helpers.VolumeIndicator;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
 import org.ta4j.core.num.Num;
+import org.ta4j.core.num.DecimalNumFactory;
 import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.NumFactory;
 
@@ -298,5 +300,18 @@ public class CovarianceIndicatorTest extends AbstractIndicatorTest<Indicator<Num
         assertThat(metric.getCountOfUnstableBars()).isEqualTo(6);
         assertThat(metric.getValue(7).isNaN()).isTrue();
         assertNumEquals(2.0 / 3, metric.getValue(8));
+    }
+
+    @Test
+    public void unlimitedPrecisionCovarianceUsesExactCenteredSums() {
+        NumFactory unlimited = DecimalNumFactory.getInstance(MathContext.UNLIMITED);
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(unlimited).withData(1, 2, 3).build();
+        Indicator<Num> first = new FixedIndicator<>(series, unlimited.zero(), unlimited.one(), unlimited.one());
+        Indicator<Num> second = new FixedIndicator<>(series, unlimited.zero(), unlimited.zero(),
+                unlimited.numOf("13.5"));
+
+        assertThat(new CovarianceIndicator(first, second, 3).getValue(2)).isEqualByComparingTo(unlimited.numOf("1.5"));
+        assertThat(new CovarianceIndicator(second, first, 3).getValue(2)).isEqualByComparingTo(unlimited.numOf("1.5"));
+        assertThat(new CovarianceIndicator(first, first, 3).getValue(2).isNaN()).isTrue();
     }
 }
