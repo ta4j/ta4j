@@ -19,6 +19,7 @@ import java.util.concurrent.atomic.AtomicIntegerFieldUpdater;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.IntConsumer;
 import java.util.function.IntFunction;
+import java.util.function.Supplier;
 
 import org.ta4j.core.Bar;
 import org.ta4j.core.BarSeries;
@@ -66,6 +67,14 @@ import org.ta4j.core.num.Num;
  * updated to use explicit external synchronization.
  */
 public abstract class CachedIndicator<T> extends AbstractIndicator<T> {
+
+    /**
+     * Attempts an optimistic recomputation makes before it gives up on a series
+     * whose head or history keeps changing underneath it.
+     *
+     * @since 0.30.2
+     */
+    protected static final int MAX_SERIES_CHANGE_RETRIES = 1_000;
 
     /**
      * Maximum time (in milliseconds) to wait for a concurrent last-bar computation
@@ -465,9 +474,15 @@ public abstract class CachedIndicator<T> extends AbstractIndicator<T> {
 
     @Override
     public T getValue(int index) {
+        BarSeries series = getBarSeries();
+        BarSeriesChangeSnapshot snapshot = synchronizeCacheWithSeries(series);
+        T cached = cachedValueOrMiss(index, snapshot);
+        if (!isCacheMiss(cached)) {
+            return cached;
+        }
         TransientScope scope = enterTransientScope();
         try {
-            return getValueTracked(index);
+            return getValueTracked(index, series, snapshot);
         } catch (TransientResult transientResult) {
             @SuppressWarnings("unchecked")
             T value = (T) transientResult.value;
@@ -477,10 +492,59 @@ public abstract class CachedIndicator<T> extends AbstractIndicator<T> {
         }
     }
 
-    private T getValueTracked(int index) {
-        BarSeries series = getBarSeries();
-        BarSeriesChangeSnapshot snapshot = synchronizeCacheWithSeries(series);
+    /**
+     * Marker returned by {@link #cachedValueOrMiss(int, BarSeriesChangeSnapshot)}
+     * when the value is not served from the main cache.
+     */
+    private static final Object CACHE_MISS = new Object();
+    private static final Supplier<Object> CACHE_MISS_SUPPLIER = () -> CACHE_MISS;
+
+    /**
+     * Serves a cache hit without entering the per-thread transient scope.
+     *
+     * <p>
+     * A hit only reads a stored value: transient values are never stored, and the
+     * scope is needed only while a value is calculated (where a transient read can
+     * taint it). Skipping the scope on hits saves the {@code ThreadLocal} lookup on
+     * the hottest path. Pruned indexes and the last bar keep their dedicated paths,
+     * so they always report a miss here.
+     *
+     * <p>
+     * Every {@code getValue} calls this first, so it also emits the short-window
+     * warning; {@code getValueTracked} relies on that.
+     *
+     * @param index    the requested index
+     * @param snapshot the series state returned by
+     *                 {@link #synchronizeCacheWithSeries(BarSeries)}
+     * @return the cached value (possibly {@code null}), or the miss marker
+     */
+    final T cachedValueOrMiss(int index, BarSeriesChangeSnapshot snapshot) {
         warnIfWindowIsShorterThanUnstablePeriod(snapshot.maximumBarCount());
+        if (index <= snapshot.removedThroughIndex() || index == snapshot.endIndex()) {
+            return cacheMiss();
+        }
+        @SuppressWarnings("unchecked")
+        Supplier<T> miss = (Supplier<T>) CACHE_MISS_SUPPLIER;
+        // No trace logging here: a level check per hit cost measurable CPU in
+        // backtests. Computed values are still traced on the calculating path.
+        return cache.getOrElse(index, miss);
+    }
+
+    /**
+     * @param value a value returned by
+     *              {@link #cachedValueOrMiss(int, BarSeriesChangeSnapshot)}
+     * @return whether it is the miss marker
+     */
+    static boolean isCacheMiss(Object value) {
+        return value == CACHE_MISS;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <V> V cacheMiss() {
+        return (V) CACHE_MISS;
+    }
+
+    private T getValueTracked(int index, BarSeries series, BarSeriesChangeSnapshot snapshot) {
         final int removedBarsCount = snapshot.removedThroughIndex() + 1;
         final int endIndex = snapshot.endIndex();
 
@@ -529,6 +593,39 @@ public abstract class CachedIndicator<T> extends AbstractIndicator<T> {
         }
         log.warn("{}: maximumBarCount {} is smaller than unstable bars {}; continued values are not blocked",
                 getClass().getName(), maximumBarCount, unstableBars);
+    }
+
+    /**
+     * Bounds an optimistic retry loop that recomputes a value when the series head
+     * or history changes during the computation. Concurrent pruning that never
+     * pauses would otherwise keep the reader spinning forever.
+     *
+     * <p>
+     * On exhaustion the caller returns its unavailable value ({@code NaN} for a
+     * {@code Num}). When called inside a cached calculation, that calculation is
+     * marked transient (see {@link #markResultTransient()}) so the unavailable
+     * value is not cached and a later stable read recomputes.
+     *
+     * @param attempt zero-based number of the attempt about to start
+     * @return {@code true} once {@link #MAX_SERIES_CHANGE_RETRIES} attempts have
+     *         been made
+     * @since 0.30.2
+     */
+    protected static boolean seriesChangeRetriesExhausted(int attempt) {
+        TransientScope scope = TRANSIENT_SCOPE.get();
+        if (scope.depth == 0 && attempt == 0) {
+            scope.retriesExhausted = false;
+        }
+        if (attempt < MAX_SERIES_CHANGE_RETRIES && !scope.retriesExhausted) {
+            return false;
+        }
+        // Enclosing retry loops give up too; otherwise nested budgets multiply.
+        scope.retriesExhausted = true;
+        // Outside any evaluation there is no cache store to suppress.
+        if (scope.depth > 0) {
+            scope.tainted = true;
+        }
+        return true;
     }
 
     /**
@@ -1635,7 +1732,11 @@ public abstract class CachedIndicator<T> extends AbstractIndicator<T> {
      * @since 0.29.1
      */
     protected static void markResultTransient() {
-        TRANSIENT_SCOPE.get().tainted = true;
+        TransientScope scope = TRANSIENT_SCOPE.get();
+        // Outside an evaluation the mark would leak into the next one.
+        if (scope.depth > 0) {
+            scope.tainted = true;
+        }
     }
 
     /**
@@ -1713,7 +1814,8 @@ public abstract class CachedIndicator<T> extends AbstractIndicator<T> {
      */
     static final class TransientScope {
         private int depth;
-        private boolean tainted;
+        boolean tainted;
+        private boolean retriesExhausted;
         private Map<CachedIndicator<?>, Map<Integer, Object>> values;
         // Entries in creation order; depths never decrease along the list because
         // deeper entries are dropped when their read returns. Dropping by depth
@@ -1768,6 +1870,9 @@ public abstract class CachedIndicator<T> extends AbstractIndicator<T> {
 
     static TransientScope enterTransientScope() {
         TransientScope scope = TRANSIENT_SCOPE.get();
+        if (scope.depth == 0) {
+            scope.retriesExhausted = false;
+        }
         scope.depth++;
         return scope;
     }

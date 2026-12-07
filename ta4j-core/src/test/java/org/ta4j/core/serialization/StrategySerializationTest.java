@@ -31,6 +31,7 @@ import org.ta4j.core.indicators.RSIIndicator;
 import org.ta4j.core.indicators.helpers.ClosePriceIndicator;
 import org.ta4j.core.indicators.helpers.CrossIndicator;
 import org.ta4j.core.indicators.helpers.FixedBooleanIndicator;
+import org.ta4j.core.rules.named.NamedRule;
 import org.ta4j.core.rules.AndRule;
 import org.ta4j.core.rules.BooleanIndicatorRule;
 import org.ta4j.core.rules.CrossedDownIndicatorRule;
@@ -42,6 +43,8 @@ import org.ta4j.core.rules.StopLossRule;
 import org.ta4j.core.rules.UnderIndicatorRule;
 import org.ta4j.core.strategy.named.NamedStrategy;
 import org.ta4j.core.strategy.named.NamedStrategyFixture;
+
+import ta4jtest.external.RuleHolder;
 
 public class StrategySerializationTest {
 
@@ -1393,6 +1396,63 @@ public class StrategySerializationTest {
      * it. The type name deliberately omits "Rule" so rule descriptors reach the
      * strategy-side rule resolver.
      */
+    @Test
+    public void untrustedJsonRejectsCustomTypesThatTrustedJsonRestores() {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3).build();
+        Strategy original = new BaseStrategy("Custom", new ta4jtest.external.ExternalRules.TrustedRule(),
+                new ta4jtest.external.ExternalRules.TrustedRule());
+        String json = original.toJson();
+
+        assertThrows(IllegalArgumentException.class, () -> StrategySerialization.fromJson(series, json));
+        Strategy restored = StrategySerialization.fromTrustedJson(series, json);
+        assertThat(restored.toJson()).isEqualTo(json);
+    }
+
+    @Test
+    public void registeredNestedNamedRuleRoundTripsThroughCanonicalJson() {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3, 4).build();
+        Class<RuleHolder.RegisteredRule> type = RuleHolder.RegisteredRule.class;
+        Strategy original = new BaseStrategy("Registered", RuleHolder.RegisteredRule.create(),
+                RuleHolder.RegisteredRule.create());
+        String json = original.toJson();
+
+        NamedRule.registerImplementation(type);
+        try {
+            Strategy restored = StrategySerialization.fromJson(series, json);
+            assertThat(restored.getEntryRule()).isExactlyInstanceOf(type);
+            assertThat(restored.getExitRule()).isExactlyInstanceOf(type);
+            assertThat(restored.toJson()).isEqualTo(json);
+        } finally {
+            NamedRule.unregisterImplementation(type);
+        }
+
+        assertThrows(IllegalArgumentException.class, () -> StrategySerialization.fromJson(series, json));
+    }
+
+    @Test
+    public void deeplyNestedVersionTwoRulesFailWithoutStackOverflow() {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3).build();
+        String leaf = "{\"type\":\"StopLoss\",\"args\":[1]}";
+        String rule = leaf;
+        for (int depth = 0; depth < 5_000; depth++) {
+            rule = "{\"type\":\"And\",\"rules\":[" + rule + "," + leaf + "]}";
+        }
+        String json = "{\"version\":2,\"entryRule\":" + rule + ",\"exitRule\":" + leaf + "}";
+
+        assertThrows(RuntimeException.class, () -> StrategySerialization.fromJson(series, json));
+    }
+
+    @Test
+    public void escapedVersionKeyStillSelectsVersionTwoValidation() {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3).build();
+        String json = "{\"\\u0076ersion\":2,\"type\":\"Unsupported\",\"entryRule\":\"StopLoss(1)\","
+                + "\"exitRule\":\"StopGain(1)\"}";
+
+        IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
+                () -> StrategySerialization.fromJson(series, json));
+        assertThat(failure).hasMessageContaining("Unsupported v2 strategy type");
+    }
+
     private static final class StaticInitializerProbe {
 
         static {
@@ -1410,11 +1470,11 @@ public class StrategySerializationTest {
         }
     }
 
-    private static final class SerializableRule extends org.ta4j.core.rules.AbstractRule {
+    public static final class SerializableRule extends org.ta4j.core.rules.AbstractRule {
 
         private final boolean satisfied;
 
-        private SerializableRule(boolean satisfied) {
+        public SerializableRule(boolean satisfied) {
             this.satisfied = satisfied;
         }
 
@@ -1533,7 +1593,7 @@ public class StrategySerializationTest {
         }
     }
 
-    private static final class CustomTestStrategy extends BaseStrategy {
+    public static final class CustomTestStrategy extends BaseStrategy {
 
         public CustomTestStrategy(String name, Rule entryRule, Rule exitRule, int unstableBars) {
             super(name, entryRule, exitRule, unstableBars);
