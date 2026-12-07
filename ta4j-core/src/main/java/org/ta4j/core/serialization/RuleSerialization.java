@@ -926,11 +926,11 @@ public final class RuleSerialization {
         if (namedRule != null) {
             return paramType.isAssignableFrom(namedRule);
         }
-        if (loadable != null && !builtIn) {
-            return paramType.isAssignableFrom(loadable);
-        }
         if (!builtIn) {
-            boolean resolved = false;
+            if (loadable != null && paramType.isAssignableFrom(loadable)) {
+                return true;
+            }
+            boolean resolved = loadable != null;
             for (Class<?> kind : List.of(Indicator.class, Rule.class)) {
                 Class<?> plugin = RegisteredTypeResolvers.resolve(childType, kind);
                 if (plugin != null && !plugin.getName().startsWith(DescriptorTrust.CORE_PACKAGE_PREFIX)) {
