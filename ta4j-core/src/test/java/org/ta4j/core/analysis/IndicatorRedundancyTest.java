@@ -318,6 +318,11 @@ class IndicatorRedundancyTest {
                 "100000000000000000001");
     }
 
+    @Test
+    void logChangesSurviveDecimalsBeyondDoubleRange() {
+        assertChangesAnalyzed(DecimalNumFactory.getInstance(MathContext.UNLIMITED), "1E+310", "1.0000000001E+310");
+    }
+
     private static void assertChangesAnalyzed(NumFactory decimals, String low, String high) {
         BarSeries series = new MockBarSeriesBuilder().withNumFactory(decimals).build();
         Random random = new Random(83);

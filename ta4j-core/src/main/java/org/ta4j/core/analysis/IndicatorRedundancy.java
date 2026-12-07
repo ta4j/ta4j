@@ -3,6 +3,7 @@
  */
 package org.ta4j.core.analysis;
 
+import java.math.MathContext;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -360,7 +361,9 @@ public final class IndicatorRedundancy {
             try {
                 relative = difference.dividedBy(previous).doubleValue();
             } catch (ArithmeticException nonterminating) {
-                relative = difference.doubleValue() / previous.doubleValue();
+                relative = difference.bigDecimalValue()
+                        .divide(previous.bigDecimalValue(), MathContext.DECIMAL64)
+                        .doubleValue();
             }
         } catch (ArithmeticException notRepresentable) {
             return logChange(current.doubleValue(), previous.doubleValue());
