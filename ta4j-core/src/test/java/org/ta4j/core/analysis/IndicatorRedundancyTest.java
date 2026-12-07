@@ -314,6 +314,8 @@ class IndicatorRedundancyTest {
         assertChangesAnalyzed(DecimalNumFactory.getInstance(new MathContext(2, RoundingMode.UNNECESSARY)), "1E+20",
                 "1");
         assertChangesAnalyzed(DecimalNumFactory.getInstance(MathContext.UNLIMITED), "3", "4");
+        assertChangesAnalyzed(DecimalNumFactory.getInstance(MathContext.UNLIMITED), "100000000000000000000",
+                "100000000000000000001");
     }
 
     private static void assertChangesAnalyzed(NumFactory decimals, String low, String high) {

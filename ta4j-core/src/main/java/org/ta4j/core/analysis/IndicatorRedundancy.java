@@ -340,13 +340,19 @@ public final class IndicatorRedundancy {
         if (!Num.isFinite(current) || !Num.isFinite(previous) || !current.isPositive() || !previous.isPositive()) {
             return Double.NaN;
         }
+        double relative;
         try {
-            double relative = current.minus(previous).dividedBy(previous).doubleValue();
-            if (Double.isFinite(relative) && relative > -1d) {
-                return Math.log1p(relative);
+            Num difference = current.minus(previous);
+            try {
+                relative = difference.dividedBy(previous).doubleValue();
+            } catch (ArithmeticException nonterminating) {
+                relative = difference.doubleValue() / previous.doubleValue();
             }
         } catch (ArithmeticException notRepresentable) {
             return logChange(current.doubleValue(), previous.doubleValue());
+        }
+        if (Double.isFinite(relative) && relative > -1d) {
+            return Math.log1p(relative);
         }
         return logChange(current.doubleValue(), previous.doubleValue());
     }

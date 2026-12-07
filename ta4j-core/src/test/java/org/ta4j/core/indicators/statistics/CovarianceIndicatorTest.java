@@ -361,7 +361,8 @@ public class CovarianceIndicatorTest extends AbstractIndicatorTest<Indicator<Num
                 doubles.numOf(1e300));
         Indicator<Num> subnormal = new FixedIndicator<>(secondSeries, doubles.numOf(3 * m), doubles.numOf(4 * m),
                 doubles.numOf(2 * m));
-        assertThat(new CovarianceIndicator(swing, subnormal, 3).getValue(2).isNaN()).isTrue();
+        assertThat(new CovarianceIndicator(swing, subnormal, 3).getValue(2).doubleValue())
+                .isCloseTo(-3.293770972274977e-24, within(1e-36));
 
         Indicator<Num> threeMinimal = new FixedIndicator<>(secondSeries, doubles.zero(), doubles.numOf(3 * m),
                 doubles.zero());
@@ -381,6 +382,10 @@ public class CovarianceIndicatorTest extends AbstractIndicatorTest<Indicator<Num
         Indicator<Num> minimalSteps = new FixedIndicator<>(otherFourBars, doubles.zero(), doubles.numOf(4 * m),
                 doubles.numOf(8 * m), doubles.numOf(7 * m));
         assertThat(new CovarianceIndicator(ulps, minimalSteps, 4).getValue(3).doubleValue())
+                .isCloseTo(1.4693679385278594e-39, within(1e-52));
+        Indicator<Num> roundedAway = new FixedIndicator<>(otherFourBars, doubles.zero(), doubles.numOf(4 * m),
+                doubles.numOf(8 * m), doubles.numOf(6 * m));
+        assertThat(new CovarianceIndicator(ulps, roundedAway, 4).getValue(3).doubleValue())
                 .isCloseTo(1.4693679385278594e-39, within(1e-52));
     }
 }

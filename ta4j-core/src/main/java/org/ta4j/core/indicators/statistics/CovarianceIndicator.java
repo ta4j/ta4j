@@ -130,8 +130,8 @@ public class CovarianceIndicator extends CachedIndicator<Num> {
             Num count = getBarSeries().numFactory().numOf(observations);
             Num firstIncrement = firstDifference.dividedBy(count);
             Num secondIncrement = secondDifference.dividedBy(count);
-            if (lostSubnormal(firstIncrement, firstDifference, count)
-                    || lostSubnormal(secondIncrement, secondDifference, count)) {
+            if (firstIncrement instanceof DoubleNum && (lostPrecision(firstIncrement, firstDifference, count)
+                    || lostPrecision(secondIncrement, secondDifference, count))) {
                 return exactBinaryCovariance(startIndex, index);
             }
             if (lostPrecision(firstIncrement, firstDifference, count)
