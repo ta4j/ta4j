@@ -28,6 +28,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
@@ -93,6 +94,7 @@ public final class NamedComponentRegistry<T> {
 
     private final Map<String, List<Registration<T>>> registry = new ConcurrentHashMap<>();
     private final Set<String> scannedPackages = ConcurrentHashMap.newKeySet();
+    private final Set<Class<?>> ownedTypes = Collections.newSetFromMap(new WeakHashMap<>());
     private final AtomicBoolean defaultPackagesInitialized = new AtomicBoolean();
     private final Object initializationLock = new Object();
 
@@ -137,7 +139,9 @@ public final class NamedComponentRegistry<T> {
 
     /**
      * Registers a named component implementation. Registering a class that is
-     * already registered, with or without an owner, does nothing.
+     * already registered, with or without an owner, does nothing, as does one that
+     * an owner registered before: an instance constructed while its owner
+     * unregisters must not restore it without an owner.
      *
      * @param type component subtype
      * @throws IllegalArgumentException when the type name cannot form a valid
@@ -150,7 +154,9 @@ public final class NamedComponentRegistry<T> {
         Objects.requireNonNull(type, "type");
         String key = buildLabel(type);
         synchronized (initializationLock) {
-            addUnowned(key, type);
+            if (!ownedTypes.contains(type)) {
+                addUnowned(key, type);
+            }
         }
     }
 
@@ -194,6 +200,7 @@ public final class NamedComponentRegistry<T> {
                 }
             }
             pending.forEach((key, entries) -> registry.put(key, List.copyOf(entries)));
+            ownedTypes.addAll(types);
         }
     }
 

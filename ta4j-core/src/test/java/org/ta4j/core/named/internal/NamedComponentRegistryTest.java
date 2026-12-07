@@ -131,6 +131,21 @@ class NamedComponentRegistryTest {
     }
 
     @Test
+    public void constructionAfterOwnerUnregistersDoesNotRestoreTheType() {
+        NamedComponentRegistry<NamedStrategy> registry = newRegistry();
+        registry.registerImplementations("v1", List.of(ConflictingStrategies.First.ConflictingStrategy.class));
+        registry.unregisterAll("v1");
+
+        registry.registerImplementation(ConflictingStrategies.First.ConflictingStrategy.class);
+        registry.registerImplementations("v2", List.of(ConflictingStrategies.Second.ConflictingStrategy.class));
+
+        assertEquals(ConflictingStrategies.Second.ConflictingStrategy.class,
+                registry.requireRegistered("ConflictingStrategy"));
+        assertEquals(1, registry.unregisterAll("v2"));
+        assertFalse(registry.lookup("ConflictingStrategy").isPresent());
+    }
+
+    @Test
     public void ownedRegistrationNeverShadowsAnUnownedOne() {
         NamedComponentRegistry<NamedStrategy> registry = newRegistry();
         registry.registerImplementation(ConflictingStrategies.First.ConflictingStrategy.class);

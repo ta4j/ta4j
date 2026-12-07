@@ -10,6 +10,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.File;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.lang.reflect.Constructor;
@@ -18,6 +19,7 @@ import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -246,6 +248,38 @@ class PluginClassLoaderTest {
     }
 
     @Test
+    void pluginIndicatorsNamedLikeABuiltInAreRejectedOnWrite() throws Exception {
+        TypeResolver.register("v1", TypeResolver.definedBy(firstVersion));
+        Indicator<?> impostor = (Indicator<?>) firstVersion.loadClass("ClosePriceIndicator")
+                .getConstructor(BarSeries.class)
+                .newInstance(series);
+
+        assertThrows(IndicatorSerializationException.class, () -> IndicatorSerialization.toJson(impostor));
+    }
+
+    @Test
+    void providersMayOnlyListStrategiesTheirLoaderDefines() throws Exception {
+        try (URLClassLoader child = compile(pluginRoot.resolve("child"), Map.of("acme.child.ChildStrategies", """
+                package acme.child;
+
+                import java.util.Collection;
+                import java.util.List;
+                import org.ta4j.core.strategy.named.NamedStrategy;
+                import org.ta4j.core.strategy.named.NamedStrategyProvider;
+
+                public class ChildStrategies implements NamedStrategyProvider {
+                    @Override
+                    public Collection<Class<? extends NamedStrategy>> namedStrategies() {
+                        return List.of(acme.plugin.PluginStrategy.class);
+                    }
+                }
+                """), "acme.child.ChildStrategies", firstVersion, pluginRoot.resolve("v1/classes").toString())) {
+            assertThrows(IllegalArgumentException.class, () -> NamedStrategy.registerProviders("v2", child));
+            assertFalse(NamedStrategy.lookup("PluginStrategy").isPresent());
+        }
+    }
+
+    @Test
     void definedByIgnoresClassesFromParentLoaders() {
         TypeResolver resolver = TypeResolver.definedBy(firstVersion);
 
@@ -274,11 +308,6 @@ class PluginClassLoaderTest {
     }
 
     private static URLClassLoader compilePlugin(Path root) throws IOException {
-        Path sources = root.resolve("src");
-        Path classes = root.resolve("classes");
-        Path packageDir = sources.resolve(PACKAGE.replace('.', '/'));
-        Files.createDirectories(packageDir);
-        Files.createDirectories(classes.resolve("META-INF/services"));
         Map<String, String> files = Map.of("PluginIndicator", """
                 package acme.plugin;
 
@@ -449,10 +478,46 @@ class PluginClassLoaderTest {
                             }
                         }
                         """);
-        List<String> arguments = new ArrayList<>(List.of("-d", classes.toString(), "-classpath",
-                System.getProperty("surefire.test.class.path", System.getProperty("java.class.path")), "-proc:none"));
-        for (Map.Entry<String, String> file : files.entrySet()) {
-            Path source = packageDir.resolve(file.getKey() + ".java");
+        Map<String, String> sources = new LinkedHashMap<>();
+        files.forEach((name, source) -> sources.put(PACKAGE + "." + name, source));
+        sources.put("ClosePriceIndicator", """
+                import org.ta4j.core.BarSeries;
+                import org.ta4j.core.indicators.CachedIndicator;
+                import org.ta4j.core.num.Num;
+
+                public class ClosePriceIndicator extends CachedIndicator<Num> {
+                    public ClosePriceIndicator(BarSeries series) {
+                        super(series);
+                    }
+
+                    @Override
+                    protected Num calculate(int index) {
+                        return getBarSeries().numFactory().zero();
+                    }
+
+                    @Override
+                    public int getCountOfUnstableBars() {
+                        return 0;
+                    }
+                }
+                """);
+        return compile(root, sources, PACKAGE + ".PluginStrategies", PluginClassLoaderTest.class.getClassLoader(), "");
+    }
+
+    private static URLClassLoader compile(Path root, Map<String, String> sourcesByClass, String provider,
+            ClassLoader parent, String extraClasspath) throws IOException {
+        Path sources = root.resolve("src");
+        Path classes = root.resolve("classes");
+        Files.createDirectories(classes.resolve("META-INF/services"));
+        String classpath = System.getProperty("surefire.test.class.path", System.getProperty("java.class.path"));
+        if (!extraClasspath.isEmpty()) {
+            classpath += File.pathSeparator + extraClasspath;
+        }
+        List<String> arguments = new ArrayList<>(
+                List.of("-d", classes.toString(), "-classpath", classpath, "-proc:none"));
+        for (Map.Entry<String, String> file : sourcesByClass.entrySet()) {
+            Path source = sources.resolve(file.getKey().replace('.', '/') + ".java");
+            Files.createDirectories(source.getParent());
             Files.writeString(source, file.getValue());
             arguments.add(source.toString());
         }
@@ -461,10 +526,9 @@ class PluginClassLoaderTest {
             throw new IllegalStateException("Plugin fixture failed to compile");
         }
         Files.writeString(classes.resolve("META-INF/services/" + NamedStrategyProvider.class.getName()),
-                PACKAGE + ".PluginStrategies\n");
+                provider + "\n");
         try {
-            return new URLClassLoader(new URL[] { classes.toUri().toURL() },
-                    PluginClassLoaderTest.class.getClassLoader());
+            return new URLClassLoader(new URL[] { classes.toUri().toURL() }, parent);
         } catch (IOException ex) {
             throw new UncheckedIOException(ex);
         }

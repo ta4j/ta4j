@@ -243,15 +243,17 @@ public abstract class NamedStrategy extends BaseStrategy {
      * Registers, on behalf of {@code owner}, the strategies listed by every
      * {@link NamedStrategyProvider} that {@code loader} itself defines. Providers
      * visible only through a parent loader are ignored, so passing a plugin's
-     * loader registers that plugin's strategies alone. Registration is all or
-     * nothing.
+     * loader registers that plugin's strategies alone. Every listed strategy must
+     * be defined by {@code loader} too. Registration is all or nothing.
      *
      * @param owner  token identifying the registering group, compared with
      *               {@link Object#equals(Object)}
      * @param loader class loader whose providers are used
      * @return the registered strategy types, in provider order
      * @throws IllegalArgumentException            when a type name cannot form a
-     *                                             valid compact label
+     *                                             valid compact label, or a listed
+     *                                             strategy is defined by another
+     *                                             loader
      * @throws IllegalStateException               when a simple name conflicts, as
      *                                             for
      *                                             {@link #registerImplementation(Object, Class)}
@@ -267,6 +269,12 @@ public abstract class NamedStrategy extends BaseStrategy {
                 .filter(provider -> provider.type().getClassLoader() == loader)
                 .flatMap(provider -> List.copyOf(provider.get().namedStrategies()).stream())
                 .toList();
+        for (Class<? extends NamedStrategy> type : types) {
+            if (type.getClassLoader() != loader) {
+                throw new IllegalArgumentException(
+                        "Provider strategy " + type.getName() + " is not defined by the given class loader");
+            }
+        }
         REGISTRY.registerImplementations(owner, types);
         return types;
     }

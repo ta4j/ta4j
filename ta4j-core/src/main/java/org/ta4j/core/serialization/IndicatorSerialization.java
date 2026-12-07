@@ -304,8 +304,10 @@ public final class IndicatorSerialization {
         if (indicatorClass.equals(builtIn)) {
             return simpleName;
         }
-        if (indicatorClass.equals(RegisteredTypeResolvers.resolve(indicatorClass.getName(), Indicator.class))) {
-            return indicatorClass.getName();
+        String binaryName = indicatorClass.getName();
+        if (resolveIndicatorClass(binaryName) == null
+                && indicatorClass.equals(RegisteredTypeResolvers.resolve(binaryName, Indicator.class))) {
+            return binaryName;
         }
         if (builtIn != null) {
             throw new IndicatorSerializationException("Indicator type " + indicatorClass.getName()
