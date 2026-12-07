@@ -5,6 +5,7 @@ package org.ta4j.core.indicators.averages;
 
 import org.ta4j.core.Indicator;
 import org.ta4j.core.indicators.RecursiveCachedIndicator;
+import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.Num;
 
 /**
@@ -58,10 +59,16 @@ public class MCGinleyMAIndicator extends RecursiveCachedIndicator<Num> {
 
         // Speed ratio (smoothing factor)
         Num numBars = indicator.getBarSeries().numFactory().numOf(barCount);
-        Num speedRatio = numBars.multipliedBy(currentPrice.dividedBy(previousMcGinley).pow(4));
+        try {
+            Num speedRatio = numBars.multipliedBy(currentPrice.dividedBy(previousMcGinley).pow(4));
 
-        // McGinley formula
-        return previousMcGinley.plus(currentPrice.minus(previousMcGinley).dividedBy(speedRatio));
+            // McGinley formula
+            Num mcGinley = previousMcGinley.plus(currentPrice.minus(previousMcGinley).dividedBy(speedRatio));
+            return Num.isFinite(mcGinley) ? mcGinley : NaN.NaN;
+        } catch (ArithmeticException exception) {
+            // The number context cannot represent the result without rounding
+            return NaN.NaN;
+        }
 
     }
 
