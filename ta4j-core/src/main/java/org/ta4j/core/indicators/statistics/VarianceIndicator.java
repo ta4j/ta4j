@@ -10,6 +10,7 @@ import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import org.ta4j.core.Indicator;
 import org.ta4j.core.indicators.CachedIndicator;
 import org.ta4j.core.num.DecimalNum;
+import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.Num;
 import org.ta4j.core.num.NumFactory;
 
@@ -95,7 +96,8 @@ public class VarianceIndicator extends CachedIndicator<Num> {
     @Override
     @SuppressFBWarnings(value = "AT_STALE_THREAD_WRITE_OF_PRIMITIVE", justification = "Rolling aggregate state is read and written only while holding rollingLock.")
     protected Num calculate(int index) {
-        final int startIndex = Math.max(Math.max(0, getBarSeries().getBeginIndex()), index - barCount + 1);
+        final int startIndex = (int) Math.max(Math.max(0L, getBarSeries().getBeginIndex()),
+                (long) index - barCount + 1L);
         final int numberOfObservations = index - startIndex + 1;
         NumFactory numFactory = getBarSeries().numFactory();
         var series = getBarSeries();
@@ -123,16 +125,26 @@ public class VarianceIndicator extends CachedIndicator<Num> {
                 }
             }
         }
+        if (numFactory.zero() instanceof DecimalNum decimal && decimal.getMathContext().getPrecision() == 0) {
+            return exactVariance(startIndex, index, numberOfObservations, numFactory);
+        }
         Num anchor = indicator.getValue(startIndex);
         Num averageOffset = numFactory.zero();
         Num squaredDeviationTotal = numFactory.zero();
         int observationCount = 1;
-        for (int i = startIndex + 1; i <= index; i++) {
-            Num offset = indicator.getValue(i).minus(anchor);
-            observationCount++;
-            Num difference = offset.minus(averageOffset);
-            averageOffset = averageOffset.plus(difference.dividedBy(numFactory.numOf(observationCount)));
-            squaredDeviationTotal = squaredDeviationTotal.plus(difference.multipliedBy(offset.minus(averageOffset)));
+        try {
+            for (long i = (long) startIndex + 1L; i <= (long) index; i++) {
+                Num offset = indicator.getValue((int) i).minus(anchor);
+                observationCount++;
+                Num difference = offset.minus(averageOffset);
+                averageOffset = averageOffset.plus(difference.dividedBy(numFactory.numOf(observationCount)));
+                squaredDeviationTotal = squaredDeviationTotal
+                        .plus(difference.multipliedBy(offset.minus(averageOffset)));
+            }
+        } catch (ArithmeticException roundingNecessary) {
+            // Contexts such as RoundingMode.UNNECESSARY reject intermediate means
+            // whose final result is still exact.
+            return exactVariance(startIndex, index, numberOfObservations, numFactory);
         }
         if (snapshot != null && !terminal && snapshot.revision() >= 0 && Num.isFinite(anchor)
                 && Num.isFinite(averageOffset) && Num.isFinite(squaredDeviationTotal) && rollingLock.tryLock()) {
@@ -154,6 +166,33 @@ public class VarianceIndicator extends CachedIndicator<Num> {
             return numFactory.zero();
         }
         return squaredDeviationTotal.dividedBy(numFactory.numOf(divisor));
+    }
+
+    private Num exactVariance(int startIndex, int index, int count, NumFactory numFactory) {
+        try {
+            return exactVarianceOrThrow(startIndex, index, count, numFactory);
+        } catch (ArithmeticException notRepresentable) {
+            return NaN.NaN;
+        }
+    }
+
+    private Num exactVarianceOrThrow(int startIndex, int index, int count, NumFactory numFactory) {
+        int divisor = sampleType.isSample() ? count - 1 : count;
+        if (divisor <= 0) {
+            return numFactory.zero();
+        }
+        Num anchor = indicator.getValue(startIndex);
+        Num sum = numFactory.zero();
+        Num sumOfSquares = numFactory.zero();
+        for (long i = startIndex; i <= index; i++) {
+            Num offset = indicator.getValue((int) i).minus(anchor);
+            sum = sum.plus(offset);
+            sumOfSquares = sumOfSquares.plus(offset.multipliedBy(offset));
+        }
+        Num n = numFactory.numOf(count);
+        return n.multipliedBy(sumOfSquares)
+                .minus(sum.multipliedBy(sum))
+                .dividedBy(n.multipliedBy(numFactory.numOf(divisor)));
     }
 
     private Num advance(int expected, int previousStart, long expectedRevision, long revision, int earliestChange,
@@ -219,7 +258,8 @@ public class VarianceIndicator extends CachedIndicator<Num> {
 
     @Override
     public int getCountOfUnstableBars() {
-        return indicator.getCountOfUnstableBars() + barCount - 1;
+        long unstableBars = (long) indicator.getCountOfUnstableBars() + barCount - 1L;
+        return CorrelationWindowSupport.clampUnstableBars(unstableBars);
     }
 
     @Override

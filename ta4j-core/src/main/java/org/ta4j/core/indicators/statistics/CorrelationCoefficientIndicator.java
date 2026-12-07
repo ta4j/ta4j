@@ -7,6 +7,8 @@ import java.util.Objects;
 
 import org.ta4j.core.Indicator;
 import org.ta4j.core.indicators.CachedIndicator;
+import org.ta4j.core.num.DoubleNum;
+import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.Num;
 
 /**
@@ -90,20 +92,34 @@ public class CorrelationCoefficientIndicator extends CachedIndicator<Num> {
 
     @Override
     protected Num calculate(int index) {
-        Num cov = covariance.getValue(index);
-        if (sampleType.isSample()) {
-            final int startIndex = Math.max(Math.max(0, getBarSeries().getBeginIndex()), index - barCount + 1);
-            final int numberOfObservations = index - startIndex + 1;
-            if (numberOfObservations > 1) {
-                final var numFactory = getBarSeries().numFactory();
-                cov = cov.multipliedBy(numFactory.numOf(numberOfObservations))
-                        .dividedBy(numFactory.numOf(numberOfObservations - 1));
+        try {
+            Num cov = covariance.getValue(index);
+            if (sampleType.isSample()) {
+                final int startIndex = Math.max(Math.max(0, getBarSeries().getBeginIndex()), index - barCount + 1);
+                final int numberOfObservations = index - startIndex + 1;
+                if (numberOfObservations > 1) {
+                    final var numFactory = getBarSeries().numFactory();
+                    cov = cov.multipliedBy(numFactory.numOf(numberOfObservations))
+                            .dividedBy(numFactory.numOf(numberOfObservations - 1));
+                }
             }
+            return cov.dividedBy(denominator(variance1.getValue(index), variance2.getValue(index)));
+        } catch (ArithmeticException nonTerminating) {
+            return NaN.NaN;
         }
-        Num var1 = variance1.getValue(index);
-        Num var2 = variance2.getValue(index);
-        Num multipliedSqrt = var1.multipliedBy(var2).sqrt();
-        return cov.dividedBy(multipliedSqrt);
+    }
+
+    private static Num denominator(Num var1, Num var2) {
+        Num product = var1.multipliedBy(var2);
+        // Subnormal doubles keep too few bits for an accurate root.
+        if (Num.isFinite(product)
+                && (!(product instanceof DoubleNum) || Math.abs(product.doubleValue()) >= Double.MIN_NORMAL)) {
+            return product.sqrt();
+        }
+        if (Num.isFinite(var1) && Num.isFinite(var2) && var1.isPositive() && var2.isPositive()) {
+            return var1.sqrt().multipliedBy(var2.sqrt());
+        }
+        return product.sqrt();
     }
 
     @Override
