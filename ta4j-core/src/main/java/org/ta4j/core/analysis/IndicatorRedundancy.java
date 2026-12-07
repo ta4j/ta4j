@@ -1,0 +1,1196 @@
+/*
+ * SPDX-License-Identifier: MIT
+ */
+package org.ta4j.core.analysis;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.ConcurrentModificationException;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.function.Function;
+
+import org.ta4j.core.BarSeries;
+import org.ta4j.core.Indicator;
+import org.ta4j.core.indicators.IndicatorUtils;
+import org.ta4j.core.num.Num;
+
+/**
+ * Finds which indicators on one bar series carry the same information, and the
+ * fewest parameter values that stand in for a parameter sweep.
+ *
+ * <p>
+ * Indicators are compared on a {@link View} of their values, by default
+ * bar-to-bar changes: price-following indicators trend with price, so their
+ * levels correlate near 1 whatever they measure. Shared variance is the squared
+ * Pearson correlation (R²) of two views; joint shared variance is the R² of a
+ * least-squares fit of one view on several others.
+ *
+ * <pre>{@code
+ * IndicatorRedundancy.Report report = IndicatorRedundancy.of(series)
+ *         .add("sma20", new SMAIndicator(close, 20))
+ *         .add("stochK14", new StochasticOscillatorKIndicator(series, 14))
+ *         .add("willR14", new WilliamsRIndicator(series, 14))
+ *         .analyze();
+ * report.dropped(); // [willR14]
+ *
+ * IndicatorRedundancy.SweepReport<Integer> sweep = IndicatorRedundancy.of(series)
+ *         .sweep(n -> new SMAIndicator(close, n), IntStream.rangeClosed(2, 100).boxed().toList())
+ *         .analyze();
+ * sweep.representatives();
+ * }</pre>
+ *
+ * <p>
+ * Each run reads every indicator once over one retained range of the series,
+ * from the first bar at which all of them are stable, and drops bars where any
+ * view is undefined. Values are converted to {@code double} once: the results
+ * are statistical estimates, and the fits run on primitive arrays. If the
+ * series history changes while values are read, the run retries
+ * {@value #MAX_READ_ATTEMPTS} times, then throws
+ * {@link ConcurrentModificationException}.
+ *
+ * <p>
+ * Instances are single-use builders and are not thread-safe; reports are
+ * immutable.
+ *
+ * @since 0.30.2
+ */
+public final class IndicatorRedundancy {
+
+    /** Largest number of indicators one {@link #analyze()} accepts. */
+    public static final int MAX_INDICATORS = 128;
+
+    /** Largest number of parameter values one sweep accepts. */
+    public static final int MAX_SWEEP_VALUES = 512;
+
+    /** Default shared-variance threshold above which an indicator is redundant. */
+    public static final double DEFAULT_THRESHOLD = 0.90;
+
+    /** Default number of contiguous periods every verdict must hold in. */
+    public static final int DEFAULT_BLOCKS = 4;
+
+    /** Default share of a sweep's information its representatives must cover. */
+    public static final double DEFAULT_COVERAGE = 0.90;
+
+    /**
+     * Fewest samples a period needs before a verdict is drawn from it; shorter
+     * periods leave every statistic undefined and nothing is dropped.
+     */
+    public static final int MIN_SAMPLES_PER_BLOCK = 30;
+
+    static final int MAX_READ_ATTEMPTS = 3;
+
+    private static final double PIVOT_TOLERANCE = 1e-12;
+    private static final double EXPLANATION_SLACK = 0.01;
+
+    private final BarSeries series;
+    private final Map<String, Source> sources = new LinkedHashMap<>();
+    private double threshold = DEFAULT_THRESHOLD;
+    private int blocks = DEFAULT_BLOCKS;
+
+    private IndicatorRedundancy(BarSeries series) {
+        this.series = Objects.requireNonNull(series, "series must not be null");
+    }
+
+    /**
+     * Starts an analysis of indicators built on {@code series}.
+     *
+     * @param series the bar series every indicator reads
+     * @return a new builder
+     * @throws NullPointerException if {@code series} is null
+     * @since 0.30.2
+     */
+    public static IndicatorRedundancy of(BarSeries series) {
+        return new IndicatorRedundancy(series);
+    }
+
+    /**
+     * Adds an indicator compared on its bar-to-bar changes. Indicators added
+     * earlier are preferred: of two redundant indicators, the earlier one is kept.
+     *
+     * @param name      unique, non-blank name used in the report
+     * @param indicator indicator built on this analysis' series
+     * @return this builder
+     * @throws NullPointerException     if an argument is null
+     * @throws IllegalArgumentException if the name is blank or already used, the
+     *                                  indicator reads another series, or more than
+     *                                  {@value #MAX_INDICATORS} indicators are
+     *                                  added
+     * @since 0.30.2
+     */
+    public IndicatorRedundancy add(String name, Indicator<Num> indicator) {
+        return add(name, indicator, View.CHANGE);
+    }
+
+    /**
+     * Adds an indicator compared on the given view.
+     *
+     * @param name      unique, non-blank name used in the report
+     * @param indicator indicator built on this analysis' series
+     * @param view      how the indicator's values are compared
+     * @return this builder
+     * @throws NullPointerException     if an argument is null
+     * @throws IllegalArgumentException if the name is blank or already used, the
+     *                                  indicator reads another series, or more than
+     *                                  {@value #MAX_INDICATORS} indicators are
+     *                                  added
+     * @since 0.30.2
+     */
+    public IndicatorRedundancy add(String name, Indicator<Num> indicator, View view) {
+        Objects.requireNonNull(name, "name must not be null");
+        Objects.requireNonNull(indicator, "indicator must not be null");
+        Objects.requireNonNull(view, "view must not be null");
+        if (name.isBlank()) {
+            throw new IllegalArgumentException("name must not be blank");
+        }
+        if (sources.containsKey(name)) {
+            throw new IllegalArgumentException("Indicator name already added: " + name);
+        }
+        requireSameSeries(series, indicator, name);
+        if (sources.size() == MAX_INDICATORS) {
+            throw new IllegalArgumentException("At most " + MAX_INDICATORS + " indicators can be analyzed at once");
+        }
+        sources.put(name, new Source(indicator, view));
+        return this;
+    }
+
+    /**
+     * Sets the shared variance (R²) at or above which an indicator counts as
+     * redundant. Defaults to {@value #DEFAULT_THRESHOLD}.
+     *
+     * @param threshold value in {@code (0, 1]}
+     * @return this builder
+     * @throws IllegalArgumentException if {@code threshold} is outside
+     *                                  {@code (0, 1]}
+     * @since 0.30.2
+     */
+    public IndicatorRedundancy threshold(double threshold) {
+        this.threshold = requireShare(threshold, "threshold");
+        return this;
+    }
+
+    /**
+     * Sets how many contiguous periods the samples are split into; an indicator is
+     * redundant only if the threshold holds in every one. Defaults to
+     * {@value #DEFAULT_BLOCKS}.
+     *
+     * @param blocks number of periods, at least 1
+     * @return this builder
+     * @throws IllegalArgumentException if {@code blocks} is less than 1
+     * @since 0.30.2
+     */
+    public IndicatorRedundancy blocks(int blocks) {
+        if (blocks < 1) {
+            throw new IllegalArgumentException("blocks must be at least 1");
+        }
+        this.blocks = blocks;
+        return this;
+    }
+
+    /**
+     * Decides, in the order the indicators were added, which ones to keep: an
+     * indicator is dropped when the indicators kept before it explain at least the
+     * threshold of its variance in every period.
+     *
+     * @return the immutable report
+     * @throws IllegalStateException           if no indicator was added
+     * @throws ConcurrentModificationException if the series history changed during
+     *                                         every read attempt
+     * @since 0.30.2
+     */
+    public Report analyze() {
+        if (sources.isEmpty()) {
+            throw new IllegalStateException("Add at least one indicator before analyzing");
+        }
+        List<String> names = List.copyOf(sources.keySet());
+        List<Source> sourceList = List.copyOf(sources.values());
+        Samples samples = Samples.read(series, sourceList);
+        int count = names.size();
+        double[][] whole = samples.correlation(0, samples.size());
+        double[][][] periods = samples.periodCorrelations(blocks);
+
+        Map<String, Verdict> verdicts = new LinkedHashMap<>();
+        List<Integer> kept = new ArrayList<>();
+        for (int candidate = 0; candidate < count; candidate++) {
+            double shared = kept.isEmpty() ? 0d : jointShare(whole, candidate, kept);
+            double worst = kept.isEmpty() ? 0d : worstJointShare(periods, candidate, kept);
+            boolean redundant = !kept.isEmpty() && worst >= threshold;
+            List<String> explainedBy = explanation(whole, candidate, kept, shared).stream().map(names::get).toList();
+            List<Integer> others = new ArrayList<>(count - 1);
+            for (int other = 0; other < count; other++) {
+                if (other != candidate) {
+                    others.add(other);
+                }
+            }
+            double unique = 1d - jointShare(whole, candidate, others);
+            verdicts.put(names.get(candidate),
+                    new Verdict(names.get(candidate), redundant, shared, worst, explainedBy, unique));
+            if (!redundant) {
+                kept.add(candidate);
+            }
+        }
+
+        List<Pair> pairs = new ArrayList<>(count * (count - 1) / 2);
+        for (int first = 0; first < count; first++) {
+            for (int second = first + 1; second < count; second++) {
+                double correlation = whole[first][second];
+                double worst = Double.POSITIVE_INFINITY;
+                for (double[][] period : periods) {
+                    worst = Math.min(worst, square(period[first][second]));
+                }
+                pairs.add(new Pair(names.get(first), names.get(second), correlation, square(correlation),
+                        Double.isInfinite(worst) ? Double.NaN : worst));
+            }
+        }
+        return new Report(samples.startIndex(), samples.endIndex(), samples.size(), threshold, blocks, verdicts, pairs);
+    }
+
+    /**
+     * Starts a parameter sweep: one indicator per value, built now by
+     * {@code factory}, reduced to the fewest values that represent the rest. The
+     * indicators added with {@link #add} are not part of the sweep.
+     *
+     * @param factory builds the indicator for one parameter value on this series
+     * @param values  distinct parameter values, in the order bands are formed
+     * @param <T>     parameter type, for example {@code Integer} or a record of
+     *                several parameters
+     * @return the sweep builder
+     * @throws NullPointerException     if an argument, a value or a built indicator
+     *                                  is null
+     * @throws IllegalArgumentException if {@code values} is empty, has duplicates
+     *                                  or more than {@value #MAX_SWEEP_VALUES}
+     *                                  entries, or an indicator reads another
+     *                                  series
+     * @since 0.30.2
+     */
+    public <T> Sweep<T> sweep(Function<? super T, ? extends Indicator<Num>> factory, List<T> values) {
+        Objects.requireNonNull(factory, "factory must not be null");
+        Objects.requireNonNull(values, "values must not be null");
+        if (values.isEmpty()) {
+            throw new IllegalArgumentException("values must not be empty");
+        }
+        if (values.size() > MAX_SWEEP_VALUES) {
+            throw new IllegalArgumentException("At most " + MAX_SWEEP_VALUES + " values can be swept at once");
+        }
+        List<T> copy = List.copyOf(values);
+        if (new HashSet<>(copy).size() != copy.size()) {
+            throw new IllegalArgumentException("values must be distinct");
+        }
+        List<Indicator<Num>> indicators = new ArrayList<>(copy.size());
+        for (T value : copy) {
+            Indicator<Num> indicator = Objects.requireNonNull(factory.apply(value),
+                    () -> "factory returned null for " + value);
+            requireSameSeries(series, indicator, String.valueOf(value));
+            indicators.add(indicator);
+        }
+        return new Sweep<>(series, copy, indicators);
+    }
+
+    private static void requireSameSeries(BarSeries series, Indicator<Num> indicator, String name) {
+        if (!IndicatorUtils.isSameSeries(indicator.getBarSeries(), series)) {
+            throw new IllegalArgumentException("Indicator " + name + " must be built on the analyzed series");
+        }
+    }
+
+    private static double requireShare(double value, String label) {
+        if (!(value > 0d && value <= 1d)) {
+            throw new IllegalArgumentException(label + " must be in (0, 1]");
+        }
+        return value;
+    }
+
+    private static double square(double value) {
+        return value * value;
+    }
+
+    private static double worstJointShare(double[][][] periods, int target, List<Integer> predictors) {
+        double worst = Double.POSITIVE_INFINITY;
+        for (double[][] period : periods) {
+            double share = jointShare(period, target, predictors);
+            if (Double.isNaN(share)) {
+                return Double.NaN;
+            }
+            worst = Math.min(worst, share);
+        }
+        return worst;
+    }
+
+    private static List<Integer> explanation(double[][] correlation, int target, List<Integer> kept, double full) {
+        if (kept.isEmpty() || Double.isNaN(full)) {
+            return List.of();
+        }
+        List<Integer> chosen = new ArrayList<>();
+        List<Integer> remaining = new ArrayList<>(kept);
+        double reached = 0d;
+        while (!remaining.isEmpty() && reached < full - EXPLANATION_SLACK) {
+            int best = -1;
+            double bestShare = -1d;
+            for (int option : remaining) {
+                chosen.add(option);
+                double share = jointShare(correlation, target, chosen);
+                chosen.remove(chosen.size() - 1);
+                if (share > bestShare) {
+                    best = option;
+                    bestShare = share;
+                }
+            }
+            chosen.add(best);
+            remaining.remove(Integer.valueOf(best));
+            reached = bestShare;
+        }
+        return chosen;
+    }
+
+    static double jointShare(double[][] correlation, int target, List<Integer> predictors) {
+        if (Double.isNaN(correlation[target][target])) {
+            return Double.NaN;
+        }
+        List<Integer> usable = new ArrayList<>(predictors.size());
+        for (int predictor : predictors) {
+            if (!Double.isNaN(correlation[predictor][predictor])) {
+                usable.add(predictor);
+            }
+        }
+        int size = usable.size();
+        if (size == 0) {
+            return 0d;
+        }
+        double[][] system = new double[size][size + 1];
+        for (int row = 0; row < size; row++) {
+            for (int column = 0; column < size; column++) {
+                system[row][column] = correlation[usable.get(row)][usable.get(column)];
+            }
+            system[row][size] = correlation[usable.get(row)][target];
+        }
+        double[] coefficients = solve(system);
+        double share = 0d;
+        for (int row = 0; row < size; row++) {
+            share += coefficients[row] * correlation[usable.get(row)][target];
+        }
+        return Math.min(1d, Math.max(0d, share));
+    }
+
+    // Collinear predictors get a zero coefficient: the others already span them.
+    private static double[] solve(double[][] system) {
+        int size = system.length;
+        int[] pivotColumnOfRow = new int[size];
+        Arrays.fill(pivotColumnOfRow, -1);
+        int row = 0;
+        for (int column = 0; column < size && row < size; column++) {
+            int pivot = row;
+            for (int candidate = row + 1; candidate < size; candidate++) {
+                if (Math.abs(system[candidate][column]) > Math.abs(system[pivot][column])) {
+                    pivot = candidate;
+                }
+            }
+            if (Math.abs(system[pivot][column]) < PIVOT_TOLERANCE) {
+                continue;
+            }
+            double[] swap = system[pivot];
+            system[pivot] = system[row];
+            system[row] = swap;
+            for (int other = 0; other < size; other++) {
+                if (other != row && system[other][column] != 0d) {
+                    double factor = system[other][column] / system[row][column];
+                    for (int k = column; k <= size; k++) {
+                        system[other][k] -= factor * system[row][k];
+                    }
+                }
+            }
+            pivotColumnOfRow[row] = column;
+            row++;
+        }
+        double[] coefficients = new double[size];
+        for (int r = 0; r < row; r++) {
+            int column = pivotColumnOfRow[r];
+            coefficients[column] = system[r][size] / system[r][column];
+        }
+        return coefficients;
+    }
+
+    /**
+     * How an indicator's values are compared.
+     *
+     * @since 0.30.2
+     */
+    public enum View {
+        /** Bar-to-bar difference; the default, suited to any indicator. */
+        CHANGE,
+        /** Natural log of the bar-to-bar ratio; undefined for non-positive values. */
+        LOG_CHANGE,
+        /** The values themselves; only meaningful for indicators without a trend. */
+        LEVEL
+    }
+
+    /**
+     * The verdict on one indicator.
+     *
+     * @param name                      the indicator's name
+     * @param redundant                 whether the indicators kept before it
+     *                                  explain at least the threshold in every
+     *                                  period
+     * @param sharedVariance            whole-sample R² explained by the indicators
+     *                                  kept before it; {@code NaN} when undefined
+     * @param worstPeriodSharedVariance lowest per-period R² explained by them;
+     *                                  {@code NaN} when undefined
+     * @param explainedBy               the fewest earlier kept indicators that give
+     *                                  nearly all of {@code sharedVariance}, most
+     *                                  explanatory first
+     * @param uniqueShare               share of its variance no other analyzed
+     *                                  indicator explains; {@code NaN} when
+     *                                  undefined
+     * @since 0.30.2
+     */
+    public record Verdict(String name, boolean redundant, double sharedVariance, double worstPeriodSharedVariance,
+            List<String> explainedBy, double uniqueShare) {
+
+        /**
+         * Canonical constructor.
+         */
+        public Verdict {
+            Objects.requireNonNull(name, "name must not be null");
+            explainedBy = List.copyOf(explainedBy);
+        }
+    }
+
+    /**
+     * How much two indicators share.
+     *
+     * @param first                     first indicator's name
+     * @param second                    second indicator's name
+     * @param correlation               whole-sample Pearson correlation of their
+     *                                  views
+     * @param sharedVariance            {@code correlation} squared
+     * @param worstPeriodSharedVariance lowest per-period shared variance
+     * @since 0.30.2
+     */
+    public record Pair(String first, String second, double correlation, double sharedVariance,
+            double worstPeriodSharedVariance) {
+    }
+
+    /**
+     * Result of {@link IndicatorRedundancy#analyze()}.
+     *
+     * @since 0.30.2
+     */
+    public static final class Report {
+
+        private final int startIndex;
+        private final int endIndex;
+        private final int sampleCount;
+        private final double threshold;
+        private final int blocks;
+        private final Map<String, Verdict> verdicts;
+        private final List<Pair> pairs;
+
+        private Report(int startIndex, int endIndex, int sampleCount, double threshold, int blocks,
+                Map<String, Verdict> verdicts, List<Pair> pairs) {
+            this.startIndex = startIndex;
+            this.endIndex = endIndex;
+            this.sampleCount = sampleCount;
+            this.threshold = threshold;
+            this.blocks = blocks;
+            this.verdicts = Collections.unmodifiableMap(new LinkedHashMap<>(verdicts));
+            this.pairs = List
+                    .copyOf(pairs.stream()
+                            .sorted(Comparator.comparingDouble(
+                                    (Pair pair) -> Double.isNaN(pair.sharedVariance()) ? -1d : pair.sharedVariance())
+                                    .reversed())
+                            .toList());
+        }
+
+        /**
+         * @return names of the indicators to keep, in the order they were added
+         * @since 0.30.2
+         */
+        public List<String> kept() {
+            return verdicts.values().stream().filter(verdict -> !verdict.redundant()).map(Verdict::name).toList();
+        }
+
+        /**
+         * @return names of the redundant indicators, in the order they were added
+         * @since 0.30.2
+         */
+        public List<String> dropped() {
+            return verdicts.values().stream().filter(Verdict::redundant).map(Verdict::name).toList();
+        }
+
+        /**
+         * @return every verdict, in the order the indicators were added
+         * @since 0.30.2
+         */
+        public List<Verdict> verdicts() {
+            return List.copyOf(verdicts.values());
+        }
+
+        /**
+         * @param name an analyzed indicator's name
+         * @return the verdict on that indicator
+         * @throws IllegalArgumentException if no indicator has that name
+         * @since 0.30.2
+         */
+        public Verdict explain(String name) {
+            Verdict verdict = verdicts.get(name);
+            if (verdict == null) {
+                throw new IllegalArgumentException("No analyzed indicator named " + name);
+            }
+            return verdict;
+        }
+
+        /**
+         * @param name an analyzed indicator's name
+         * @return share of its variance that no other analyzed indicator explains
+         * @throws IllegalArgumentException if no indicator has that name
+         * @since 0.30.2
+         */
+        public double uniqueShare(String name) {
+            return explain(name).uniqueShare();
+        }
+
+        /**
+         * @param first  an analyzed indicator's name
+         * @param second another analyzed indicator's name
+         * @return their shared variance, with {@code first} reported first
+         * @throws IllegalArgumentException if a name is unknown or both are equal
+         * @since 0.30.2
+         */
+        public Pair pair(String first, String second) {
+            explain(first);
+            explain(second);
+            if (first.equals(second)) {
+                throw new IllegalArgumentException("A pair needs two different indicators");
+            }
+            for (Pair pair : pairs) {
+                if (pair.first().equals(first) && pair.second().equals(second)) {
+                    return pair;
+                }
+                if (pair.first().equals(second) && pair.second().equals(first)) {
+                    return new Pair(first, second, pair.correlation(), pair.sharedVariance(),
+                            pair.worstPeriodSharedVariance());
+                }
+            }
+            throw new IllegalStateException("Missing pair " + first + "/" + second);
+        }
+
+        /**
+         * @return every pair, highest shared variance first
+         * @since 0.30.2
+         */
+        public List<Pair> pairs() {
+            return pairs;
+        }
+
+        /**
+         * @return first bar index whose values were compared, or {@code -1} when there
+         *         were no samples
+         * @since 0.30.2
+         */
+        public int startIndex() {
+            return startIndex;
+        }
+
+        /**
+         * @return last bar index read, or {@code -1} when there were no samples
+         * @since 0.30.2
+         */
+        public int endIndex() {
+            return endIndex;
+        }
+
+        /**
+         * @return number of bars where every view was defined
+         * @since 0.30.2
+         */
+        public int sampleCount() {
+            return sampleCount;
+        }
+
+        /**
+         * @return the shared-variance threshold used
+         * @since 0.30.2
+         */
+        public double threshold() {
+            return threshold;
+        }
+
+        /**
+         * @return the number of periods every verdict had to hold in
+         * @since 0.30.2
+         */
+        public int blocks() {
+            return blocks;
+        }
+
+        @Override
+        public String toString() {
+            StringBuilder text = new StringBuilder("IndicatorRedundancy.Report{samples=").append(sampleCount)
+                    .append(", threshold=")
+                    .append(threshold)
+                    .append(", kept=")
+                    .append(kept());
+            for (Verdict verdict : verdicts.values()) {
+                if (verdict.redundant()) {
+                    text.append(", ")
+                            .append(verdict.name())
+                            .append(String.format(" explained by %s (shared %.3f)", verdict.explainedBy(),
+                                    verdict.sharedVariance()));
+                }
+            }
+            return text.append('}').toString();
+        }
+    }
+
+    /**
+     * Builder for a parameter sweep reduction; see
+     * {@link IndicatorRedundancy#sweep(Function, List)}.
+     *
+     * @param <T> parameter type
+     * @since 0.30.2
+     */
+    public static final class Sweep<T> {
+
+        private final BarSeries series;
+        private final List<T> values;
+        private final List<Indicator<Num>> indicators;
+        private View view = View.CHANGE;
+        private double coverage = DEFAULT_COVERAGE;
+        private boolean coverageSet;
+        private double minimumShare = Double.NaN;
+
+        private Sweep(BarSeries series, List<T> values, List<Indicator<Num>> indicators) {
+            this.series = series;
+            this.values = values;
+            this.indicators = indicators;
+        }
+
+        /**
+         * Sets how the swept indicators are compared. Defaults to {@link View#CHANGE}.
+         *
+         * @param view the view
+         * @return this builder
+         * @since 0.30.2
+         */
+        public Sweep<T> view(View view) {
+            this.view = Objects.requireNonNull(view, "view must not be null");
+            return this;
+        }
+
+        /**
+         * Picks the fewest representatives whose average best shared variance with
+         * every value reaches {@code coverage}. Defaults to
+         * {@value IndicatorRedundancy#DEFAULT_COVERAGE}.
+         *
+         * @param coverage target in {@code (0, 1]}
+         * @return this builder
+         * @throws IllegalArgumentException if {@code coverage} is outside
+         *                                  {@code (0, 1]}
+         * @throws IllegalStateException    if {@link #minimumShare(double)} was set
+         * @since 0.30.2
+         */
+        public Sweep<T> coverage(double coverage) {
+            if (!Double.isNaN(minimumShare)) {
+                throw new IllegalStateException("Choose coverage or minimumShare, not both");
+            }
+            this.coverage = requireShare(coverage, "coverage");
+            this.coverageSet = true;
+            return this;
+        }
+
+        /**
+         * Splits the values, in the order given, into contiguous bands in which every
+         * value shares at least {@code minimumShare} with every other, and represents
+         * each band by its most central value.
+         *
+         * @param minimumShare shared variance in {@code (0, 1]}
+         * @return this builder
+         * @throws IllegalArgumentException if {@code minimumShare} is outside
+         *                                  {@code (0, 1]}
+         * @throws IllegalStateException    if {@link #coverage(double)} was set
+         * @since 0.30.2
+         */
+        public Sweep<T> minimumShare(double minimumShare) {
+            if (coverageSet) {
+                throw new IllegalStateException("Choose coverage or minimumShare, not both");
+            }
+            this.minimumShare = requireShare(minimumShare, "minimumShare");
+            return this;
+        }
+
+        /**
+         * Runs the reduction.
+         *
+         * @return the immutable report
+         * @throws ConcurrentModificationException if the series history changed during
+         *                                         every read attempt
+         * @since 0.30.2
+         */
+        public SweepReport<T> analyze() {
+            List<Source> sources = indicators.stream().map(indicator -> new Source(indicator, view)).toList();
+            Samples samples = Samples.read(series, sources);
+            int count = values.size();
+            double[][] share = new double[count][count];
+            boolean defined = samples.size() >= MIN_SAMPLES_PER_BLOCK;
+            if (defined) {
+                double[][] correlation = samples.correlation(0, samples.size());
+                for (int first = 0; first < count; first++) {
+                    for (int second = 0; second < count; second++) {
+                        double value = first == second ? 1d : square(correlation[first][second]);
+                        share[first][second] = Double.isNaN(value) ? 0d : value;
+                    }
+                }
+            } else {
+                for (double[] row : share) {
+                    Arrays.fill(row, Double.NaN);
+                }
+            }
+
+            List<Double> curve = new ArrayList<>();
+            int[] owner;
+            if (!defined) {
+                owner = new int[count];
+                for (int index = 0; index < count; index++) {
+                    owner[index] = index;
+                }
+            } else if (Double.isNaN(minimumShare)) {
+                List<Integer> greedy = greedyCover(share, curve);
+                int needed = 1;
+                while (needed < curve.size() && curve.get(needed - 1) < coverage) {
+                    needed++;
+                }
+                owner = nearestOwners(share, greedy.subList(0, needed));
+            } else {
+                greedyCover(share, curve);
+                owner = bandOwners(share, minimumShare);
+            }
+            List<Integer> representatives = Arrays.stream(owner).distinct().sorted().boxed().toList();
+            List<Group<T>> groups = new ArrayList<>();
+            double total = 0d;
+            for (int representative : representatives) {
+                List<T> members = new ArrayList<>();
+                double weakest = 1d;
+                for (int index = 0; index < count; index++) {
+                    if (owner[index] == representative) {
+                        members.add(values.get(index));
+                        weakest = Math.min(weakest, share[representative][index]);
+                        total += share[representative][index];
+                    }
+                }
+                groups.add(new Group<>(values.get(representative), members, defined ? weakest : Double.NaN));
+            }
+            double achieved = defined ? total / count : Double.NaN;
+            return new SweepReport<>(samples.startIndex(), samples.endIndex(), samples.size(), values, share, groups,
+                    achieved, curve);
+        }
+
+        private static List<Integer> greedyCover(double[][] share, List<Double> curve) {
+            int count = share.length;
+            double[] best = new double[count];
+            boolean[] chosen = new boolean[count];
+            List<Integer> order = new ArrayList<>();
+            double covered = 0d;
+            while (order.size() < count && covered < 1d - 1e-9) {
+                int pick = -1;
+                double pickTotal = -1d;
+                for (int candidate = 0; candidate < count; candidate++) {
+                    if (chosen[candidate]) {
+                        continue;
+                    }
+                    double total = 0d;
+                    for (int index = 0; index < count; index++) {
+                        total += Math.max(best[index], share[candidate][index]);
+                    }
+                    if (total > pickTotal) {
+                        pick = candidate;
+                        pickTotal = total;
+                    }
+                }
+                chosen[pick] = true;
+                order.add(pick);
+                for (int index = 0; index < count; index++) {
+                    best[index] = Math.max(best[index], share[pick][index]);
+                }
+                covered = pickTotal / count;
+                curve.add(covered);
+            }
+            return order;
+        }
+
+        private static int[] nearestOwners(double[][] share, List<Integer> representatives) {
+            int[] owner = new int[share.length];
+            for (int index = 0; index < share.length; index++) {
+                int best = representatives.get(0);
+                for (int representative : representatives) {
+                    if (representative == index) {
+                        best = representative;
+                        break;
+                    }
+                    if (share[representative][index] > share[best][index]) {
+                        best = representative;
+                    }
+                }
+                owner[index] = best;
+            }
+            return owner;
+        }
+
+        private static int[] bandOwners(double[][] share, double minimumShare) {
+            int count = share.length;
+            int[] owner = new int[count];
+            int start = 0;
+            while (start < count) {
+                int end = start;
+                while (end + 1 < count && fitsBand(share, start, end + 1, minimumShare)) {
+                    end++;
+                }
+                int center = start;
+                double centerWorst = -1d;
+                for (int candidate = start; candidate <= end; candidate++) {
+                    double worst = 1d;
+                    for (int member = start; member <= end; member++) {
+                        worst = Math.min(worst, share[candidate][member]);
+                    }
+                    if (worst > centerWorst) {
+                        center = candidate;
+                        centerWorst = worst;
+                    }
+                }
+                Arrays.fill(owner, start, end + 1, center);
+                start = end + 1;
+            }
+            return owner;
+        }
+
+        private static boolean fitsBand(double[][] share, int start, int added, double minimumShare) {
+            for (int member = start; member < added; member++) {
+                if (share[member][added] < minimumShare) {
+                    return false;
+                }
+            }
+            return true;
+        }
+    }
+
+    /**
+     * A representative parameter value and the values it stands in for.
+     *
+     * @param representative the value to backtest
+     * @param members        the values it represents, itself included, in sweep
+     *                       order
+     * @param minimumShare   lowest shared variance between the representative and a
+     *                       member; {@code NaN} when undefined
+     * @param <T>            parameter type
+     * @since 0.30.2
+     */
+    public record Group<T>(T representative, List<T> members, double minimumShare) {
+
+        /**
+         * Canonical constructor.
+         */
+        public Group {
+            Objects.requireNonNull(representative, "representative must not be null");
+            members = List.copyOf(members);
+        }
+    }
+
+    /**
+     * Result of {@link Sweep#analyze()}.
+     *
+     * @param <T> parameter type
+     * @since 0.30.2
+     */
+    public static final class SweepReport<T> {
+
+        private final int startIndex;
+        private final int endIndex;
+        private final int sampleCount;
+        private final List<T> values;
+        private final Map<T, Integer> positions;
+        private final double[][] share;
+        private final List<Group<T>> groups;
+        private final double coverage;
+        private final List<Double> coverageCurve;
+
+        private SweepReport(int startIndex, int endIndex, int sampleCount, List<T> values, double[][] share,
+                List<Group<T>> groups, double coverage, List<Double> coverageCurve) {
+            this.startIndex = startIndex;
+            this.endIndex = endIndex;
+            this.sampleCount = sampleCount;
+            this.values = List.copyOf(values);
+            this.positions = new LinkedHashMap<>();
+            for (int index = 0; index < values.size(); index++) {
+                positions.put(values.get(index), index);
+            }
+            this.share = share;
+            this.groups = List.copyOf(groups);
+            this.coverage = coverage;
+            this.coverageCurve = List.copyOf(coverageCurve);
+        }
+
+        /**
+         * @return the values to backtest, in sweep order
+         * @since 0.30.2
+         */
+        public List<T> representatives() {
+            return groups.stream().map(Group::representative).toList();
+        }
+
+        /**
+         * @param value a swept value
+         * @return the representative that stands in for it
+         * @throws IllegalArgumentException if {@code value} was not swept
+         * @since 0.30.2
+         */
+        public T representativeOf(T value) {
+            position(value);
+            for (Group<T> group : groups) {
+                if (group.members().contains(value)) {
+                    return group.representative();
+                }
+            }
+            throw new IllegalStateException("Unassigned value " + value);
+        }
+
+        /**
+         * @return each representative with the values it stands in for, in sweep order
+         * @since 0.30.2
+         */
+        public List<Group<T>> groups() {
+            return groups;
+        }
+
+        /**
+         * @param first  a swept value
+         * @param second another swept value
+         * @return their shared variance; {@code NaN} when undefined
+         * @throws IllegalArgumentException if a value was not swept
+         * @since 0.30.2
+         */
+        public double sharedVariance(T first, T second) {
+            return share[position(first)][position(second)];
+        }
+
+        /**
+         * @return average, over every swept value, of its shared variance with its
+         *         representative; {@code NaN} when there were too few samples
+         * @since 0.30.2
+         */
+        public double coverage() {
+            return coverage;
+        }
+
+        /**
+         * Coverage reached by the best 1, 2, 3, ... representatives chosen greedily, up
+         * to full coverage. Use it to see where adding backtests stops paying.
+         *
+         * @return coverage by number of representatives, first entry for one
+         *         representative; empty when there were too few samples
+         * @since 0.30.2
+         */
+        public List<Double> coverageCurve() {
+            return coverageCurve;
+        }
+
+        /**
+         * @return every swept value, in sweep order
+         * @since 0.30.2
+         */
+        public List<T> values() {
+            return values;
+        }
+
+        /**
+         * @return first bar index whose values were compared, or {@code -1} when there
+         *         were no samples
+         * @since 0.30.2
+         */
+        public int startIndex() {
+            return startIndex;
+        }
+
+        /**
+         * @return last bar index read, or {@code -1} when there were no samples
+         * @since 0.30.2
+         */
+        public int endIndex() {
+            return endIndex;
+        }
+
+        /**
+         * @return number of bars where every swept view was defined
+         * @since 0.30.2
+         */
+        public int sampleCount() {
+            return sampleCount;
+        }
+
+        private int position(T value) {
+            Integer position = positions.get(value);
+            if (position == null) {
+                throw new IllegalArgumentException("Value was not swept: " + value);
+            }
+            return position;
+        }
+
+        @Override
+        public String toString() {
+            return String.format("IndicatorRedundancy.SweepReport{samples=%d, representatives=%s, coverage=%.3f}",
+                    sampleCount, representatives(), coverage);
+        }
+    }
+
+    private record Source(Indicator<Num> indicator, View view) {
+    }
+
+    private record Bounds(int begin, int end, long revision) {
+
+        static Bounds capture(BarSeries series) {
+            return series.withReadLock(
+                    () -> new Bounds(series.getBeginIndex(), series.getEndIndex(), series.getBarHistoryRevision()));
+        }
+    }
+
+    private record Samples(int startIndex, int endIndex, double[][] columns) {
+
+        int size() {
+            return columns.length == 0 ? 0 : columns[0].length;
+        }
+
+        static Samples read(BarSeries series, List<Source> sources) {
+            for (int attempt = 0; attempt < MAX_READ_ATTEMPTS; attempt++) {
+                Bounds before = Bounds.capture(series);
+                Samples samples = readWithin(before, sources);
+                Bounds after = Bounds.capture(series);
+                boolean consistent = after.revision() == before.revision() && after.end() >= before.end()
+                        && (samples.size() == 0 || after.begin() <= samples.firstRead(sources));
+                if (consistent) {
+                    return samples;
+                }
+            }
+            throw new ConcurrentModificationException("Bar series '" + series.getName() + "' changed during each of "
+                    + MAX_READ_ATTEMPTS + " attempts to read a consistent history");
+        }
+
+        private int firstRead(List<Source> sources) {
+            boolean anyChange = sources.stream().anyMatch(source -> source.view() != View.LEVEL);
+            return anyChange ? startIndex - 1 : startIndex;
+        }
+
+        private static Samples readWithin(Bounds bounds, List<Source> sources) {
+            int count = sources.size();
+            long unstable = 0L;
+            boolean anyChange = false;
+            for (Source source : sources) {
+                unstable = Math.max(unstable, source.indicator().getCountOfUnstableBars());
+                anyChange |= source.view() != View.LEVEL;
+            }
+            long first = Math.max(0L, bounds.begin()) + unstable + (anyChange ? 1L : 0L);
+            if (bounds.end() < 0 || first > bounds.end()) {
+                return new Samples(-1, -1, new double[count][0]);
+            }
+            int start = (int) first;
+            int length = bounds.end() - start + 1;
+            double[][] raw = new double[count][length];
+            boolean[] valid = new boolean[length];
+            Arrays.fill(valid, true);
+            for (int column = 0; column < count; column++) {
+                Source source = sources.get(column);
+                Indicator<Num> indicator = source.indicator();
+                double previous = source.view() == View.LEVEL ? Double.NaN
+                        : indicator.getValue(start - 1).doubleValue();
+                for (int row = 0; row < length; row++) {
+                    double current = indicator.getValue(start + row).doubleValue();
+                    double value = switch (source.view()) {
+                    case CHANGE -> current - previous;
+                    case LOG_CHANGE -> current > 0d && previous > 0d ? Math.log(current / previous) : Double.NaN;
+                    case LEVEL -> current;
+                    };
+                    raw[column][row] = value;
+                    if (!Double.isFinite(value)) {
+                        valid[row] = false;
+                    }
+                    previous = current;
+                }
+            }
+            int kept = 0;
+            for (boolean ok : valid) {
+                if (ok) {
+                    kept++;
+                }
+            }
+            double[][] columns = new double[count][kept];
+            for (int column = 0; column < count; column++) {
+                int target = 0;
+                for (int row = 0; row < length; row++) {
+                    if (valid[row]) {
+                        columns[column][target++] = raw[column][row];
+                    }
+                }
+            }
+            return new Samples(start, bounds.end(), columns);
+        }
+
+        double[][][] periodCorrelations(int blocks) {
+            int size = size();
+            double[][][] periods = new double[blocks][][];
+            for (int block = 0; block < blocks; block++) {
+                int from = (int) ((long) size * block / blocks);
+                int to = (int) ((long) size * (block + 1) / blocks);
+                periods[block] = correlation(from, to);
+            }
+            return periods;
+        }
+
+        double[][] correlation(int from, int to) {
+            int count = columns.length;
+            double[][] result = new double[count][count];
+            if (to - from < MIN_SAMPLES_PER_BLOCK) {
+                for (double[] row : result) {
+                    Arrays.fill(row, Double.NaN);
+                }
+                return result;
+            }
+            double[][] centered = new double[count][to - from];
+            double[] spread = new double[count];
+            for (int column = 0; column < count; column++) {
+                double sum = 0d;
+                for (int row = from; row < to; row++) {
+                    sum += columns[column][row];
+                }
+                double mean = sum / (to - from);
+                double squares = 0d;
+                for (int row = from; row < to; row++) {
+                    double deviation = columns[column][row] - mean;
+                    centered[column][row - from] = deviation;
+                    squares += deviation * deviation;
+                }
+                spread[column] = Math.sqrt(squares);
+            }
+            for (int first = 0; first < count; first++) {
+                for (int second = first; second < count; second++) {
+                    double value;
+                    if (!(spread[first] > 0d) || !(spread[second] > 0d)) {
+                        value = Double.NaN;
+                    } else if (first == second) {
+                        value = 1d;
+                    } else {
+                        double products = 0d;
+                        double[] left = centered[first];
+                        double[] right = centered[second];
+                        for (int row = 0; row < left.length; row++) {
+                            products += left[row] * right[row];
+                        }
+                        value = Math.max(-1d, Math.min(1d, products / spread[first] / spread[second]));
+                    }
+                    result[first][second] = value;
+                    result[second][first] = value;
+                }
+            }
+            return result;
+        }
+    }
+}

@@ -1,0 +1,343 @@
+/*
+ * SPDX-License-Identifier: MIT
+ */
+package org.ta4j.core.analysis;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.within;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+import java.util.ConcurrentModificationException;
+import java.util.List;
+import java.util.Random;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.IntStream;
+
+import org.junit.jupiter.api.Test;
+import org.ta4j.core.BarSeries;
+import org.ta4j.core.Indicator;
+import org.ta4j.core.indicators.AbstractIndicator;
+import org.ta4j.core.indicators.StochasticOscillatorKIndicator;
+import org.ta4j.core.indicators.WilliamsRIndicator;
+import org.ta4j.core.indicators.averages.SMAIndicator;
+import org.ta4j.core.indicators.helpers.ClosePriceIndicator;
+import org.ta4j.core.indicators.helpers.FixedIndicator;
+import org.ta4j.core.mocks.MockBarSeriesBuilder;
+import org.ta4j.core.num.DoubleNumFactory;
+import org.ta4j.core.num.Num;
+import org.ta4j.core.num.NumFactory;
+
+class IndicatorRedundancyTest {
+
+    private static final NumFactory NUM = DoubleNumFactory.getInstance();
+    private static final int BARS = 241;
+
+    @Test
+    void dropsAnIndicatorThatIsAnotherOneShifted() {
+        BarSeries series = randomWalk(7);
+        IndicatorRedundancy.Report report = IndicatorRedundancy.of(series)
+                .add("stochK14", new StochasticOscillatorKIndicator(series, 14))
+                .add("willR14", new WilliamsRIndicator(series, 14))
+                .analyze();
+
+        assertThat(report.kept()).containsExactly("stochK14");
+        assertThat(report.dropped()).containsExactly("willR14");
+        IndicatorRedundancy.Verdict verdict = report.explain("willR14");
+        assertThat(verdict.explainedBy()).containsExactly("stochK14");
+        assertThat(verdict.sharedVariance()).isCloseTo(1d, within(1e-9));
+        assertThat(verdict.worstPeriodSharedVariance()).isCloseTo(1d, within(1e-9));
+        assertThat(report.uniqueShare("stochK14")).isCloseTo(0d, within(1e-9));
+        assertThat(report.pair("willR14", "stochK14").first()).isEqualTo("willR14");
+        assertThat(report.pair("willR14", "stochK14").correlation()).isCloseTo(1d, within(1e-9));
+        assertThat(report.startIndex()).isEqualTo(14);
+        assertThat(report.endIndex()).isEqualTo(BARS - 1);
+        assertThat(report.sampleCount()).isEqualTo(BARS - 14);
+    }
+
+    @Test
+    void keepsTheIndicatorAddedFirst() {
+        BarSeries series = randomWalk(7);
+        IndicatorRedundancy.Report report = IndicatorRedundancy.of(series)
+                .add("willR14", new WilliamsRIndicator(series, 14))
+                .add("stochK14", new StochasticOscillatorKIndicator(series, 14))
+                .analyze();
+
+        assertThat(report.kept()).containsExactly("willR14");
+        assertThat(report.dropped()).containsExactly("stochK14");
+    }
+
+    @Test
+    void dropsAnIndicatorExplainedOnlyJointly() {
+        BarSeries series = randomWalk(11);
+        double[] x = noise(1, BARS);
+        double[] y = noise(2, BARS);
+        double[] sum = new double[BARS];
+        for (int i = 0; i < BARS; i++) {
+            sum[i] = x[i] + y[i];
+        }
+        IndicatorRedundancy.Report report = IndicatorRedundancy.of(series)
+                .add("x", fixed(series, x), IndicatorRedundancy.View.LEVEL)
+                .add("y", fixed(series, y), IndicatorRedundancy.View.LEVEL)
+                .add("sum", fixed(series, sum), IndicatorRedundancy.View.LEVEL)
+                .analyze();
+
+        assertThat(report.pair("x", "sum").sharedVariance()).isLessThan(0.75);
+        assertThat(report.pair("y", "sum").sharedVariance()).isLessThan(0.75);
+        assertThat(report.dropped()).containsExactly("sum");
+        assertThat(report.explain("sum").explainedBy()).containsExactlyInAnyOrder("x", "y");
+        assertThat(report.explain("sum").sharedVariance()).isCloseTo(1d, within(1e-9));
+        assertThat(report.uniqueShare("sum")).isCloseTo(0d, within(1e-9));
+        assertThat(report.uniqueShare("x")).isCloseTo(0d, within(1e-9));
+        assertThat(report.startIndex()).isZero();
+    }
+
+    @Test
+    void requiresTheThresholdInEveryPeriod() {
+        BarSeries series = randomWalk(13);
+        double[] x = noise(3, BARS);
+        double[] other = noise(4, BARS);
+        double[] partly = x.clone();
+        for (int i = BARS * 3 / 4; i < BARS; i++) {
+            partly[i] = other[i];
+        }
+        IndicatorRedundancy blocked = IndicatorRedundancy.of(series)
+                .add("x", fixed(series, x), IndicatorRedundancy.View.LEVEL)
+                .add("partly", fixed(series, partly), IndicatorRedundancy.View.LEVEL)
+                .threshold(0.5);
+
+        IndicatorRedundancy.Report report = blocked.analyze();
+        assertThat(report.explain("partly").sharedVariance()).isGreaterThan(0.5);
+        assertThat(report.explain("partly").worstPeriodSharedVariance()).isLessThan(0.5);
+        assertThat(report.dropped()).isEmpty();
+        assertThat(blocked.blocks(1).analyze().dropped()).containsExactly("partly");
+    }
+
+    @Test
+    void comparesChangesByDefault() {
+        BarSeries series = randomWalk(17);
+        double[] trend = new double[BARS];
+        double[] wiggle = noise(5, BARS);
+        double[] trendWithWiggle = new double[BARS];
+        for (int i = 0; i < BARS; i++) {
+            trend[i] = i;
+            trendWithWiggle[i] = 10d * i + wiggle[i];
+        }
+        Indicator<Num> first = fixed(series, trend);
+        Indicator<Num> second = fixed(series, trendWithWiggle);
+
+        assertThat(IndicatorRedundancy.of(series)
+                .add("trend", first, IndicatorRedundancy.View.LEVEL)
+                .add("trendWithWiggle", second, IndicatorRedundancy.View.LEVEL)
+                .analyze()
+                .dropped()).containsExactly("trendWithWiggle");
+        IndicatorRedundancy.Report changes = IndicatorRedundancy.of(series)
+                .add("trend", first)
+                .add("trendWithWiggle", second)
+                .analyze();
+        assertThat(changes.dropped()).isEmpty();
+        assertThat(changes.explain("trend").uniqueShare()).isNaN();
+    }
+
+    @Test
+    void tooFewSamplesDropNothing() {
+        BarSeries series = randomWalk(19);
+        IndicatorRedundancy.Report report = IndicatorRedundancy.of(series)
+                .add("stochK14", new StochasticOscillatorKIndicator(series, 14))
+                .add("willR14", new WilliamsRIndicator(series, 14))
+                .blocks(10)
+                .analyze();
+
+        assertThat(report.dropped()).isEmpty();
+        assertThat(report.explain("willR14").worstPeriodSharedVariance()).isNaN();
+        assertThat(report.explain("willR14").sharedVariance()).isCloseTo(1d, within(1e-9));
+    }
+
+    @Test
+    void retriesWhenRetentionAdvancesDuringTheRead() {
+        BarSeries series = randomWalk(23);
+        series.setMaximumBarCount(BARS);
+        ClosePriceIndicator close = new ClosePriceIndicator(series);
+        AtomicBoolean appended = new AtomicBoolean();
+        Indicator<Num> appendingOnce = new AbstractIndicator<>(series) {
+            @Override
+            public Num getValue(int index) {
+                if (appended.compareAndSet(false, true)) {
+                    series.barBuilder().openPrice(100).highPrice(101).lowPrice(99).closePrice(100).add();
+                }
+                return close.getValue(index);
+            }
+
+            @Override
+            public int getCountOfUnstableBars() {
+                return 0;
+            }
+        };
+
+        IndicatorRedundancy.Report report = IndicatorRedundancy.of(series)
+                .add("a", appendingOnce)
+                .add("b", close)
+                .analyze();
+
+        assertThat(report.startIndex()).isEqualTo(series.getBeginIndex() + 1);
+        assertThat(report.endIndex()).isEqualTo(series.getEndIndex());
+        assertThat(report.dropped()).containsExactly("b");
+    }
+
+    @Test
+    void throwsWhenTheHistoryNeverSettles() {
+        BarSeries series = randomWalk(29);
+        series.setMaximumBarCount(BARS);
+        ClosePriceIndicator close = new ClosePriceIndicator(series);
+        Indicator<Num> alwaysAppending = new AbstractIndicator<>(series) {
+            @Override
+            public Num getValue(int index) {
+                if (index == series.getEndIndex()) {
+                    series.barBuilder().openPrice(100).highPrice(101).lowPrice(99).closePrice(100).add();
+                }
+                return close.getValue(index);
+            }
+
+            @Override
+            public int getCountOfUnstableBars() {
+                return 0;
+            }
+        };
+
+        IndicatorRedundancy analysis = IndicatorRedundancy.of(series).add("a", alwaysAppending).add("b", close);
+        assertThrows(ConcurrentModificationException.class, analysis::analyze);
+    }
+
+    @Test
+    void sweepCollapsesIdenticalParameterValues() {
+        BarSeries series = randomWalk(31);
+        ClosePriceIndicator close = new ClosePriceIndicator(series);
+        IndicatorRedundancy.SweepReport<Integer> sweep = IndicatorRedundancy.of(series)
+                .sweep(n -> new SMAIndicator(close, Math.min(n, 5)), List.of(3, 4, 5, 6, 7))
+                .coverage(1d)
+                .analyze();
+
+        assertThat(sweep.representatives()).containsExactly(3, 4, 5);
+        assertThat(sweep.representativeOf(7)).isEqualTo(5);
+        assertThat(sweep.groups().get(2).members()).containsExactly(5, 6, 7);
+        assertThat(sweep.sharedVariance(6, 7)).isCloseTo(1d, within(1e-12));
+        assertThat(sweep.coverage()).isCloseTo(1d, within(1e-12));
+        assertThat(sweep.coverageCurve()).hasSize(3);
+    }
+
+    @Test
+    void sweepCoverageMeetsItsTargetWithFewerValues() {
+        BarSeries series = randomWalk(37);
+        ClosePriceIndicator close = new ClosePriceIndicator(series);
+        List<Integer> lookbacks = IntStream.rangeClosed(2, 30).boxed().toList();
+        IndicatorRedundancy.SweepReport<Integer> sweep = IndicatorRedundancy.of(series)
+                .sweep(n -> new SMAIndicator(close, n), lookbacks)
+                .analyze();
+
+        assertThat(sweep.coverage()).isGreaterThanOrEqualTo(IndicatorRedundancy.DEFAULT_COVERAGE);
+        assertThat(sweep.representatives()).hasSizeLessThan(lookbacks.size());
+        assertThat(sweep.representatives()).isSorted();
+        assertThat(sweep.coverageCurve()).isSorted();
+        assertThat(sweep.coverageCurve().get(sweep.representatives().size() - 1))
+                .isGreaterThanOrEqualTo(IndicatorRedundancy.DEFAULT_COVERAGE);
+        assertThat(sweep.groups().stream().mapToInt(group -> group.members().size()).sum()).isEqualTo(lookbacks.size());
+        assertThat(sweep.startIndex()).isEqualTo(30);
+    }
+
+    @Test
+    void sweepBandsKeepEveryMemberCloseToItsRepresentative() {
+        BarSeries series = randomWalk(41);
+        ClosePriceIndicator close = new ClosePriceIndicator(series);
+        List<Integer> lookbacks = IntStream.rangeClosed(2, 30).boxed().toList();
+        IndicatorRedundancy.SweepReport<Integer> sweep = IndicatorRedundancy.of(series)
+                .sweep(n -> new SMAIndicator(close, n), lookbacks)
+                .minimumShare(0.7)
+                .analyze();
+
+        int expectedFirst = 2;
+        for (IndicatorRedundancy.Group<Integer> group : sweep.groups()) {
+            assertThat(group.minimumShare()).isGreaterThanOrEqualTo(0.7);
+            assertThat(group.members().get(0)).isEqualTo(expectedFirst);
+            assertThat(group.members()).contains(group.representative());
+            for (int first : group.members()) {
+                for (int second : group.members()) {
+                    assertThat(sweep.sharedVariance(first, second)).isGreaterThanOrEqualTo(0.7);
+                }
+            }
+            expectedFirst = group.members().get(group.members().size() - 1) + 1;
+        }
+        assertThat(expectedFirst).isEqualTo(31);
+        assertThat(sweep.groups()).hasSizeGreaterThan(1);
+    }
+
+    @Test
+    void sweepWithTooFewSamplesKeepsEveryValue() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(NUM).withData(1, 2, 3, 4, 5).build();
+        ClosePriceIndicator close = new ClosePriceIndicator(series);
+        IndicatorRedundancy.SweepReport<Integer> sweep = IndicatorRedundancy.of(series)
+                .sweep(n -> new SMAIndicator(close, n), List.of(1, 2))
+                .analyze();
+
+        assertThat(sweep.representatives()).containsExactly(1, 2);
+        assertThat(sweep.coverage()).isNaN();
+        assertThat(sweep.coverageCurve()).isEmpty();
+    }
+
+    @Test
+    void rejectsInvalidRequests() {
+        BarSeries series = randomWalk(43);
+        BarSeries other = randomWalk(44);
+        ClosePriceIndicator close = new ClosePriceIndicator(series);
+        IndicatorRedundancy analysis = IndicatorRedundancy.of(series).add("close", close);
+
+        assertThrows(IllegalArgumentException.class, () -> analysis.add("close", close));
+        assertThrows(IllegalArgumentException.class, () -> analysis.add(" ", close));
+        assertThrows(IllegalArgumentException.class, () -> analysis.add("other", new ClosePriceIndicator(other)));
+        assertThrows(IllegalArgumentException.class, () -> analysis.threshold(0d));
+        assertThrows(IllegalArgumentException.class, () -> analysis.threshold(1.01));
+        assertThrows(IllegalArgumentException.class, () -> analysis.blocks(0));
+        assertThrows(IllegalStateException.class, () -> IndicatorRedundancy.of(series).analyze());
+        IndicatorRedundancy.Report report = analysis.analyze();
+        assertThrows(IllegalArgumentException.class, () -> report.explain("unknown"));
+        assertThrows(IllegalArgumentException.class, () -> report.pair("close", "close"));
+        assertThrows(IllegalArgumentException.class, () -> analysis.sweep(n -> close, List.of(1, 1)));
+        assertThrows(IllegalArgumentException.class, () -> analysis.sweep(n -> close, List.<Integer>of()));
+        assertThrows(NullPointerException.class, () -> analysis.sweep(n -> null, List.of(1)));
+        assertThrows(IllegalStateException.class,
+                () -> analysis.sweep(n -> close, List.of(1)).coverage(0.8).minimumShare(0.8));
+        assertThrows(IllegalStateException.class,
+                () -> analysis.sweep(n -> close, List.of(1)).minimumShare(0.8).coverage(0.8));
+        IndicatorRedundancy.SweepReport<Integer> sweep = analysis.sweep(n -> close, List.of(1)).analyze();
+        assertThrows(IllegalArgumentException.class, () -> sweep.representativeOf(2));
+    }
+
+    private static BarSeries randomWalk(long seed) {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(NUM).build();
+        Random random = new Random(seed);
+        double close = 100d;
+        for (int i = 0; i < BARS; i++) {
+            double open = close;
+            close = Math.max(1d, close + random.nextGaussian());
+            double high = Math.max(open, close) + Math.abs(random.nextGaussian());
+            double low = Math.min(open, close) - Math.abs(random.nextGaussian());
+            series.barBuilder().openPrice(open).highPrice(high).lowPrice(low).closePrice(close).add();
+        }
+        return series;
+    }
+
+    private static double[] noise(long seed, int length) {
+        Random random = new Random(seed);
+        double[] values = new double[length];
+        for (int i = 0; i < length; i++) {
+            values[i] = random.nextGaussian();
+        }
+        return values;
+    }
+
+    private static Indicator<Num> fixed(BarSeries series, double[] values) {
+        Num[] nums = new Num[values.length];
+        for (int i = 0; i < values.length; i++) {
+            nums[i] = NUM.numOf(values[i]);
+        }
+        return new FixedIndicator<>(series, nums);
+    }
+}
