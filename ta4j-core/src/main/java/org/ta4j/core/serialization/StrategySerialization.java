@@ -1000,6 +1000,11 @@ public final class StrategySerialization {
         if (instance.isPresent()) {
             return instance.get();
         }
+        if (!ruleType.getName().startsWith(DescriptorTrust.CORE_PACKAGE_PREFIX)
+                && ruleType == RegisteredTypeResolvers.resolve(type, Rule.class)) {
+            return tryDescriptorConstructor(ruleType, series, descriptor)
+                    .orElseGet(() -> RuleSerialization.fromDescriptor(series, descriptor, parentContext));
+        }
 
         if (!descriptor.getComponents().isEmpty()) {
             List<Rule> components = new ArrayList<>(descriptor.getComponents().size());

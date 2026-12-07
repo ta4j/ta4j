@@ -401,6 +401,11 @@ public final class RuleSerialization {
         }
     }
 
+    private static boolean isTa4jType(String type) {
+        return IndicatorSerialization.isBuiltInIndicator(type)
+                || DescriptorTrust.resolve(type, Rule.class, RULE_PACKAGE) != null || registeredNamedRule(type) != null;
+    }
+
     static boolean isRegisteredNamedRule(Class<? extends Rule> ruleType) {
         return NamedRule.lookup(ruleType.getSimpleName()).orElse(null) == ruleType;
     }
@@ -919,7 +924,7 @@ public final class RuleSerialization {
         if (childType == null) {
             return false;
         }
-        Class<?> plugin = RegisteredTypeResolvers.resolve(childType, Object.class);
+        Class<?> plugin = isTa4jType(childType) ? null : RegisteredTypeResolvers.resolve(childType, Object.class);
         if (plugin != null && !plugin.getName().startsWith(DescriptorTrust.CORE_PACKAGE_PREFIX)
                 && (Indicator.class.isAssignableFrom(plugin) || Rule.class.isAssignableFrom(plugin))) {
             return paramType.isAssignableFrom(plugin);

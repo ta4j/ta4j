@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Test;
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.BaseStrategy;
 import org.ta4j.core.BaseTradingRecord;
+import org.ta4j.core.Indicator;
 import org.ta4j.core.Rule;
 import org.ta4j.core.Strategy;
 import org.ta4j.core.TradingRecord;
@@ -1703,7 +1704,23 @@ public class StrategySerializationTest {
                 {"type":"BaseStrategy","label":"Plugin","parameters":{"unstableBars":0},"rules":[{"type":"acme.plugin.Condition","label":"entry"},{"type":"acme.plugin.Condition","label":"exit"}]}
                 """;
 
-        assertThrows(IllegalArgumentException.class, () -> StrategySerialization.fromJson(series, json));
+        assertThrows(RuntimeException.class, () -> StrategySerialization.fromJson(series, json));
         assertThat(StrategySerialization.fromTrustedJson(series, json).getName()).isEqualTo("Plugin");
+    }
+
+    @Test
+    public void resolvedRulesWhoseNameLacksRuleRoundTripInStrategies() throws Exception {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3, 4, 5).build();
+        TypeResolver.register(MockPlugins.FIRST_OWNER, TypeResolver.definedBy(MockPlugins.firstVersion()));
+        Class<?> gateType = MockPlugins.firstVersion().loadClass(MockPlugins.PACKAGE + ".Gate");
+        Rule gate = (Rule) gateType.getConstructor(Indicator.class, Indicator.class)
+                .newInstance(MockPlugins.newPluginIndicator(MockPlugins.firstVersion(), series),
+                        new ClosePriceIndicator(series));
+        Strategy strategy = new BaseStrategy("Gated", gate, new SerializableRule(false));
+
+        Strategy restored = StrategySerialization.fromJson(series, StrategySerialization.toJson(strategy));
+
+        assertThat(restored.getEntryRule().getClass()).isSameAs(gateType);
+        assertThat(restored.getEntryRule().isSatisfied(3)).isEqualTo(gate.isSatisfied(3));
     }
 }

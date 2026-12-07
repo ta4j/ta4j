@@ -298,6 +298,19 @@ public final class MockPlugins {
                         """);
         Map<String, String> sources = new LinkedHashMap<>();
         files.forEach((name, source) -> sources.put(PACKAGE + "." + name, source));
+        sources.put(PACKAGE + ".Gate", """
+                package acme.plugin;
+
+                import org.ta4j.core.Indicator;
+                import org.ta4j.core.num.Num;
+                import org.ta4j.core.rules.OverIndicatorRule;
+
+                public class Gate extends OverIndicatorRule {
+                    public Gate(Indicator<Num> first, Indicator<Num> second) {
+                        super(first, second);
+                    }
+                }
+                """);
         sources.put("ClosePriceIndicator", """
                 import org.ta4j.core.BarSeries;
                 import org.ta4j.core.indicators.CachedIndicator;

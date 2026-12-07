@@ -959,6 +959,14 @@ public final class IndicatorSerialization {
         return fields;
     }
 
+    static boolean isBuiltInIndicator(String type) {
+        try {
+            return resolveIndicatorClass(type) != null;
+        } catch (IndicatorSerializationException ambiguous) {
+            return true;
+        }
+    }
+
     private static Class<?> resolveIndicatorClass(String simpleName) {
         if (simpleName == null || simpleName.isBlank()) {
             return null;

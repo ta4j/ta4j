@@ -12,6 +12,7 @@ import java.time.DayOfWeek;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.List;
+import java.util.Optional;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -1392,6 +1393,18 @@ public class RuleSerializationTest {
         TypeResolver.register(MockPlugins.SECOND_OWNER, TypeResolver.definedBy(MockPlugins.secondVersion()));
 
         assertSame(registered, RuleSerialization.resolveRuleType(MockPlugins.PACKAGE + ".PluginNamedRule"));
+    }
+
+    @Test
+    void resolversDoNotOverrideBuiltInChildTypes() throws Exception {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3, 4, 5).build();
+        Class<?> pluginRule = MockPlugins.firstVersion().loadClass(MockPlugins.RULE);
+        TypeResolver.register(MockPlugins.FIRST_OWNER,
+                name -> "ClosePriceIndicator".equals(name) ? Optional.of(pluginRule) : Optional.empty());
+        Rule rule = new OverIndicatorRule(new ClosePriceIndicator(series), new ClosePriceIndicator(series));
+        ComponentDescriptor descriptor = ComponentSerialization.parse(RuleSerialization.describe(rule).toString());
+
+        assertSame(OverIndicatorRule.class, RuleSerialization.fromDescriptor(series, descriptor).getClass());
     }
 
     @Test
