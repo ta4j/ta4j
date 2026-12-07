@@ -17,12 +17,14 @@ import java.util.function.Function;
 
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.Indicator;
+import org.ta4j.core.indicators.CachedIndicator;
+import org.ta4j.core.indicators.CachedIndicator.TransientValueException;
 import org.ta4j.core.indicators.IndicatorUtils;
 import org.ta4j.core.num.Num;
 
 /**
- * Finds which indicators on one bar series carry the same information, and the
- * fewest parameter values that stand in for a parameter sweep.
+ * Finds which indicators on one bar series carry the same information, and a
+ * small set of parameter values that stand in for a parameter sweep.
  *
  * <p>
  * Indicators are compared on a {@link View} of their values, by default
@@ -52,7 +54,10 @@ import org.ta4j.core.num.Num;
  * are statistical estimates, and the fits run on primitive arrays. If the
  * series history changes while values are read, the run retries
  * {@value #MAX_READ_ATTEMPTS} times, then throws
- * {@link ConcurrentModificationException}.
+ * {@link ConcurrentModificationException}. A series that does not track history
+ * revisions ({@link BarSeries#getBarHistoryRevision()} returns {@code -1}) can
+ * only be checked for appends and evictions, so it must not replace bars while
+ * a run reads it.
  *
  * <p>
  * Instances are single-use builders and are not thread-safe; reports are
@@ -240,9 +245,11 @@ public final class IndicatorRedundancy {
         for (int first = 0; first < count; first++) {
             for (int second = first + 1; second < count; second++) {
                 double correlation = whole[first][second];
-                double worst = Double.POSITIVE_INFINITY;
-                for (double[][] period : periods) {
-                    worst = Math.min(worst, square(period[first][second]));
+                double worst = periods == null ? Double.NaN : Double.POSITIVE_INFINITY;
+                if (periods != null) {
+                    for (double[][] period : periods) {
+                        worst = Math.min(worst, square(period[first][second]));
+                    }
                 }
                 pairs.add(new Pair(names.get(first), names.get(second), correlation, square(correlation),
                         Double.isInfinite(worst) ? Double.NaN : worst));
@@ -253,7 +260,7 @@ public final class IndicatorRedundancy {
 
     /**
      * Starts a parameter sweep: one indicator per value, built now by
-     * {@code factory}, reduced to the fewest values that represent the rest. The
+     * {@code factory}, reduced to a few values that represent the rest. The
      * indicators added with {@link #add} are not part of the sweep.
      *
      * @param factory builds the indicator for one parameter value on this series
@@ -312,15 +319,17 @@ public final class IndicatorRedundancy {
     // Adjusted R²: a short period fitted on many predictors explains noise too.
     private static double worstJointShare(double[][][] periods, int[] periodSizes, int target,
             List<Integer> predictors) {
+        if (periods == null) {
+            return Double.NaN;
+        }
         double worst = Double.POSITIVE_INFINITY;
-        int predictorCount = predictors.size();
         for (int period = 0; period < periods.length; period++) {
-            int residualFreedom = periodSizes[period] - predictorCount - 1;
-            double share = jointShare(periods[period], target, predictors);
-            if (Double.isNaN(share) || residualFreedom < 1) {
+            Fit fit = fit(periods[period], target, predictors);
+            int residualFreedom = periodSizes[period] - fit.rank() - 1;
+            if (Double.isNaN(fit.share()) || residualFreedom < 1) {
                 return Double.NaN;
             }
-            double adjusted = 1d - (1d - share) * (periodSizes[period] - 1) / residualFreedom;
+            double adjusted = 1d - (1d - fit.share()) * (periodSizes[period] - 1) / residualFreedom;
             worst = Math.min(worst, adjusted);
         }
         return worst;
@@ -353,8 +362,15 @@ public final class IndicatorRedundancy {
     }
 
     static double jointShare(double[][] correlation, int target, List<Integer> predictors) {
+        return fit(correlation, target, predictors).share();
+    }
+
+    private record Fit(double share, int rank) {
+    }
+
+    private static Fit fit(double[][] correlation, int target, List<Integer> predictors) {
         if (Double.isNaN(correlation[target][target])) {
-            return Double.NaN;
+            return new Fit(Double.NaN, 0);
         }
         List<Integer> usable = new ArrayList<>(predictors.size());
         for (int predictor : predictors) {
@@ -364,7 +380,7 @@ public final class IndicatorRedundancy {
         }
         int size = usable.size();
         if (size == 0) {
-            return 0d;
+            return new Fit(0d, 0);
         }
         double[][] system = new double[size][size + 1];
         for (int row = 0; row < size; row++) {
@@ -373,16 +389,19 @@ public final class IndicatorRedundancy {
             }
             system[row][size] = correlation[usable.get(row)][target];
         }
-        double[] coefficients = solve(system);
+        Solution solution = solve(system);
         double share = 0d;
         for (int row = 0; row < size; row++) {
-            share += coefficients[row] * correlation[usable.get(row)][target];
+            share += solution.coefficients()[row] * correlation[usable.get(row)][target];
         }
-        return Math.min(1d, Math.max(0d, share));
+        return new Fit(Math.min(1d, Math.max(0d, share)), solution.rank());
+    }
+
+    private record Solution(double[] coefficients, int rank) {
     }
 
     // Collinear predictors get a zero coefficient: the others already span them.
-    private static double[] solve(double[][] system) {
+    private static Solution solve(double[][] system) {
         int size = system.length;
         int[] pivotColumnOfRow = new int[size];
         Arrays.fill(pivotColumnOfRow, -1);
@@ -416,7 +435,7 @@ public final class IndicatorRedundancy {
             int column = pivotColumnOfRow[r];
             coefficients[column] = system[r][size] / system[r][column];
         }
-        return coefficients;
+        return new Solution(coefficients, row);
     }
 
     /**
@@ -446,9 +465,10 @@ public final class IndicatorRedundancy {
      *                                  adjusted for the number of kept indicators;
      *                                  {@code NaN} when undefined or when a period
      *                                  has too few samples for that many indicators
-     * @param explainedBy               the fewest earlier kept indicators that give
-     *                                  nearly all of {@code sharedVariance}, most
-     *                                  explanatory first
+     * @param explainedBy               earlier kept indicators, added greedily
+     *                                  until they give nearly all of
+     *                                  {@code sharedVariance}, most explanatory
+     *                                  first
      * @param uniqueShare               share of its variance no other analyzed
      *                                  indicator explains; {@code NaN} when
      *                                  undefined
@@ -689,9 +709,10 @@ public final class IndicatorRedundancy {
         }
 
         /**
-         * Picks the fewest representatives whose average best shared variance with
-         * every value reaches {@code coverage}. Defaults to
-         * {@value IndicatorRedundancy#DEFAULT_COVERAGE}.
+         * Ranks values greedily, each pick adding the most average best shared
+         * variance, and keeps the shortest prefix of that ranking that reaches
+         * {@code coverage}. The ranking is not guaranteed to be the smallest set that
+         * reaches it. Defaults to {@value IndicatorRedundancy#DEFAULT_COVERAGE}.
          *
          * @param coverage target in {@code (0, 1]}
          * @return this builder
@@ -742,18 +763,21 @@ public final class IndicatorRedundancy {
             Samples samples = Samples.read(series, sources);
             int count = values.size();
             double[][] share = new double[count][count];
+            double[][] reported = new double[count][count];
             boolean defined = samples.size() >= MIN_SAMPLES_PER_BLOCK;
             if (defined) {
                 double[][] correlation = samples.correlation(0, samples.size());
                 for (int first = 0; first < count; first++) {
                     for (int second = 0; second < count; second++) {
                         double value = first == second ? 1d : square(correlation[first][second]);
+                        reported[first][second] = value;
                         share[first][second] = Double.isNaN(value) ? 0d : value;
                     }
                 }
             } else {
-                for (double[] row : share) {
-                    Arrays.fill(row, Double.NaN);
+                for (int row = 0; row < count; row++) {
+                    Arrays.fill(share[row], Double.NaN);
+                    Arrays.fill(reported[row], Double.NaN);
                 }
             }
 
@@ -791,7 +815,7 @@ public final class IndicatorRedundancy {
                 groups.add(new Group<>(values.get(representative), members, defined ? weakest : Double.NaN));
             }
             double achieved = defined ? total / count : Double.NaN;
-            return new SweepReport<>(samples.startIndex(), samples.endIndex(), samples.size(), values, share, groups,
+            return new SweepReport<>(samples.startIndex(), samples.endIndex(), samples.size(), values, reported, groups,
                     achieved, curve);
         }
 
@@ -801,7 +825,7 @@ public final class IndicatorRedundancy {
             boolean[] chosen = new boolean[count];
             List<Integer> order = new ArrayList<>();
             double covered = 0d;
-            while (order.size() < count && covered < 1d - 1e-9) {
+            while (order.size() < count && covered < 1d) {
                 int pick = -1;
                 double pickTotal = -1d;
                 for (int candidate = 0; candidate < count; candidate++) {
@@ -1074,6 +1098,8 @@ public final class IndicatorRedundancy {
                 Samples samples;
                 try {
                     samples = readWithin(before, sources);
+                } catch (TransientValueException transientRead) {
+                    continue;
                 } catch (RuntimeException failure) {
                     if (Bounds.capture(series).equals(before)) {
                         throw failure;
@@ -1081,19 +1107,16 @@ public final class IndicatorRedundancy {
                     continue;
                 }
                 Bounds after = Bounds.capture(series);
+                // An eviction re-anchors windowed sources at the new head, so values
+                // read before and after it are not comparable.
                 boolean consistent = after.revision() == before.revision() && after.end() >= before.end()
-                        && (samples.size() == 0 || after.begin() <= samples.firstRead(sources));
+                        && after.begin() == before.begin();
                 if (consistent) {
                     return samples;
                 }
             }
             throw new ConcurrentModificationException("Bar series '" + series.getName() + "' changed during each of "
                     + MAX_READ_ATTEMPTS + " attempts to read a consistent history");
-        }
-
-        private int firstRead(List<Source> sources) {
-            boolean anyChange = sources.stream().anyMatch(source -> source.view() != View.LEVEL);
-            return anyChange ? startIndex - 1 : startIndex;
         }
 
         private static Samples readWithin(Bounds bounds, List<Source> sources) {
@@ -1117,9 +1140,9 @@ public final class IndicatorRedundancy {
                 Source source = sources.get(column);
                 Indicator<Num> indicator = source.indicator();
                 double previous = source.view() == View.LEVEL ? Double.NaN
-                        : indicator.getValue(start - 1).doubleValue();
+                        : CachedIndicator.readNonTransient(indicator::getValue, start - 1).doubleValue();
                 for (int row = 0; row < length; row++) {
-                    double current = indicator.getValue(start + row).doubleValue();
+                    double current = CachedIndicator.readNonTransient(indicator::getValue, start + row).doubleValue();
                     double value = switch (source.view()) {
                     case CHANGE -> current - previous;
                     case LOG_CHANGE -> current > 0d && previous > 0d ? Math.log(current / previous) : Double.NaN;
@@ -1161,6 +1184,9 @@ public final class IndicatorRedundancy {
 
         double[][][] periodCorrelations(int blocks) {
             int size = size();
+            if (size / blocks < MIN_SAMPLES_PER_BLOCK) {
+                return null;
+            }
             double[][][] periods = new double[blocks][][];
             for (int block = 0; block < blocks; block++) {
                 int from = (int) ((long) size * block / blocks);
@@ -1182,16 +1208,24 @@ public final class IndicatorRedundancy {
             double[][] centered = new double[count][to - from];
             double[] spread = new double[count];
             for (int column = 0; column < count; column++) {
-                // Offsets from the first value keep a constant column exactly flat.
-                double anchor = columns[column][from];
+                // Scaling keeps squares of large finite values finite; offsets from the
+                // first value keep a constant column exactly flat.
+                double scale = 0d;
+                for (int row = from; row < to; row++) {
+                    scale = Math.max(scale, Math.abs(columns[column][row]));
+                }
+                if (scale == 0d) {
+                    scale = 1d;
+                }
+                double anchor = columns[column][from] / scale;
                 double sum = 0d;
                 for (int row = from; row < to; row++) {
-                    sum += columns[column][row] - anchor;
+                    sum += columns[column][row] / scale - anchor;
                 }
                 double meanOffset = sum / (to - from);
                 double squares = 0d;
                 for (int row = from; row < to; row++) {
-                    double deviation = (columns[column][row] - anchor) - meanOffset;
+                    double deviation = (columns[column][row] / scale - anchor) - meanOffset;
                     centered[column][row - from] = deviation;
                     squares += deviation * deviation;
                 }

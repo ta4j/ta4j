@@ -120,13 +120,17 @@ public class CovarianceIndicator extends CachedIndicator<Num> {
             observations++;
             Num firstDifference = firstOffset.minus(firstAverageOffset);
             Num secondDifference = secondOffset.minus(secondAverageOffset);
+            if (!Num.isFinite(firstDifference) || !Num.isFinite(secondDifference)) {
+                return calculateWithoutAnchors(startIndex, index);
+            }
             Num count = getBarSeries().numFactory().numOf(observations);
             firstAverageOffset = firstAverageOffset.plus(firstDifference.dividedBy(count));
             secondAverageOffset = secondAverageOffset.plus(secondDifference.dividedBy(count));
             coDeviationTotal = coDeviationTotal
                     .plus(firstDifference.multipliedBy(secondOffset.minus(secondAverageOffset)));
         }
-        return coDeviationTotal.dividedBy(getBarSeries().numFactory().numOf(numberOfObservations));
+        Num covariance = coDeviationTotal.dividedBy(getBarSeries().numFactory().numOf(numberOfObservations));
+        return Num.isFinite(covariance) ? covariance : calculateWithoutAnchors(startIndex, index);
     }
 
     private Num exactCovariance(int startIndex, int index, Num firstAnchor, Num secondAnchor) {
@@ -206,9 +210,9 @@ public class CovarianceIndicator extends CachedIndicator<Num> {
             Num contribution;
             // Scale the larger difference first to avoid underflow.
             if (secondFinite && (!firstFinite || firstDifference.abs().isGreaterThanOrEqual(secondDifference.abs()))) {
-                contribution = firstMeanChange.multipliedBy(secondDifference).multipliedBy(previousWeight);
+                contribution = firstMeanChange.multipliedBy(previousWeight).multipliedBy(secondDifference);
             } else if (firstFinite) {
-                contribution = firstDifference.multipliedBy(secondMeanChange).multipliedBy(previousWeight);
+                contribution = secondMeanChange.multipliedBy(previousWeight).multipliedBy(firstDifference);
             } else {
                 contribution = firstMeanChange.multipliedBy(secondMeanChange)
                         .multipliedBy(getBarSeries().numFactory().numOf(observations - 1));
@@ -217,7 +221,7 @@ public class CovarianceIndicator extends CachedIndicator<Num> {
             secondMean = secondMean.plus(secondMeanChange);
             covariance = covariance.multipliedBy(previousWeight).plus(contribution);
         }
-        return covariance;
+        return Num.isFinite(covariance) ? covariance : NaN.NaN;
     }
 
     @Override

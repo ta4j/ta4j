@@ -241,7 +241,7 @@ public class CorrelationCoefficientIndicatorTest extends AbstractIndicatorTest<I
     public void extremeScalesKeepCorrelationScaleInvariant() {
         NumFactory doubles = DoubleNumFactory.getInstance();
         BarSeries series = new MockBarSeriesBuilder().withNumFactory(doubles).withData(1, 2).build();
-        for (double scale : new double[] { 1e100, 1e-100 }) {
+        for (double scale : new double[] { 1e100, 1e-100, 1.4e-81 }) {
             Indicator<Num> up = new FixedIndicator<>(series, doubles.numOf(scale), doubles.numOf(3 * scale));
             Indicator<Num> down = new FixedIndicator<>(series, doubles.numOf(3 * scale), doubles.numOf(scale));
 

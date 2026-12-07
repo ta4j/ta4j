@@ -1762,7 +1762,8 @@ public abstract class CachedIndicator<T> extends AbstractIndicator<T> {
      *
      * <p>
      * Use when a result is committed to state other than this cache, such as an
-     * incremental scan frontier, so a transient value is never recorded there.
+     * incremental scan frontier or an analysis snapshot, so a transient value is
+     * never recorded there and the caller can retry instead.
      *
      * @param read  the read to perform, typically a source indicator lookup
      * @param index the bar index passed to {@code read}
@@ -1771,7 +1772,7 @@ public abstract class CachedIndicator<T> extends AbstractIndicator<T> {
      * @throws TransientValueException when the value read was transient
      * @since 0.29.1
      */
-    protected static <V> V readNonTransient(IntFunction<V> read, int index) {
+    public static <V> V readNonTransient(IntFunction<V> read, int index) {
         TransientScope scope = enterTransientScope();
         boolean outerTainted = scope.tainted;
         scope.tainted = false;

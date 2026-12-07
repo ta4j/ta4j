@@ -110,7 +110,8 @@ public class CorrelationCoefficientIndicator extends CachedIndicator<Num> {
 
     private static Num denominator(Num var1, Num var2) {
         Num product = var1.multipliedBy(var2);
-        if (Num.isFinite(product) && !product.isZero()) {
+        // Subnormal products keep too few bits for an accurate root.
+        if (Num.isFinite(product) && Math.abs(product.doubleValue()) >= Double.MIN_NORMAL) {
             return product.sqrt();
         }
         if (Num.isFinite(var1) && Num.isFinite(var2) && var1.isPositive() && var2.isPositive()) {

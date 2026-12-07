@@ -8,6 +8,7 @@ import java.math.MathContext;
 import java.math.RoundingMode;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.within;
 
 import static org.ta4j.core.TestUtils.assertNumEquals;
 
@@ -26,6 +27,7 @@ import org.ta4j.core.indicators.helpers.VolumeIndicator;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
 import org.ta4j.core.num.Num;
 import org.ta4j.core.num.DecimalNumFactory;
+import org.ta4j.core.num.DoubleNumFactory;
 import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.NumFactory;
 
@@ -326,5 +328,24 @@ public class CovarianceIndicatorTest extends AbstractIndicatorTest<Indicator<Num
 
         assertThat(new CovarianceIndicator(values, values, 4).getValue(3)).isEqualByComparingTo(strict.numOf("1.5"));
         assertThat(new CovarianceIndicator(thirds, thirds, 3).getValue(3).isNaN()).isTrue();
+    }
+
+    @Test
+    public void extremeFiniteInputsKeepAFiniteCovariance() {
+        NumFactory doubles = DoubleNumFactory.getInstance();
+        BarSeries firstSeries = new MockBarSeriesBuilder().withNumFactory(doubles).withData(1, 2, 3).build();
+        BarSeries secondSeries = new MockBarSeriesBuilder().withNumFactory(doubles).withData(1, 2, 3).build();
+        Indicator<Num> huge = new FixedIndicator<>(firstSeries, doubles.zero(), doubles.numOf(1.7e308),
+                doubles.numOf(-1.7e308));
+        Indicator<Num> tiny = new FixedIndicator<>(secondSeries, doubles.zero(), doubles.numOf(1e-308),
+                doubles.numOf(-1e-308));
+        assertThat(new CovarianceIndicator(huge, tiny, 3).getValue(2).doubleValue()).isCloseTo(3.4 / 3, within(1e-12));
+
+        Indicator<Num> wide = new FixedIndicator<>(firstSeries, doubles.numOf(-8e307), doubles.numOf(1e308),
+                doubles.zero());
+        Indicator<Num> narrow = new FixedIndicator<>(secondSeries, doubles.numOf(2), doubles.numOf(5.5),
+                doubles.zero());
+        assertThat(new CovarianceIndicator(wide, narrow, 2).getValue(1).doubleValue()).isCloseTo(1.575e308,
+                within(1e295));
     }
 }

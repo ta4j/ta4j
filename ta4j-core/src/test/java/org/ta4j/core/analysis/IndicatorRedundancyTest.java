@@ -12,12 +12,14 @@ import java.util.ConcurrentModificationException;
 import java.util.List;
 import java.util.Random;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 
 import org.junit.jupiter.api.Test;
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.Indicator;
 import org.ta4j.core.indicators.AbstractIndicator;
+import org.ta4j.core.indicators.CachedIndicator;
 import org.ta4j.core.indicators.StochasticOscillatorKIndicator;
 import org.ta4j.core.indicators.WilliamsRIndicator;
 import org.ta4j.core.indicators.averages.SMAIndicator;
@@ -25,6 +27,7 @@ import org.ta4j.core.indicators.helpers.ClosePriceIndicator;
 import org.ta4j.core.indicators.helpers.FixedIndicator;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
 import org.ta4j.core.num.DoubleNumFactory;
+import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.Num;
 import org.ta4j.core.num.NumFactory;
 
@@ -216,6 +219,31 @@ class IndicatorRedundancyTest {
     }
 
     @Test
+    void retriesTransientSourceValues() {
+        BarSeries series = randomWalk(43);
+        ClosePriceIndicator close = new ClosePriceIndicator(series);
+
+        IndicatorRedundancy.Report report = IndicatorRedundancy.of(series)
+                .add("flaky", transientAt(series, close, 120, 1))
+                .add("close", close)
+                .analyze();
+
+        assertThat(report.sampleCount()).isEqualTo(BARS - 1);
+        assertThat(report.dropped()).containsExactly("close");
+    }
+
+    @Test
+    void throwsWhenSourceValuesStayTransient() {
+        BarSeries series = randomWalk(47);
+        ClosePriceIndicator close = new ClosePriceIndicator(series);
+
+        IndicatorRedundancy analysis = IndicatorRedundancy.of(series)
+                .add("flaky", transientAt(series, close, 120, Integer.MAX_VALUE))
+                .add("close", close);
+        assertThrows(ConcurrentModificationException.class, analysis::analyze);
+    }
+
+    @Test
     void propagatesReadFailuresWhileTheHistoryIsUnchanged() {
         BarSeries series = randomWalk(37);
         Indicator<Num> broken = new AbstractIndicator<>(series) {
@@ -266,6 +294,28 @@ class IndicatorRedundancyTest {
 
         assertThat(report.dropped()).isEmpty();
         assertThat(report.explain("noise39").worstPeriodSharedVariance()).isNaN();
+    }
+
+    @Test
+    void adjustsPeriodFitsForUsablePredictorsOnly() {
+        int bars = 121;
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(NUM)
+                .withData(IntStream.rangeClosed(1, bars).mapToDouble(i -> i).toArray())
+                .build();
+        IndicatorRedundancy analysis = IndicatorRedundancy.of(series);
+        double[] flat = new double[bars];
+        for (int i = 0; i < 29; i++) {
+            Arrays.fill(flat, i);
+            analysis.add("flat" + i, fixed(series, flat), IndicatorRedundancy.View.LEVEL);
+        }
+        double[] signal = noise(53, bars);
+        analysis.add("signal", fixed(series, signal), IndicatorRedundancy.View.LEVEL)
+                .add("copy", fixed(series, signal), IndicatorRedundancy.View.LEVEL);
+
+        IndicatorRedundancy.Report report = analysis.analyze();
+
+        assertThat(report.dropped()).containsExactly("copy");
+        assertThat(report.explain("copy").worstPeriodSharedVariance()).isCloseTo(1d, within(1e-9));
     }
 
     @Test
@@ -368,6 +418,52 @@ class IndicatorRedundancyTest {
     }
 
     @Test
+    void sweepReportsUndefinedSharedVarianceAsNaN() {
+        BarSeries series = randomWalk(59);
+        double[] flat = new double[BARS];
+        Arrays.fill(flat, 5d);
+        Indicator<Num> constant = fixed(series, flat);
+        Indicator<Num> varying = fixed(series, noise(61, BARS));
+        IndicatorRedundancy.SweepReport<String> sweep = IndicatorRedundancy.of(series)
+                .sweep(name -> name.equals("flat") ? constant : varying, List.of("flat", "varying"))
+                .view(IndicatorRedundancy.View.LEVEL)
+                .analyze();
+
+        assertThat(sweep.sharedVariance("flat", "varying")).isNaN();
+        assertThat(sweep.representatives()).containsExactly("flat", "varying");
+    }
+
+    @Test
+    void largeFiniteValuesStillCorrelate() {
+        BarSeries series = randomWalk(67);
+        double[] alternating = new double[BARS];
+        for (int i = 0; i < BARS; i++) {
+            alternating[i] = i % 2 == 0 ? 1e200 : -1e200;
+        }
+
+        IndicatorRedundancy.Report report = IndicatorRedundancy.of(series)
+                .add("a", fixed(series, alternating), IndicatorRedundancy.View.LEVEL)
+                .add("b", fixed(series, alternating.clone()), IndicatorRedundancy.View.LEVEL)
+                .analyze();
+
+        assertThat(report.dropped()).containsExactly("b");
+    }
+
+    @Test
+    void periodsTooShortForTheMinimumAreUndefined() {
+        BarSeries series = randomWalk(71);
+        IndicatorRedundancy.Report report = IndicatorRedundancy.of(series)
+                .add("stochK14", new StochasticOscillatorKIndicator(series, 14))
+                .add("willR14", new WilliamsRIndicator(series, 14))
+                .blocks(100_000)
+                .analyze();
+
+        assertThat(report.dropped()).isEmpty();
+        assertThat(report.pair("stochK14", "willR14").worstPeriodSharedVariance()).isNaN();
+        assertThat(report.blocks()).isEqualTo(100_000);
+    }
+
+    @Test
     void rejectsInvalidRequests() {
         BarSeries series = randomWalk(43);
         BarSeries other = randomWalk(44);
@@ -407,6 +503,25 @@ class IndicatorRedundancyTest {
             series.barBuilder().openPrice(open).highPrice(high).lowPrice(low).closePrice(close).add();
         }
         return series;
+    }
+
+    private static Indicator<Num> transientAt(BarSeries series, Indicator<Num> source, int index, int failures) {
+        AtomicInteger remaining = new AtomicInteger(failures);
+        return new CachedIndicator<>(series) {
+            @Override
+            protected Num calculate(int i) {
+                if (i == index && remaining.getAndDecrement() > 0) {
+                    markResultTransient();
+                    return NaN.NaN;
+                }
+                return source.getValue(i);
+            }
+
+            @Override
+            public int getCountOfUnstableBars() {
+                return 0;
+            }
+        };
     }
 
     private static double[] noise(long seed, int length) {
