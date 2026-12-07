@@ -3,11 +3,21 @@
  */
 package org.ta4j.core.indicators.volume;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.ta4j.core.TestUtils.assertNumEquals;
+
+import java.math.MathContext;
+import java.math.RoundingMode;
 
 import org.junit.jupiter.api.Test;
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
+import org.ta4j.core.num.DecimalNumFactory;
+import org.ta4j.core.num.DoubleNumFactory;
+import org.ta4j.core.num.NaN;
+import org.ta4j.core.num.NumFactory;
 
 public class ChaikinMoneyFlowIndicatorTest {
 
@@ -62,6 +72,119 @@ public class ChaikinMoneyFlowIndicatorTest {
         assertNumEquals(-0.005, cmf.getValue(27));
         assertNumEquals(-0.0574, cmf.getValue(28));
         assertNumEquals(-0.0148, cmf.getValue(29));
+    }
+
+    @Test
+    public void unrepresentableQuotientWithUnlimitedPrecisionReturnsNaNInsteadOfThrowing() {
+        BarSeries series = new MockBarSeriesBuilder()
+                .withNumFactory(DecimalNumFactory.getInstance(MathContext.UNLIMITED))
+                .build();
+        series.barBuilder().openPrice(2).lowPrice(1).highPrice(5).closePrice(4).volume(100).add(); // CLV 0.5
+        series.barBuilder().openPrice(2).lowPrice(1).highPrice(4).closePrice(4).volume(200).add(); // CLV 1
+        series.barBuilder().openPrice(2).lowPrice(1).highPrice(4).closePrice(4).volume(300).add(); // CLV 1
+
+        var cmf = new ChaikinMoneyFlowIndicator(series, 2);
+
+        assertThat(cmf.getValue(0).bigDecimalValue()).isEqualByComparingTo("0.5"); // 50 / 100
+        assertSame(NaN.NaN, cmf.getValue(1)); // 250 / 300
+        assertThat(cmf.getValue(2).bigDecimalValue()).isEqualByComparingTo("1"); // 500 / 500
+    }
+
+    @Test
+    public void overflowingVolumeSumReturnsNaNInsteadOfZero() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(DoubleNumFactory.getInstance()).build();
+        series.barBuilder().openPrice(2).lowPrice(1).highPrice(3).closePrice(3).volume(1e308).add(); // CLV 1
+        series.barBuilder().openPrice(2).lowPrice(1).highPrice(3).closePrice(2).volume(1e308).add(); // CLV 0
+
+        var cmf = new ChaikinMoneyFlowIndicator(series, 2);
+
+        assertNumEquals(1, cmf.getValue(0));
+        assertSame(NaN.NaN, cmf.getValue(1)); // 1e308 / (1e308 + 1e308 = Infinity) would be 0
+
+        BarSeries normal = new MockBarSeriesBuilder().withNumFactory(DoubleNumFactory.getInstance()).build();
+        normal.barBuilder().openPrice(2).lowPrice(1).highPrice(3).closePrice(3).volume(100).add();
+        normal.barBuilder().openPrice(2).lowPrice(1).highPrice(3).closePrice(2).volume(100).add();
+
+        assertNumEquals(0.5, new ChaikinMoneyFlowIndicator(normal, 2).getValue(1));
+    }
+
+    @Test
+    public void unrepresentableIntermediateWithoutRoundingReturnsNaNInsteadOfThrowing() {
+        NumFactory strict = DecimalNumFactory.getInstance(new MathContext(1, RoundingMode.UNNECESSARY));
+        // amount(0): otherwise the bar builder derives close * volume, which also
+        // needs rounding at precision 1
+
+        // CLV 0.5 is exact, but 0.5 * 3 = 1.5 needs rounding at precision 1
+        BarSeries product = new MockBarSeriesBuilder().withNumFactory(strict).build();
+        product.barBuilder().openPrice(2).lowPrice(1).highPrice(5).closePrice(4).volume(3).amount(0).add();
+        assertSame(NaN.NaN, new ChaikinMoneyFlowIndicator(product, 1).getValue(0));
+
+        BarSeries productControl = new MockBarSeriesBuilder().withNumFactory(strict).build();
+        productControl.barBuilder().openPrice(2).lowPrice(1).highPrice(5).closePrice(4).volume(2).amount(0).add();
+        assertThat(new ChaikinMoneyFlowIndicator(productControl, 1).getValue(0).bigDecimalValue())
+                .isEqualByComparingTo("0.5");
+
+        // CLV 0, but the volume sum 9 + 2 = 11 needs rounding at precision 1
+        BarSeries volumeSum = new MockBarSeriesBuilder().withNumFactory(strict).build();
+        volumeSum.barBuilder().openPrice(2).lowPrice(1).highPrice(3).closePrice(2).volume(9).amount(0).add();
+        volumeSum.barBuilder().openPrice(2).lowPrice(1).highPrice(3).closePrice(2).volume(2).amount(0).add();
+        var cmf = new ChaikinMoneyFlowIndicator(volumeSum, 2);
+        assertThat(cmf.getValue(0).bigDecimalValue()).isEqualByComparingTo("0");
+        assertSame(NaN.NaN, cmf.getValue(1));
+
+        BarSeries volumeSumControl = new MockBarSeriesBuilder().withNumFactory(strict).build();
+        volumeSumControl.barBuilder().openPrice(2).lowPrice(1).highPrice(3).closePrice(2).volume(9).amount(0).add();
+        volumeSumControl.barBuilder().openPrice(2).lowPrice(1).highPrice(3).closePrice(2).volume(1).amount(0).add();
+        assertThat(new ChaikinMoneyFlowIndicator(volumeSumControl, 2).getValue(1).bigDecimalValue())
+                .isEqualByComparingTo("0");
+    }
+
+    @Test
+    public void windowStartingBeforeTheRetainedHeadCountsOnlyRetainedBars() {
+        for (NumFactory factory : new NumFactory[] { DoubleNumFactory.getInstance(),
+                DecimalNumFactory.getInstance() }) {
+            BarSeries series = sixIdenticalBars(factory);
+            series.setMaximumBarCount(3);
+            var cmf = new ChaikinMoneyFlowIndicator(series, 3);
+
+            assertEquals(3, series.getBeginIndex());
+            for (int i = 3; i <= 5; i++) {
+                // evicted indices read the first retained bar: counting them would give 3, 1.5
+                assertNumEquals(1, cmf.getValue(i));
+            }
+        }
+    }
+
+    @Test
+    public void warmedInstanceRecomputesTheRetainedWindowAfterEviction() {
+        for (NumFactory factory : new NumFactory[] { DoubleNumFactory.getInstance(),
+                DecimalNumFactory.getInstance() }) {
+            BarSeries series = new MockBarSeriesBuilder().withNumFactory(factory).build();
+            for (int i = 0; i < 6; i++) {
+                // CLV 0 for the bars that will be evicted, CLV 1 for the retained ones
+                series.barBuilder().openPrice(2).lowPrice(1).highPrice(3).closePrice(i < 3 ? 2 : 3).volume(10).add();
+            }
+            var cmf = new ChaikinMoneyFlowIndicator(series, 3);
+            assertNumEquals(1.0 / 3, cmf.getValue(3));
+            assertNumEquals(2.0 / 3, cmf.getValue(4));
+            assertNumEquals(1, cmf.getValue(5));
+
+            series.setMaximumBarCount(3);
+
+            assertEquals(3, series.getBeginIndex());
+            for (int i = 3; i <= 5; i++) {
+                // only retained bars count now; the warmed values 1/3 and 2/3 are stale
+                assertNumEquals(1, cmf.getValue(i));
+            }
+        }
+    }
+
+    private static BarSeries sixIdenticalBars(NumFactory factory) {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(factory).build();
+        for (int i = 0; i < 6; i++) {
+            series.barBuilder().openPrice(2).lowPrice(1).highPrice(3).closePrice(3).volume(10).add(); // CLV 1
+        }
+        return series;
     }
 
     @Test
