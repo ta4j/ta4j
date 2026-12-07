@@ -5,6 +5,7 @@ package org.ta4j.core.indicators.statistics;
 
 import java.util.List;
 import java.math.MathContext;
+import java.math.RoundingMode;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -336,5 +337,16 @@ public class VarianceIndicatorTest extends AbstractIndicatorTest<Indicator<Num>,
 
         assertThat(VarianceIndicator.ofPopulation(source, 3).getValue(2).isNaN()).isTrue();
         assertThat(VarianceIndicator.ofSample(source, 3).getValue(2).isNaN()).isTrue();
+    }
+
+    @Test
+    public void strictRoundingVarianceFallsBackToExactSums() {
+        NumFactory strict = DecimalNumFactory.getInstance(new MathContext(10, RoundingMode.UNNECESSARY));
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(strict).withData(1, 2, 3, 4).build();
+        Indicator<Num> values = new FixedIndicator<>(series, strict.zero(), strict.zero(), strict.one(),
+                strict.numOf(3));
+
+        assertThat(VarianceIndicator.ofPopulation(values, 4).getValue(3)).isEqualByComparingTo(strict.numOf("1.5"));
+        assertThat(VarianceIndicator.ofPopulation(values, 3).getValue(3).isNaN()).isTrue();
     }
 }

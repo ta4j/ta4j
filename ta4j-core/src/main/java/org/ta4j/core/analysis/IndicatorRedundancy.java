@@ -213,12 +213,13 @@ public final class IndicatorRedundancy {
         int count = names.size();
         double[][] whole = samples.correlation(0, samples.size());
         double[][][] periods = samples.periodCorrelations(blocks);
+        int[] periodSizes = samples.periodSizes(blocks);
 
         Map<String, Verdict> verdicts = new LinkedHashMap<>();
         List<Integer> kept = new ArrayList<>();
         for (int candidate = 0; candidate < count; candidate++) {
             double shared = kept.isEmpty() ? 0d : jointShare(whole, candidate, kept);
-            double worst = kept.isEmpty() ? 0d : worstJointShare(periods, candidate, kept);
+            double worst = kept.isEmpty() ? 0d : worstJointShare(periods, periodSizes, candidate, kept);
             boolean redundant = !kept.isEmpty() && worst >= threshold;
             List<String> explainedBy = explanation(whole, candidate, kept, shared).stream().map(names::get).toList();
             List<Integer> others = new ArrayList<>(count - 1);
@@ -308,14 +309,19 @@ public final class IndicatorRedundancy {
         return value * value;
     }
 
-    private static double worstJointShare(double[][][] periods, int target, List<Integer> predictors) {
+    // Adjusted R²: a short period fitted on many predictors explains noise too.
+    private static double worstJointShare(double[][][] periods, int[] periodSizes, int target,
+            List<Integer> predictors) {
         double worst = Double.POSITIVE_INFINITY;
-        for (double[][] period : periods) {
-            double share = jointShare(period, target, predictors);
-            if (Double.isNaN(share)) {
+        int predictorCount = predictors.size();
+        for (int period = 0; period < periods.length; period++) {
+            int residualFreedom = periodSizes[period] - predictorCount - 1;
+            double share = jointShare(periods[period], target, predictors);
+            if (Double.isNaN(share) || residualFreedom < 1) {
                 return Double.NaN;
             }
-            worst = Math.min(worst, share);
+            double adjusted = 1d - (1d - share) * (periodSizes[period] - 1) / residualFreedom;
+            worst = Math.min(worst, adjusted);
         }
         return worst;
     }
@@ -436,8 +442,10 @@ public final class IndicatorRedundancy {
      *                                  period
      * @param sharedVariance            whole-sample R² explained by the indicators
      *                                  kept before it; {@code NaN} when undefined
-     * @param worstPeriodSharedVariance lowest per-period R² explained by them;
-     *                                  {@code NaN} when undefined
+     * @param worstPeriodSharedVariance lowest per-period R² explained by them,
+     *                                  adjusted for the number of kept indicators;
+     *                                  {@code NaN} when undefined or when a period
+     *                                  has too few samples for that many indicators
      * @param explainedBy               the fewest earlier kept indicators that give
      *                                  nearly all of {@code sharedVariance}, most
      *                                  explanatory first
@@ -1063,7 +1071,15 @@ public final class IndicatorRedundancy {
         static Samples read(BarSeries series, List<Source> sources) {
             for (int attempt = 0; attempt < MAX_READ_ATTEMPTS; attempt++) {
                 Bounds before = Bounds.capture(series);
-                Samples samples = readWithin(before, sources);
+                Samples samples;
+                try {
+                    samples = readWithin(before, sources);
+                } catch (RuntimeException failure) {
+                    if (Bounds.capture(series).equals(before)) {
+                        throw failure;
+                    }
+                    continue;
+                }
                 Bounds after = Bounds.capture(series);
                 boolean consistent = after.revision() == before.revision() && after.end() >= before.end()
                         && (samples.size() == 0 || after.begin() <= samples.firstRead(sources));
@@ -1134,6 +1150,15 @@ public final class IndicatorRedundancy {
             return new Samples(start, bounds.end(), columns);
         }
 
+        int[] periodSizes(int blocks) {
+            int size = size();
+            int[] sizes = new int[blocks];
+            for (int block = 0; block < blocks; block++) {
+                sizes[block] = (int) ((long) size * (block + 1) / blocks) - (int) ((long) size * block / blocks);
+            }
+            return sizes;
+        }
+
         double[][][] periodCorrelations(int blocks) {
             int size = size();
             double[][][] periods = new double[blocks][][];
@@ -1157,14 +1182,16 @@ public final class IndicatorRedundancy {
             double[][] centered = new double[count][to - from];
             double[] spread = new double[count];
             for (int column = 0; column < count; column++) {
+                // Offsets from the first value keep a constant column exactly flat.
+                double anchor = columns[column][from];
                 double sum = 0d;
                 for (int row = from; row < to; row++) {
-                    sum += columns[column][row];
+                    sum += columns[column][row] - anchor;
                 }
-                double mean = sum / (to - from);
+                double meanOffset = sum / (to - from);
                 double squares = 0d;
                 for (int row = from; row < to; row++) {
-                    double deviation = columns[column][row] - mean;
+                    double deviation = (columns[column][row] - anchor) - meanOffset;
                     centered[column][row - from] = deviation;
                     squares += deviation * deviation;
                 }

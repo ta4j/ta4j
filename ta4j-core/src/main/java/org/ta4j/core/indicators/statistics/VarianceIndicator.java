@@ -132,12 +132,19 @@ public class VarianceIndicator extends CachedIndicator<Num> {
         Num averageOffset = numFactory.zero();
         Num squaredDeviationTotal = numFactory.zero();
         int observationCount = 1;
-        for (long i = (long) startIndex + 1L; i <= (long) index; i++) {
-            Num offset = indicator.getValue((int) i).minus(anchor);
-            observationCount++;
-            Num difference = offset.minus(averageOffset);
-            averageOffset = averageOffset.plus(difference.dividedBy(numFactory.numOf(observationCount)));
-            squaredDeviationTotal = squaredDeviationTotal.plus(difference.multipliedBy(offset.minus(averageOffset)));
+        try {
+            for (long i = (long) startIndex + 1L; i <= (long) index; i++) {
+                Num offset = indicator.getValue((int) i).minus(anchor);
+                observationCount++;
+                Num difference = offset.minus(averageOffset);
+                averageOffset = averageOffset.plus(difference.dividedBy(numFactory.numOf(observationCount)));
+                squaredDeviationTotal = squaredDeviationTotal
+                        .plus(difference.multipliedBy(offset.minus(averageOffset)));
+            }
+        } catch (ArithmeticException roundingNecessary) {
+            // Contexts such as RoundingMode.UNNECESSARY reject intermediate means
+            // whose final result is still exact.
+            return exactVariance(startIndex, index, numberOfObservations, numFactory);
         }
         if (snapshot != null && !terminal && snapshot.revision() >= 0 && Num.isFinite(anchor)
                 && Num.isFinite(averageOffset) && Num.isFinite(squaredDeviationTotal) && rollingLock.tryLock()) {
@@ -162,6 +169,14 @@ public class VarianceIndicator extends CachedIndicator<Num> {
     }
 
     private Num exactVariance(int startIndex, int index, int count, NumFactory numFactory) {
+        try {
+            return exactVarianceOrThrow(startIndex, index, count, numFactory);
+        } catch (ArithmeticException notRepresentable) {
+            return NaN.NaN;
+        }
+    }
+
+    private Num exactVarianceOrThrow(int startIndex, int index, int count, NumFactory numFactory) {
         int divisor = sampleType.isSample() ? count - 1 : count;
         if (divisor <= 0) {
             return numFactory.zero();
@@ -175,13 +190,9 @@ public class VarianceIndicator extends CachedIndicator<Num> {
             sumOfSquares = sumOfSquares.plus(offset.multipliedBy(offset));
         }
         Num n = numFactory.numOf(count);
-        try {
-            return n.multipliedBy(sumOfSquares)
-                    .minus(sum.multipliedBy(sum))
-                    .dividedBy(n.multipliedBy(numFactory.numOf(divisor)));
-        } catch (ArithmeticException nonTerminating) {
-            return NaN.NaN;
-        }
+        return n.multipliedBy(sumOfSquares)
+                .minus(sum.multipliedBy(sum))
+                .dividedBy(n.multipliedBy(numFactory.numOf(divisor)));
     }
 
     private Num advance(int expected, int previousStart, long expectedRevision, long revision, int earliestChange,

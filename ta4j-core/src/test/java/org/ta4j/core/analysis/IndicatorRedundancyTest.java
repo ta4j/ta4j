@@ -7,6 +7,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.within;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import java.util.Arrays;
 import java.util.ConcurrentModificationException;
 import java.util.List;
 import java.util.Random;
@@ -181,6 +182,90 @@ class IndicatorRedundancyTest {
         assertThat(report.startIndex()).isEqualTo(series.getBeginIndex() + 1);
         assertThat(report.endIndex()).isEqualTo(series.getEndIndex());
         assertThat(report.dropped()).containsExactly("b");
+    }
+
+    @Test
+    void retriesWhenAReadFailsBecauseTheHistoryChanged() {
+        BarSeries series = randomWalk(31);
+        series.setMaximumBarCount(BARS);
+        ClosePriceIndicator close = new ClosePriceIndicator(series);
+        AtomicBoolean failed = new AtomicBoolean();
+        Indicator<Num> failingOnce = new AbstractIndicator<>(series) {
+            @Override
+            public Num getValue(int index) {
+                if (failed.compareAndSet(false, true)) {
+                    series.barBuilder().openPrice(100).highPrice(101).lowPrice(99).closePrice(100).add();
+                    throw new IndexOutOfBoundsException(index);
+                }
+                return close.getValue(index);
+            }
+
+            @Override
+            public int getCountOfUnstableBars() {
+                return 0;
+            }
+        };
+
+        IndicatorRedundancy.Report report = IndicatorRedundancy.of(series)
+                .add("a", failingOnce)
+                .add("b", close)
+                .analyze();
+
+        assertThat(report.endIndex()).isEqualTo(series.getEndIndex());
+        assertThat(report.dropped()).containsExactly("b");
+    }
+
+    @Test
+    void propagatesReadFailuresWhileTheHistoryIsUnchanged() {
+        BarSeries series = randomWalk(37);
+        Indicator<Num> broken = new AbstractIndicator<>(series) {
+            @Override
+            public Num getValue(int index) {
+                throw new IllegalStateException("broken");
+            }
+
+            @Override
+            public int getCountOfUnstableBars() {
+                return 0;
+            }
+        };
+
+        IndicatorRedundancy analysis = IndicatorRedundancy.of(series).add("broken", broken);
+        assertThrows(IllegalStateException.class, analysis::analyze);
+    }
+
+    @Test
+    void constantIndicatorsAreNeverRedundant() {
+        BarSeries series = randomWalk(41);
+        double[] tenths = new double[BARS];
+        double[] fifths = new double[BARS];
+        Arrays.fill(tenths, 0.1);
+        Arrays.fill(fifths, 0.2);
+
+        IndicatorRedundancy.Report report = IndicatorRedundancy.of(series)
+                .add("tenths", fixed(series, tenths), IndicatorRedundancy.View.LEVEL)
+                .add("fifths", fixed(series, fifths), IndicatorRedundancy.View.LEVEL)
+                .analyze();
+
+        assertThat(report.dropped()).isEmpty();
+        assertThat(report.pair("tenths", "fifths").correlation()).isNaN();
+    }
+
+    @Test
+    void manyIndicatorsOnShortPeriodsDoNotExplainNoise() {
+        int bars = 121;
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(NUM)
+                .withData(IntStream.rangeClosed(1, bars).mapToDouble(i -> i).toArray())
+                .build();
+        IndicatorRedundancy analysis = IndicatorRedundancy.of(series);
+        for (int i = 0; i < 40; i++) {
+            analysis.add("noise" + i, fixed(series, noise(100 + i, bars)), IndicatorRedundancy.View.LEVEL);
+        }
+
+        IndicatorRedundancy.Report report = analysis.analyze();
+
+        assertThat(report.dropped()).isEmpty();
+        assertThat(report.explain("noise39").worstPeriodSharedVariance()).isNaN();
     }
 
     @Test

@@ -91,6 +91,17 @@ public class CovarianceIndicator extends CachedIndicator<Num> {
                 && decimal.getMathContext().getPrecision() == 0) {
             return exactCovariance(startIndex, index, firstAnchor, secondAnchor);
         }
+        try {
+            return onlineCovariance(startIndex, index, firstAnchor, secondAnchor, numberOfObservations);
+        } catch (ArithmeticException roundingNecessary) {
+            // Contexts such as RoundingMode.UNNECESSARY reject intermediate means
+            // whose final result is still exact.
+            return exactCovariance(startIndex, index, firstAnchor, secondAnchor);
+        }
+    }
+
+    private Num onlineCovariance(int startIndex, int index, Num firstAnchor, Num secondAnchor,
+            int numberOfObservations) {
         Num firstAverageOffset = getBarSeries().numFactory().zero();
         Num secondAverageOffset = getBarSeries().numFactory().zero();
         Num coDeviationTotal = getBarSeries().numFactory().zero();
@@ -119,6 +130,14 @@ public class CovarianceIndicator extends CachedIndicator<Num> {
     }
 
     private Num exactCovariance(int startIndex, int index, Num firstAnchor, Num secondAnchor) {
+        try {
+            return exactCovarianceOrThrow(startIndex, index, firstAnchor, secondAnchor);
+        } catch (ArithmeticException notRepresentable) {
+            return NaN.NaN;
+        }
+    }
+
+    private Num exactCovarianceOrThrow(int startIndex, int index, Num firstAnchor, Num secondAnchor) {
         Num zero = getBarSeries().numFactory().zero();
         Num firstSum = zero;
         Num secondSum = zero;
@@ -136,11 +155,7 @@ public class CovarianceIndicator extends CachedIndicator<Num> {
             productSum = productSum.plus(firstOffset.multipliedBy(secondOffset));
         }
         Num n = getBarSeries().numFactory().numOf(index - startIndex + 1);
-        try {
-            return n.multipliedBy(productSum).minus(firstSum.multipliedBy(secondSum)).dividedBy(n.multipliedBy(n));
-        } catch (ArithmeticException nonTerminating) {
-            return NaN.NaN;
-        }
+        return n.multipliedBy(productSum).minus(firstSum.multipliedBy(secondSum)).dividedBy(n.multipliedBy(n));
     }
 
     private Num calculateFromRunningSums(int index, int numberOfObservations) {
