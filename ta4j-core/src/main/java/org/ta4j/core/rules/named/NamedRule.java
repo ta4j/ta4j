@@ -103,6 +103,37 @@ public abstract class NamedRule extends AbstractRule {
     }
 
     /**
+     * Registers a named rule implementation on behalf of {@code owner}, so that
+     * {@link #unregisterAll(Object)} can later remove it, for example when a plugin
+     * and its class loader are unloaded. The type may shadow a rule another owner
+     * registered under the same simple name, never one registered without an owner.
+     *
+     * @param owner token identifying the registering group, compared with
+     *              {@link Object#equals(Object)}
+     * @param type  named rule subtype
+     * @throws IllegalArgumentException when the type name cannot form a valid
+     *                                  compact label
+     * @throws IllegalStateException    when the simple name is already registered
+     *                                  without an owner, or by {@code owner}, for a
+     *                                  different class
+     * @since 0.30.2
+     */
+    public static void registerImplementation(Object owner, Class<? extends NamedRule> type) {
+        REGISTRY.registerImplementations(owner, List.of(type));
+    }
+
+    /**
+     * Removes every named rule registered on behalf of {@code owner}.
+     *
+     * @param owner token passed to {@link #registerImplementation(Object, Class)}
+     * @return number of registrations removed
+     * @since 0.30.2
+     */
+    public static int unregisterAll(Object owner) {
+        return REGISTRY.unregisterAll(owner);
+    }
+
+    /**
      * Unregisters a named rule implementation. This is primarily intended for
      * tests.
      *

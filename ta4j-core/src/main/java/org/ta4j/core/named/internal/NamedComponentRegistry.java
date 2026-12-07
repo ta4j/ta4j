@@ -17,7 +17,9 @@ import java.net.URL;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.LinkedHashMap;
@@ -28,6 +30,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Predicate;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
 import java.util.stream.Stream;
@@ -65,6 +68,16 @@ import java.util.stream.Stream;
  * from successful packages and explicit registrations are retained.
  * </p>
  *
+ * <p>
+ * Registrations may carry an owner token so an application can later remove a
+ * whole group, for example every class of a plugin, with
+ * {@link #unregisterAll(Object)}. A registration with an owner may shadow a
+ * simple name another owner registered, so two versions can coexist while one
+ * drains; lookups return the most recent registration. It never shadows a
+ * registration without an owner (built-in, scanned, or explicitly registered
+ * classes).
+ * </p>
+ *
  * @param <T> named component base type owned by this registry
  * @since 0.29.1
  */
@@ -78,7 +91,7 @@ public final class NamedComponentRegistry<T> {
     private final Class<?> loaderFallbackOwner;
     private final String[] defaultScanPackages;
 
-    private final Map<String, Class<? extends T>> registry = new ConcurrentHashMap<>();
+    private final Map<String, List<Registration<T>>> registry = new ConcurrentHashMap<>();
     private final Set<String> scannedPackages = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean defaultPackagesInitialized = new AtomicBoolean();
     private final Object initializationLock = new Object();
@@ -123,7 +136,8 @@ public final class NamedComponentRegistry<T> {
     }
 
     /**
-     * Registers a named component implementation.
+     * Registers a named component implementation. Registering a class that is
+     * already registered, with or without an owner, does nothing.
      *
      * @param type component subtype
      * @throws IllegalArgumentException when the type name cannot form a valid
@@ -136,21 +150,114 @@ public final class NamedComponentRegistry<T> {
         Objects.requireNonNull(type, "type");
         String key = buildLabel(type);
         synchronized (initializationLock) {
-            checkConflict(key, registry.get(key), type);
-            registry.put(key, type);
-        }
-    }
-
-    private void checkConflict(String name, Class<? extends T> existing, Class<? extends T> type) {
-        if (existing != null && existing != type) {
-            throw new IllegalStateException("Named " + componentNoun + " already registered for simple name " + name
-                    + ": " + existing.getName());
+            addUnowned(key, type);
         }
     }
 
     /**
-     * Unregisters a named component implementation. This is primarily intended for
-     * tests.
+     * Registers named component implementations on behalf of {@code owner}, all or
+     * nothing. The default packages are scanned first so an owner cannot claim a
+     * built-in name.
+     *
+     * @param owner token later passed to {@link #unregisterAll(Object)}, compared
+     *              with {@link Object#equals(Object)}
+     * @param types component subtypes
+     * @throws IllegalArgumentException when a type name cannot form a valid compact
+     *                                  label
+     * @throws IllegalStateException    when a simple name is already registered
+     *                                  without an owner for a different class, or
+     *                                  {@code owner} registers two classes under
+     *                                  one simple name
+     * @since 0.30.2
+     */
+    public void registerImplementations(Object owner, Collection<? extends Class<? extends T>> types) {
+        Objects.requireNonNull(owner, "owner");
+        Objects.requireNonNull(types, "types");
+        ensureDefaultRegistryInitialized();
+        synchronized (initializationLock) {
+            Map<String, List<Registration<T>>> pending = new LinkedHashMap<>();
+            for (Class<? extends T> type : types) {
+                Objects.requireNonNull(type, "type");
+                String key = buildLabel(type);
+                List<Registration<T>> entries = pending.computeIfAbsent(key,
+                        k -> new ArrayList<>(registry.getOrDefault(k, List.of())));
+                boolean alreadyOwned = false;
+                for (Registration<T> entry : entries) {
+                    if (entry.type() == type && owner.equals(entry.owner())) {
+                        alreadyOwned = true;
+                    } else if (entry.type() != type && (entry.owner() == null || owner.equals(entry.owner()))) {
+                        throw conflict(key, entry.type());
+                    }
+                }
+                if (!alreadyOwned) {
+                    entries.add(new Registration<>(type, owner));
+                }
+            }
+            pending.forEach((key, entries) -> registry.put(key, List.copyOf(entries)));
+        }
+    }
+
+    /**
+     * Removes every registration made on behalf of {@code owner}. A simple name an
+     * earlier owner also registered resolves to that earlier class again.
+     *
+     * @param owner token passed to
+     *              {@link #registerImplementations(Object, Collection)}
+     * @return number of registrations removed
+     * @since 0.30.2
+     */
+    public int unregisterAll(Object owner) {
+        Objects.requireNonNull(owner, "owner");
+        synchronized (initializationLock) {
+            int removed = 0;
+            for (String key : List.copyOf(registry.keySet())) {
+                removed += removeMatching(key, entry -> owner.equals(entry.owner()));
+            }
+            return removed;
+        }
+    }
+
+    private void addUnowned(String key, Class<? extends T> type) {
+        List<Registration<T>> entries = registry.getOrDefault(key, List.of());
+        for (Registration<T> entry : entries) {
+            if (entry.type() == type) {
+                return;
+            }
+        }
+        if (!entries.isEmpty()) {
+            throw conflict(key, entries.getLast().type());
+        }
+        registry.put(key, List.of(new Registration<>(type, null)));
+    }
+
+    private int removeMatching(String key, Predicate<Registration<T>> match) {
+        List<Registration<T>> entries = registry.get(key);
+        if (entries == null) {
+            return 0;
+        }
+        List<Registration<T>> kept = entries.stream().filter(match.negate()).toList();
+        if (kept.isEmpty()) {
+            registry.remove(key);
+        } else if (kept.size() != entries.size()) {
+            registry.put(key, kept);
+        }
+        return entries.size() - kept.size();
+    }
+
+    private void checkConflict(String name, Class<? extends T> existing, Class<? extends T> type) {
+        if (existing != null && existing != type) {
+            throw conflict(name, existing);
+        }
+    }
+
+    private IllegalStateException conflict(String name, Class<? extends T> existing) {
+        return new IllegalStateException(
+                "Named " + componentNoun + " already registered for simple name " + name + ": " + existing.getName());
+    }
+
+    /**
+     * Unregisters a named component implementation, whatever its owner. This is
+     * primarily intended for tests.
      *
      * @param type component subtype to unregister
      * @return {@code true} when the component was removed, {@code false} when a
@@ -161,7 +268,7 @@ public final class NamedComponentRegistry<T> {
     public boolean unregisterImplementation(Class<? extends T> type) {
         Objects.requireNonNull(type, "type");
         synchronized (initializationLock) {
-            return registry.remove(type.getSimpleName(), type);
+            return removeMatching(type.getSimpleName(), entry -> entry.type() == type) > 0;
         }
     }
 
@@ -179,7 +286,8 @@ public final class NamedComponentRegistry<T> {
             return Optional.empty();
         }
         ensureDefaultRegistryInitialized();
-        return Optional.ofNullable(registry.get(simpleName));
+        List<Registration<T>> entries = registry.get(simpleName);
+        return entries == null ? Optional.empty() : Optional.of(entries.getLast().type());
     }
 
     /**
@@ -345,9 +453,11 @@ public final class NamedComponentRegistry<T> {
                     Map<String, Class<? extends T>> discovered = new LinkedHashMap<>();
                     scanPackage(normalized, loader, discovered);
                     for (Map.Entry<String, Class<? extends T>> entry : discovered.entrySet()) {
-                        checkConflict(entry.getKey(), registry.get(entry.getKey()), entry.getValue());
+                        for (Registration<T> existing : registry.getOrDefault(entry.getKey(), List.of())) {
+                            checkConflict(entry.getKey(), existing.type(), entry.getValue());
+                        }
                     }
-                    registry.putAll(discovered);
+                    discovered.forEach(this::addUnowned);
                 } catch (RuntimeException ex) {
                     scannedPackages.remove(normalized);
                     throw ex;
@@ -468,5 +578,8 @@ public final class NamedComponentRegistry<T> {
         } catch (IllegalArgumentException ex) {
             LOGGER.debug("Skipping invalid named {} class {}", componentNoun, className, ex);
         }
+    }
+
+    private record Registration<T>(Class<? extends T> type, Object owner) {
     }
 }

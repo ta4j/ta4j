@@ -214,6 +214,77 @@ public abstract class NamedStrategy extends BaseStrategy {
     }
 
     /**
+     * Registers a {@link NamedStrategy} implementation on behalf of {@code owner},
+     * so that {@link #unregisterAll(Object)} can later remove it, for example when
+     * a plugin and its class loader are unloaded. The type may shadow a strategy
+     * another owner registered under the same simple name, so two versions can
+     * coexist while one drains; labels resolve to the most recent registration. It
+     * never shadows a strategy registered without an owner.
+     * <p>
+     * Register before constructing instances, and do not also register the class
+     * from its static initializer: a registration made without an owner outlives
+     * {@link #unregisterAll(Object)} and keeps the plugin's class loader reachable.
+     *
+     * @param owner token identifying the registering group, compared with
+     *              {@link Object#equals(Object)}
+     * @param type  strategy subtype
+     * @throws IllegalArgumentException when the type name cannot form a valid
+     *                                  compact label
+     * @throws IllegalStateException    when the simple name is already registered
+     *                                  without an owner, or by {@code owner}, for a
+     *                                  different class
+     * @since 0.30.2
+     */
+    public static void registerImplementation(Object owner, Class<? extends NamedStrategy> type) {
+        REGISTRY.registerImplementations(owner, List.of(type));
+    }
+
+    /**
+     * Registers, on behalf of {@code owner}, the strategies listed by every
+     * {@link NamedStrategyProvider} that {@code loader} itself defines. Providers
+     * visible only through a parent loader are ignored, so passing a plugin's
+     * loader registers that plugin's strategies alone. Registration is all or
+     * nothing.
+     *
+     * @param owner  token identifying the registering group, compared with
+     *               {@link Object#equals(Object)}
+     * @param loader class loader whose providers are used
+     * @return the registered strategy types, in provider order
+     * @throws IllegalArgumentException            when a type name cannot form a
+     *                                             valid compact label
+     * @throws IllegalStateException               when a simple name conflicts, as
+     *                                             for
+     *                                             {@link #registerImplementation(Object, Class)}
+     * @throws java.util.ServiceConfigurationError when a provider cannot be loaded
+     *                                             or instantiated
+     * @since 0.30.2
+     */
+    public static List<Class<? extends NamedStrategy>> registerProviders(Object owner, ClassLoader loader) {
+        Objects.requireNonNull(owner, "owner");
+        Objects.requireNonNull(loader, "loader");
+        List<Class<? extends NamedStrategy>> types = ServiceLoader.load(NamedStrategyProvider.class, loader)
+                .stream()
+                .filter(provider -> provider.type().getClassLoader() == loader)
+                .flatMap(provider -> List.copyOf(provider.get().namedStrategies()).stream())
+                .toList();
+        REGISTRY.registerImplementations(owner, types);
+        return types;
+    }
+
+    /**
+     * Removes every named strategy registered on behalf of {@code owner}. A simple
+     * name an earlier owner also registered resolves to that earlier class again.
+     *
+     * @param owner token passed to {@link #registerImplementation(Object, Class)}
+     *              or {@link #registerProviders(Object, ClassLoader)}
+     * @return number of registrations removed
+     * @since 0.30.2
+     */
+    public static int unregisterAll(Object owner) {
+        return REGISTRY.unregisterAll(owner);
+    }
+
+    /**
      * Unregisters a previously registered {@link NamedStrategy} implementation.
      * This method is primarily intended for testing purposes to allow cleanup of
      * test fixtures that register strategies via static initializers.

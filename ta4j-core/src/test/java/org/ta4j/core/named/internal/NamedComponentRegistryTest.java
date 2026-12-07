@@ -113,6 +113,57 @@ class NamedComponentRegistryTest {
         }
     }
 
+    @Test
+    public void ownedRegistrationsShadowEarlierOwnersAndUnregisterByOwner() {
+        NamedComponentRegistry<NamedStrategy> registry = newRegistry();
+        registry.registerImplementations("v1", List.of(ConflictingStrategies.First.ConflictingStrategy.class));
+        registry.registerImplementations("v2", List.of(ConflictingStrategies.Second.ConflictingStrategy.class));
+        registry.registerImplementation(ConflictingStrategies.First.ConflictingStrategy.class);
+
+        assertEquals(ConflictingStrategies.Second.ConflictingStrategy.class,
+                registry.requireRegistered("ConflictingStrategy"));
+        assertEquals(1, registry.unregisterAll("v2"));
+        assertEquals(ConflictingStrategies.First.ConflictingStrategy.class,
+                registry.requireRegistered("ConflictingStrategy"));
+        assertEquals(1, registry.unregisterAll("v1"));
+        assertFalse(registry.lookup("ConflictingStrategy").isPresent());
+        assertEquals(0, registry.unregisterAll("v1"));
+    }
+
+    @Test
+    public void ownedRegistrationNeverShadowsAnUnownedOne() {
+        NamedComponentRegistry<NamedStrategy> registry = newRegistry();
+        registry.registerImplementation(ConflictingStrategies.First.ConflictingStrategy.class);
+
+        assertThrows(IllegalStateException.class, () -> registry.registerImplementations("plugin",
+                List.of(ConflictingStrategies.Second.ConflictingStrategy.class)));
+        assertEquals(ConflictingStrategies.First.ConflictingStrategy.class,
+                registry.requireRegistered("ConflictingStrategy"));
+        assertEquals(0, registry.unregisterAll("plugin"));
+    }
+
+    @Test
+    public void ownedRegistrationBatchIsAllOrNothing() {
+        NamedComponentRegistry<NamedStrategy> registry = newRegistry();
+
+        assertThrows(IllegalStateException.class,
+                () -> registry.registerImplementations("plugin",
+                        List.of(ConflictingStrategies.First.ConflictingStrategy.class,
+                                ConflictingStrategies.Second.ConflictingStrategy.class)));
+        assertFalse(registry.lookup("ConflictingStrategy").isPresent());
+    }
+
+    @Test
+    public void unownedRegistrationCannotReplaceAnOwnedOne() {
+        NamedComponentRegistry<NamedStrategy> registry = newRegistry();
+        registry.registerImplementations("plugin", List.of(ConflictingStrategies.First.ConflictingStrategy.class));
+
+        assertThrows(IllegalStateException.class,
+                () -> registry.registerImplementation(ConflictingStrategies.Second.ConflictingStrategy.class));
+        assertTrue(registry.unregisterImplementation(ConflictingStrategies.First.ConflictingStrategy.class));
+        assertFalse(registry.lookup("ConflictingStrategy").isPresent());
+    }
+
     private static NamedComponentRegistry<NamedStrategy> newRegistry() {
         return new NamedComponentRegistry<>(NamedStrategy.class, "strategy", "NamedStrategy", NamedStrategy.class);
     }

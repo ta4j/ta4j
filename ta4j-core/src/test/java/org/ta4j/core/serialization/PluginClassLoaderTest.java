@@ -1,0 +1,295 @@
+/*
+ * SPDX-License-Identifier: MIT
+ */
+package org.ta4j.core.serialization;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.net.URL;
+import java.net.URLClassLoader;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+import javax.tools.JavaCompiler;
+import javax.tools.ToolProvider;
+
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.ta4j.core.BarSeries;
+import org.ta4j.core.Indicator;
+import org.ta4j.core.Rule;
+import org.ta4j.core.Strategy;
+import org.ta4j.core.indicators.helpers.ClosePriceIndicator;
+import org.ta4j.core.mocks.MockBarSeriesBuilder;
+import org.ta4j.core.rules.BooleanRule;
+import org.ta4j.core.strategy.named.NamedStrategy;
+import org.ta4j.core.strategy.named.NamedStrategyProvider;
+
+class PluginClassLoaderTest {
+
+    private static final String PACKAGE = "acme.plugin";
+    private static final String STRATEGY = PACKAGE + ".PluginStrategy";
+    private static final String RULE = PACKAGE + ".PluginRule";
+    private static final String INDICATOR = PACKAGE + ".PluginIndicator";
+
+    @TempDir
+    static Path pluginRoot;
+
+    private static URLClassLoader firstVersion;
+    private static URLClassLoader secondVersion;
+
+    private final BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3, 4, 5).build();
+
+    @BeforeAll
+    static void compilePlugins() throws IOException {
+        firstVersion = compilePlugin(pluginRoot.resolve("v1"));
+        secondVersion = compilePlugin(pluginRoot.resolve("v2"));
+    }
+
+    @AfterAll
+    static void closeLoaders() throws IOException {
+        firstVersion.close();
+        secondVersion.close();
+    }
+
+    @AfterEach
+    void unregister() {
+        for (Object owner : List.of("v1", "v2")) {
+            NamedStrategy.unregisterAll(owner);
+            TypeResolver.unregisterAll(owner);
+        }
+    }
+
+    @Test
+    void providerRegistersOnlyStrategiesDefinedByThePluginLoader() throws Exception {
+        List<Class<? extends NamedStrategy>> registered = NamedStrategy.registerProviders("v1", firstVersion);
+
+        assertEquals(List.of(firstVersion.loadClass(STRATEGY)), registered);
+        assertSame(firstVersion.loadClass(STRATEGY), NamedStrategy.lookup("PluginStrategy").orElseThrow());
+        assertEquals(List.of(), NamedStrategy.registerProviders("app", PluginClassLoaderTest.class.getClassLoader()));
+    }
+
+    @Test
+    void pluginStrategyRoundTripsThroughStrategySerialization() throws Exception {
+        NamedStrategy.registerProviders("v1", firstVersion);
+
+        Strategy strategy = NamedStrategy.fromLabel(series, "PluginStrategy_7");
+        Strategy restored = StrategySerialization.fromJson(series, StrategySerialization.toJson(strategy));
+
+        assertSame(firstVersion.loadClass(STRATEGY), restored.getClass());
+        assertEquals("PluginStrategy_7", restored.getName());
+    }
+
+    @Test
+    void twoVersionsCoexistWhileTheOlderDrains() throws Exception {
+        NamedStrategy.registerProviders("v1", firstVersion);
+        Strategy draining = NamedStrategy.fromLabel(series, "PluginStrategy_1");
+        NamedStrategy.registerProviders("v2", secondVersion);
+
+        assertSame(secondVersion.loadClass(STRATEGY), NamedStrategy.fromLabel(series, "PluginStrategy_1").getClass());
+        assertSame(firstVersion.loadClass(STRATEGY), draining.getClass());
+        NamedStrategy.fromLabel(series, "PluginStrategy_2");
+        assertSame(secondVersion.loadClass(STRATEGY), NamedStrategy.lookup("PluginStrategy").orElseThrow());
+
+        assertEquals(1, NamedStrategy.unregisterAll("v2"));
+        assertSame(firstVersion.loadClass(STRATEGY), NamedStrategy.lookup("PluginStrategy").orElseThrow());
+        assertEquals(1, NamedStrategy.unregisterAll("v1"));
+        assertFalse(NamedStrategy.lookup("PluginStrategy").isPresent());
+    }
+
+    @Test
+    void pluginRuleAndIndicatorNeedARegisteredResolver() throws Exception {
+        assertThrows(IndicatorSerializationException.class,
+                () -> IndicatorSerialization.toJson(newPluginIndicator(firstVersion)));
+        TypeResolver.register("v1", TypeResolver.definedBy(firstVersion));
+        String json = RuleSerialization.describe(newPluginRule(firstVersion)).toString();
+        String indicatorJson = IndicatorSerialization.toJson(newPluginIndicator(firstVersion));
+        TypeResolver.unregisterAll("v1");
+
+        assertThrows(IllegalArgumentException.class, () -> RuleSerialization.fromDescriptor(series, parse(json)));
+        assertThrows(IllegalArgumentException.class,
+                () -> RuleSerialization.fromTrustedDescriptor(series, parse(json)));
+        IndicatorSerializationException unknown = assertThrows(IndicatorSerializationException.class,
+                () -> IndicatorSerialization.fromJson(series, indicatorJson));
+        assertTrue(unknown.getMessage().contains("Unknown indicator type"), unknown.getMessage());
+    }
+
+    @Test
+    void registeredResolverRoundTripsPluginRulesAndIndicators() throws Exception {
+        TypeResolver.register("v1", TypeResolver.definedBy(firstVersion));
+        Rule rule = newPluginRule(firstVersion);
+        ComponentDescriptor descriptor = parse(RuleSerialization.describe(rule).toString());
+
+        assertEquals(RULE, descriptor.getType());
+        assertSame(firstVersion.loadClass(RULE), descriptor.getTypeClass());
+        for (Rule restored : List.of(RuleSerialization.fromDescriptor(series, descriptor),
+                RuleSerialization.fromTrustedDescriptor(series, descriptor))) {
+            assertSame(firstVersion.loadClass(RULE), restored.getClass());
+            assertEquals(rule.isSatisfied(4), restored.isSatisfied(4));
+        }
+
+        Indicator<?> indicator = newPluginIndicator(firstVersion);
+        String indicatorJson = IndicatorSerialization.toJson(indicator);
+        assertTrue(indicatorJson.contains(INDICATOR), indicatorJson);
+        Indicator<?> restoredIndicator = IndicatorSerialization.fromJson(series, indicatorJson);
+        assertSame(firstVersion.loadClass(INDICATOR), restoredIndicator.getClass());
+        assertEquals(indicator.getValue(3), restoredIndicator.getValue(3));
+    }
+
+    @Test
+    void newestResolverWinsAndUnregisterAllRestoresTheOlder() throws Exception {
+        TypeResolver.register("v1", TypeResolver.definedBy(firstVersion));
+        TypeResolver.register("v2", TypeResolver.definedBy(secondVersion));
+
+        assertSame(secondVersion.loadClass(RULE), RuleSerialization.resolveRuleType(RULE));
+        assertEquals(1, TypeResolver.unregisterAll("v2"));
+        assertSame(firstVersion.loadClass(RULE), RuleSerialization.resolveRuleType(RULE));
+        assertEquals(1, TypeResolver.unregisterAll("v1"));
+        assertThrows(IllegalArgumentException.class, () -> RuleSerialization.resolveRuleType(RULE));
+    }
+
+    @Test
+    void resolvedTypesKeepTheExpectedSupertypeCheck() throws Exception {
+        TypeResolver.register("v1", TypeResolver.definedBy(firstVersion));
+
+        IllegalArgumentException wrongKind = assertThrows(IllegalArgumentException.class,
+                () -> RuleSerialization.resolveRuleType(INDICATOR));
+        IllegalArgumentException missing = assertThrows(IllegalArgumentException.class,
+                () -> RuleSerialization.resolveRuleType(PACKAGE + ".Missing"));
+        assertEquals(wrongKind.getMessage().replace(INDICATOR, "?"),
+                missing.getMessage().replace(PACKAGE + ".Missing", "?"));
+    }
+
+    @Test
+    void definedByIgnoresClassesFromParentLoaders() {
+        TypeResolver resolver = TypeResolver.definedBy(firstVersion);
+
+        assertTrue(resolver.resolve(RULE).isPresent());
+        assertEquals(Optional.empty(), resolver.resolve(BooleanRule.class.getName()));
+        assertEquals(Optional.empty(), resolver.resolve(PACKAGE + ".Missing"));
+        assertNotSame(resolver.resolve(RULE).orElseThrow(),
+                TypeResolver.definedBy(secondVersion).resolve(RULE).orElseThrow());
+    }
+
+    private Rule newPluginRule(ClassLoader loader) throws ReflectiveOperationException {
+        Indicator<?> pluginIndicator = newPluginIndicator(loader);
+        return (Rule) loader.loadClass(RULE)
+                .getConstructor(Indicator.class, Indicator.class)
+                .newInstance(pluginIndicator, new ClosePriceIndicator(series));
+    }
+
+    private Indicator<?> newPluginIndicator(ClassLoader loader) throws ReflectiveOperationException {
+        return (Indicator<?>) loader.loadClass(INDICATOR)
+                .getConstructor(Indicator.class)
+                .newInstance(new ClosePriceIndicator(series));
+    }
+
+    private static ComponentDescriptor parse(String json) {
+        return ComponentSerialization.parse(json);
+    }
+
+    private static URLClassLoader compilePlugin(Path root) throws IOException {
+        Path sources = root.resolve("src");
+        Path classes = root.resolve("classes");
+        Path packageDir = sources.resolve(PACKAGE.replace('.', '/'));
+        Files.createDirectories(packageDir);
+        Files.createDirectories(classes.resolve("META-INF/services"));
+        Map<String, String> files = Map.of("PluginIndicator", """
+                package acme.plugin;
+
+                import org.ta4j.core.Indicator;
+                import org.ta4j.core.indicators.CachedIndicator;
+                import org.ta4j.core.num.Num;
+
+                public class PluginIndicator extends CachedIndicator<Num> {
+                    private final Indicator<Num> source;
+
+                    public PluginIndicator(Indicator<Num> source) {
+                        super(source);
+                        this.source = source;
+                    }
+
+                    @Override
+                    protected Num calculate(int index) {
+                        return source.getValue(index).multipliedBy(getBarSeries().numFactory().two());
+                    }
+
+                    @Override
+                    public int getCountOfUnstableBars() {
+                        return 0;
+                    }
+                }
+                """, "PluginRule", """
+                package acme.plugin;
+
+                import org.ta4j.core.Indicator;
+                import org.ta4j.core.num.Num;
+                import org.ta4j.core.rules.OverIndicatorRule;
+
+                public class PluginRule extends OverIndicatorRule {
+                    public PluginRule(Indicator<Num> first, Indicator<Num> second) {
+                        super(first, second);
+                    }
+                }
+                """, "PluginStrategy", """
+                package acme.plugin;
+
+                import org.ta4j.core.BarSeries;
+                import org.ta4j.core.rules.BooleanRule;
+                import org.ta4j.core.strategy.named.NamedStrategy;
+
+                public class PluginStrategy extends NamedStrategy {
+                    public PluginStrategy(BarSeries series, String... parameters) {
+                        super(buildLabel(PluginStrategy.class, parameters), BooleanRule.TRUE, BooleanRule.FALSE);
+                    }
+                }
+                """, "PluginStrategies", """
+                package acme.plugin;
+
+                import java.util.Collection;
+                import java.util.List;
+                import org.ta4j.core.strategy.named.NamedStrategy;
+                import org.ta4j.core.strategy.named.NamedStrategyProvider;
+
+                public class PluginStrategies implements NamedStrategyProvider {
+                    @Override
+                    public Collection<Class<? extends NamedStrategy>> namedStrategies() {
+                        return List.of(PluginStrategy.class);
+                    }
+                }
+                """);
+        List<String> arguments = new ArrayList<>(List.of("-d", classes.toString(), "-classpath",
+                System.getProperty("surefire.test.class.path", System.getProperty("java.class.path")), "-proc:none"));
+        for (Map.Entry<String, String> file : files.entrySet()) {
+            Path source = packageDir.resolve(file.getKey() + ".java");
+            Files.writeString(source, file.getValue());
+            arguments.add(source.toString());
+        }
+        JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
+        if (compiler.run(null, null, null, arguments.toArray(String[]::new)) != 0) {
+            throw new IllegalStateException("Plugin fixture failed to compile");
+        }
+        Files.writeString(classes.resolve("META-INF/services/" + NamedStrategyProvider.class.getName()),
+                PACKAGE + ".PluginStrategies\n");
+        try {
+            return new URLClassLoader(new URL[] { classes.toUri().toURL() },
+                    PluginClassLoaderTest.class.getClassLoader());
+        } catch (IOException ex) {
+            throw new UncheckedIOException(ex);
+        }
+    }
+}

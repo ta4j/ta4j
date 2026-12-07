@@ -59,7 +59,7 @@ import org.ta4j.core.num.Num;
  * <li>Uses reflection extensively; may require appropriate security permissions
  * or module opens directives</li>
  * <li>Only instantiates classes from the {@code org.ta4j.core.indicators}
- * package</li>
+ * package, plus classes resolved by a registered {@link TypeResolver}</li>
  * <li>Deserialization from untrusted sources should be validated at the
  * application level</li>
  * </ul>
@@ -259,21 +259,7 @@ public final class IndicatorSerialization {
         }
 
         // Extract type and parameters first
-        String type = indicator.getClass().getSimpleName();
-        // Symmetric gate: fail on write if the read side could never resolve this
-        // type (first-party indicators outside org.ta4j.core.indicators, third-party
-        // or anonymous indicator classes)
-        Class<?> resolvedType = resolveIndicatorClass(type);
-        if (resolvedType == null) {
-            throw new IndicatorSerializationException("Unknown indicator type: " + type);
-        }
-        // A third-party class whose simple name collides with a built-in type
-        // would be written under the built-in name and deserialized as the wrong
-        // indicator: fail on write instead.
-        if (!resolvedType.equals(indicator.getClass())) {
-            throw new IndicatorSerializationException("Indicator type " + indicator.getClass().getName()
-                    + " collides with the built-in simple name: " + type);
-        }
+        String type = describedType(indicator.getClass());
         Map<String, Object> parameters = extractNumericParameters(indicator);
 
         // Create a placeholder descriptor with type and parameters (no children yet)
@@ -306,10 +292,34 @@ public final class IndicatorSerialization {
         return descriptor;
     }
 
+    /**
+     * Symmetric gate: fails on write when the read side could never resolve the
+     * type back to the same class. Built-ins are written by simple name; other
+     * indicators by binary name when a registered {@link TypeResolver} resolves it.
+     */
+    private static String describedType(Class<?> indicatorClass) {
+        String simpleName = indicatorClass.getSimpleName();
+        Class<?> builtIn = resolveIndicatorClass(simpleName);
+        if (indicatorClass.equals(builtIn)) {
+            return simpleName;
+        }
+        if (indicatorClass.equals(RegisteredTypeResolvers.resolve(indicatorClass.getName(), Indicator.class))) {
+            return indicatorClass.getName();
+        }
+        if (builtIn != null) {
+            throw new IndicatorSerializationException("Indicator type " + indicatorClass.getName()
+                    + " collides with the built-in simple name: " + simpleName);
+        }
+        throw new IndicatorSerializationException("Unknown indicator type: " + simpleName);
+    }
+
     private static Indicator<?> instantiate(BarSeries series, ComponentDescriptor descriptor) {
         Class<?> type;
         try {
             type = resolveIndicatorClass(descriptor.getType());
+            if (type == null) {
+                type = RegisteredTypeResolvers.resolve(descriptor.getType(), Indicator.class);
+            }
         } catch (RuntimeException e) {
             if (e instanceof IndicatorSerializationException) {
                 throw e;
