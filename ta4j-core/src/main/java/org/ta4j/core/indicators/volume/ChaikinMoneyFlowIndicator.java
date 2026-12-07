@@ -9,10 +9,19 @@ import org.ta4j.core.indicators.helpers.CloseLocationValueIndicator;
 import org.ta4j.core.indicators.helpers.RunningTotalIndicator;
 import org.ta4j.core.indicators.helpers.VolumeIndicator;
 import org.ta4j.core.num.DecimalNum;
+import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.Num;
 
 /**
  * Chaikin Money Flow (CMF) indicator.
+ *
+ * <p>
+ * {@code CMF = sum(CLV * volume) / sum(volume)} over {@code barCount} bars; on
+ * a series that has evicted bars, the window starts no earlier than the first
+ * retained bar. A sum or quotient that is not finite, or an intermediate or
+ * quotient that the active {@code MathContext} cannot represent (e.g.
+ * {@code UNLIMITED}, or {@code RoundingMode.UNNECESSARY} where rounding would
+ * be needed), returns {@code NaN}.
  *
  * @see <a href=
  *      "http://stockcharts.com/school/doku.php?id=chart_school:technical_indicators:chaikin_money_flow_cmf">
@@ -54,21 +63,37 @@ public class ChaikinMoneyFlowIndicator extends CachedIndicator<Num> {
 
     @Override
     protected Num calculate(int index) {
-        int startIndex = Math.max(0, index - barCount + 1);
-        Num sumOfMoneyFlowVolume;
-        if (barCount > 1 && startIndex >= getBarSeries().getBeginIndex()
-                && (!(getBarSeries().numFactory().zero() instanceof DecimalNum decimal)
-                        || decimal.getMathContext().getPrecision() >= 16)) {
-            sumOfMoneyFlowVolume = moneyFlowTotal.getValue(index);
-        } else {
-            sumOfMoneyFlowVolume = getBarSeries().numFactory().zero();
-            for (int i = startIndex; i <= index; i++) {
-                sumOfMoneyFlowVolume = sumOfMoneyFlowVolume.plus(getMoneyFlowVolume(i));
+        try {
+            int beginIndex = Math.max(0, getBarSeries().getBeginIndex());
+            int requestedStart = Math.max(0, index - barCount + 1);
+            // evicted indices read the first retained bar, so a window reaching
+            // before the retained head would count that bar several times; start
+            // at the head like VolumeIndicator (below it the legacy window stays)
+            int startIndex = index < beginIndex ? requestedStart : Math.max(beginIndex, requestedStart);
+            Num sumOfMoneyFlowVolume;
+            if (barCount > 1 && requestedStart >= beginIndex
+                    && (!(getBarSeries().numFactory().zero() instanceof DecimalNum decimal)
+                            || decimal.getMathContext().getPrecision() >= 16)) {
+                sumOfMoneyFlowVolume = moneyFlowTotal.getValue(index);
+            } else {
+                sumOfMoneyFlowVolume = getBarSeries().numFactory().zero();
+                for (int i = startIndex; i <= index; i++) {
+                    sumOfMoneyFlowVolume = sumOfMoneyFlowVolume.plus(getMoneyFlowVolume(i));
+                }
             }
+            Num sumOfVolume = volumeIndicator.getValue(index);
+            // a non-finite operand can turn into a finite quotient (x / Infinity == 0)
+            if (!Num.isFinite(sumOfMoneyFlowVolume) || !Num.isFinite(sumOfVolume)) {
+                return NaN.NaN;
+            }
+            Num cmf = sumOfMoneyFlowVolume.dividedBy(sumOfVolume);
+            return Num.isFinite(cmf) ? cmf : NaN.NaN;
+        } catch (ArithmeticException unrepresentable) {
+            // the active MathContext cannot represent an intermediate or the result,
+            // e.g. a non-terminating quotient under UNLIMITED or a rounded product or
+            // sum under RoundingMode.UNNECESSARY
+            return NaN.NaN;
         }
-        Num sumOfVolume = volumeIndicator.getValue(index);
-
-        return sumOfMoneyFlowVolume.dividedBy(sumOfVolume);
     }
 
     @Override
