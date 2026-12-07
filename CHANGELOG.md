@@ -26,7 +26,6 @@
 
 ### Fixed
 
-- **Unrepresentable returns on committed capital (#1765)**: `ReturnOnCapitalCriterion` returns `NaN` for non-terminating unlimited-decimal returns rather than throwing or rounding them. Exact returns and capital validation are unchanged.
 - **Release badge and changelog ownership**: The README badge follows the latest published GitHub release rather than a prepared candidate. Release preparation moves pending changes into the canonical `release/<version>.md` GitHub release body. Historical changes are archived by version; `CHANGELOG.md` remains the pending change list. The artifact manifest now requires the standard JARs for every declared reactor module rather than relying on a hardcoded module list.
 - **Threshold percentage changes no longer rescan history for every bar (`CF-756`)**: `PercentageChangeIndicator` with a notification threshold and `DifferencePercentageIndicator` reuse the previous replay once it rejoins, so a full pass reads each source bar about once instead of quadratically often. Results are unchanged.
 - **MEDIUM security findings (`CF-756`)**:
@@ -45,3 +44,4 @@
   - The Maven Wrapper verifies the Maven distribution checksum, the Elliott Wave snapshot workflow validates its instrument input, and the quiet build script stops at `QUIET_BUILD_MAX_SECONDS` even while output keeps progressing.
 - **Lower memory and CPU on long histories (`CF-756`)**: detector-backed recent-swing pairs no longer cache a full pivot list for every scanned bar, `MutualInformationIndicator` stores only occupied bins instead of a `binCount²` matrix, RWI indicators share one true-range source across their ATR helpers, and `ElliottScenarioGenerator` is linear rather than quadratic in the number of swings with unchanged results.
 - **Settlement-timed, size-aware equity**: `CumulativePnL` scales gains and losses by position amount, changing `MaximumAbsoluteDrawdownCriterion` and `Drawdown` results for non-unit positions, while `CashFlow` and `Returns` apply holding costs per asset. Mark-to-market curves charge each settlement only when accrued, preserving paid or received funding and retained-window valuation bases without spreading future costs into earlier bars.
+- **Unrepresentable returns on committed capital (#1765)**: `ReturnOnCapitalCriterion` returns `NaN` when profit or return arithmetic is unrepresentable in the active numeric context, including non-terminating unlimited-decimal quotients or strict-context amounts requiring rounding. Exact returns and capital validation are unchanged.

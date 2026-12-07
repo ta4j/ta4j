@@ -6,6 +6,7 @@ package org.ta4j.core.criteria.pnl;
 import java.math.BigDecimal;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.Position;
@@ -21,9 +22,9 @@ import org.ta4j.core.num.Num;
  * Net profit or loss of closed positions, including costs, divided by a fixed
  * committed capital. Unlike {@link NetReturnCriterion}, the denominator does
  * not scale with position size, and leveraged losses can exceed the capital.
- * Returns {@link NaN#NaN} if the return cannot be represented in the active
- * numeric context, including non-terminating quotients in an unlimited decimal
- * context.
+ * Returns {@link NaN#NaN} if profit or return arithmetic cannot be represented
+ * in the active numeric context, including non-terminating quotients in an
+ * unlimited decimal context.
  *
  * @since 0.30.2
  */
@@ -81,7 +82,7 @@ public final class ReturnOnCapitalCriterion extends AbstractAnalysisCriterion im
      */
     @Override
     public Num calculate(BarSeries series, Position position) {
-        return represent(series, NET_PROFIT_LOSS.calculate(series, position));
+        return represent(series, () -> NET_PROFIT_LOSS.calculate(series, position));
     }
 
     /**
@@ -92,17 +93,17 @@ public final class ReturnOnCapitalCriterion extends AbstractAnalysisCriterion im
      */
     @Override
     public Num calculate(BarSeries series, TradingRecord tradingRecord) {
-        return represent(series, NET_PROFIT_LOSS.calculate(series, tradingRecord));
+        return represent(series, () -> NET_PROFIT_LOSS.calculate(series, tradingRecord));
     }
 
-    private Num represent(BarSeries series, Num netProfit) {
+    private Num represent(BarSeries series, Supplier<Num> netProfit) {
         Num denominator = series.numFactory().numOf(capital);
         if (!Num.isFinite(denominator) || !denominator.isPositive()) {
             throw new IllegalArgumentException(
                     "Capital must remain positive and finite in the series' numeric context");
         }
         try {
-            Num rate = netProfit.dividedBy(denominator);
+            Num rate = netProfit.get().dividedBy(denominator);
             if (!Num.isFinite(rate)) {
                 return NaN.NaN;
             }

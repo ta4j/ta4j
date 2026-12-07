@@ -19,6 +19,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.BaseTradingRecord;
+import org.ta4j.core.Position;
 import org.ta4j.core.Trade.TradeType;
 import org.ta4j.core.analysis.cost.FixedTransactionCostModel;
 import org.ta4j.core.analysis.cost.FundingCostModel;
@@ -197,6 +198,58 @@ class ReturnOnCapitalCriterionTest {
 
         assertTrue(nonTerminating.calculate(series, new BaseTradingRecord()).isZero());
         assertTrue(nonTerminating.calculate(series, record.getCurrentPosition()).isZero());
+    }
+
+    @Test
+    void rejectsUnrepresentableAggregateProfitWithoutLosingExactReturns() {
+        NumFactory factory = DecimalNumFactory.getInstance(new MathContext(2, RoundingMode.UNNECESSARY));
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(factory).withData(1, 100, 10, 19).build();
+        BaseTradingRecord record = new BaseTradingRecord();
+        record.enter(0, factory.one(), factory.one());
+        record.exit(1, factory.hundred(), factory.one());
+        record.enter(2, factory.numOf(10), factory.one());
+        record.exit(3, factory.numOf(19), factory.one());
+        ReturnOnCapitalCriterion criterion = new ReturnOnCapitalCriterion(100, ReturnRepresentation.DECIMAL);
+
+        assertTrue(criterion.calculate(series, record.getPositions().getFirst()).isEqual(factory.numOf("0.99")));
+        assertTrue(criterion.calculate(series, record.getPositions().getLast()).isEqual(factory.numOf("0.09")));
+        assertTrue(criterion.calculate(series, record).isNaN());
+
+        BarSeries controlSeries = new MockBarSeriesBuilder().withNumFactory(factory).withData(1, 100, 10, 11).build();
+        BaseTradingRecord control = new BaseTradingRecord();
+        control.enter(0, factory.one(), factory.one());
+        control.exit(1, factory.hundred(), factory.one());
+        control.enter(2, factory.numOf(10), factory.one());
+        control.exit(3, factory.numOf(11), factory.one());
+        assertTrue(criterion.calculate(controlSeries, control).isEqual(factory.one()));
+    }
+
+    @Test
+    void rejectsUnrepresentablePositionProfitWithoutLosingExactReturns() {
+        NumFactory factory = DecimalNumFactory.getInstance(new MathContext(2, RoundingMode.UNNECESSARY));
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(factory).withData(1, 100).build();
+        Position position = new Position();
+        position.operate(0, factory.one(), factory.two());
+        position.operate(1, factory.hundred(), factory.two());
+        ReturnOnCapitalCriterion criterion = new ReturnOnCapitalCriterion(100, ReturnRepresentation.DECIMAL);
+        assertTrue(criterion.calculate(series, position).isNaN());
+
+        Position control = new Position();
+        control.operate(0, factory.one(), factory.one());
+        control.operate(1, factory.hundred(), factory.one());
+        assertTrue(criterion.calculate(series, control).isEqual(factory.numOf("0.99")));
+    }
+
+    @Test
+    void rejectsCapitalRequiringRoundingInTheActiveContext() {
+        NumFactory factory = DecimalNumFactory.getInstance(new MathContext(2, RoundingMode.UNNECESSARY));
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(factory).withData(1, 2).build();
+        BaseTradingRecord record = new BaseTradingRecord();
+        record.enter(0, factory.one(), factory.one());
+        record.exit(1, factory.two(), factory.one());
+        ReturnOnCapitalCriterion criterion = new ReturnOnCapitalCriterion(101, ReturnRepresentation.DECIMAL);
+        assertThrows(ArithmeticException.class, () -> criterion.calculate(series, record));
+        assertThrows(ArithmeticException.class, () -> criterion.calculate(series, record.getPositions().getFirst()));
     }
 
     @Test
