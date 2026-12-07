@@ -401,7 +401,7 @@ public final class RuleSerialization {
         }
     }
 
-    private static boolean isRegisteredNamedRule(Class<? extends Rule> ruleType) {
+    static boolean isRegisteredNamedRule(Class<? extends Rule> ruleType) {
         return NamedRule.lookup(ruleType.getSimpleName()).orElse(null) == ruleType;
     }
 
@@ -918,6 +918,12 @@ public final class RuleSerialization {
         String childType = child.getType();
         if (childType == null) {
             return false;
+        }
+        if (!childType.contains("Indicator") && !childType.contains("Rule")) {
+            Class<?> resolved = RegisteredTypeResolvers.resolve(childType, Object.class);
+            return resolved != null
+                    && (Indicator.class.isAssignableFrom(resolved) || Rule.class.isAssignableFrom(resolved))
+                    && paramType.isAssignableFrom(resolved);
         }
 
         // Check if child is an Indicator and paramType is Indicator

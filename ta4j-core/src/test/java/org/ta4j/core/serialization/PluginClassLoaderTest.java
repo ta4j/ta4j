@@ -36,7 +36,9 @@ import org.ta4j.core.Rule;
 import org.ta4j.core.Strategy;
 import org.ta4j.core.indicators.helpers.ClosePriceIndicator;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
+import org.ta4j.core.num.Num;
 import org.ta4j.core.rules.BooleanRule;
+import org.ta4j.core.rules.OverIndicatorRule;
 import org.ta4j.core.rules.named.NamedRule;
 import org.ta4j.core.strategy.named.NamedStrategy;
 import org.ta4j.core.strategy.named.NamedStrategyProvider;
@@ -218,6 +220,32 @@ class PluginClassLoaderTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void ruleChildrenMatchResolvedIndicatorsWhoseNameLacksIndicator() throws Exception {
+        TypeResolver.register("v1", TypeResolver.definedBy(firstVersion));
+        Indicator<Num> signal = (Indicator<Num>) firstVersion.loadClass(PACKAGE + ".Signal")
+                .getConstructor(Indicator.class)
+                .newInstance(new ClosePriceIndicator(series));
+        Rule rule = new OverIndicatorRule(signal, new ClosePriceIndicator(series));
+        ComponentDescriptor descriptor = parse(RuleSerialization.describe(rule).toString());
+
+        Rule restored = RuleSerialization.fromDescriptor(series, descriptor);
+
+        assertEquals(rule.isSatisfied(3), restored.isSatisfied(3));
+    }
+
+    @Test
+    void untrustedStrategyChildrenSkipNonPublicDescriptorConstructorsOfResolvedRules() {
+        TypeResolver.register("v1", TypeResolver.definedBy(firstVersion));
+        String json = """
+                {"type":"BaseStrategy","label":"Plugin","parameters":{"unstableBars":0},"rules":[{"type":"acme.plugin.Condition","label":"entry"},{"type":"acme.plugin.Condition","label":"exit"}]}
+                """;
+
+        assertThrows(IllegalArgumentException.class, () -> StrategySerialization.fromJson(series, json));
+        assertEquals("Plugin", StrategySerialization.fromTrustedJson(series, json).getName());
+    }
+
+    @Test
     void definedByIgnoresClassesFromParentLoaders() {
         TypeResolver resolver = TypeResolver.definedBy(firstVersion);
 
@@ -365,7 +393,48 @@ class PluginClassLoaderTest {
                             }
                         }
                         """,
-                "PluginStrategies", """
+                "Signal", """
+                        package acme.plugin;
+
+                        import org.ta4j.core.Indicator;
+                        import org.ta4j.core.indicators.CachedIndicator;
+                        import org.ta4j.core.num.Num;
+
+                        public class Signal extends CachedIndicator<Num> {
+                            private final Indicator<Num> source;
+
+                            public Signal(Indicator<Num> source) {
+                                super(source);
+                                this.source = source;
+                            }
+
+                            @Override
+                            protected Num calculate(int index) {
+                                return source.getValue(index).plus(getBarSeries().numFactory().one());
+                            }
+
+                            @Override
+                            public int getCountOfUnstableBars() {
+                                return 0;
+                            }
+                        }
+                        """, "Condition", """
+                        package acme.plugin;
+
+                        import org.ta4j.core.TradingRecord;
+                        import org.ta4j.core.rules.AbstractRule;
+                        import org.ta4j.core.serialization.ComponentDescriptor;
+
+                        public class Condition extends AbstractRule {
+                            private Condition(ComponentDescriptor descriptor) {
+                            }
+
+                            @Override
+                            public boolean isSatisfied(int index, TradingRecord tradingRecord) {
+                                return true;
+                            }
+                        }
+                        """, "PluginStrategies", """
                         package acme.plugin;
 
                         import java.util.Collection;
