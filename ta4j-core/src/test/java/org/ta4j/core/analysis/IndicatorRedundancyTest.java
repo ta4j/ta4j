@@ -363,18 +363,15 @@ class IndicatorRedundancyTest {
 
     @Test
     void dropsADuplicateEvenWhenTheKeptSetSaturatesAPeriod() {
-        BarSeries series = randomWalk(79);
-        Random random = new Random(83);
-        int independent = (BARS - 1) / 4 - 1;
+        int bars = 121;
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(NUM)
+                .withData(IntStream.rangeClosed(1, bars).mapToDouble(i -> i).toArray())
+                .build();
         IndicatorRedundancy redundancy = IndicatorRedundancy.of(series);
-        double[] first = null;
-        for (int column = 0; column < independent; column++) {
-            double[] values = new double[BARS];
-            for (int i = 0; i < BARS; i++) {
-                values[i] = random.nextGaussian();
-            }
-            first = first == null ? values : first;
-            redundancy.add("noise" + column, fixed(series, values), IndicatorRedundancy.View.LEVEL);
+        double[] first = noise(83, bars);
+        redundancy.add("noise0", fixed(series, first), IndicatorRedundancy.View.LEVEL);
+        for (int column = 1; column < (bars - 1) / 4 - 1; column++) {
+            redundancy.add("noise" + column, fixed(series, noise(83 + column, bars)), IndicatorRedundancy.View.LEVEL);
         }
 
         IndicatorRedundancy.Report report = redundancy.add("copy", fixed(series, first), IndicatorRedundancy.View.LEVEL)
