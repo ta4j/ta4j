@@ -919,11 +919,10 @@ public final class RuleSerialization {
         if (childType == null) {
             return false;
         }
-        if (!childType.contains("Indicator") && !childType.contains("Rule")) {
-            Class<?> resolved = RegisteredTypeResolvers.resolve(childType, Object.class);
-            return resolved != null
-                    && (Indicator.class.isAssignableFrom(resolved) || Rule.class.isAssignableFrom(resolved))
-                    && paramType.isAssignableFrom(resolved);
+        Class<?> plugin = RegisteredTypeResolvers.resolve(childType, Object.class);
+        if (plugin != null && !plugin.getName().startsWith(DescriptorTrust.CORE_PACKAGE_PREFIX)
+                && (Indicator.class.isAssignableFrom(plugin) || Rule.class.isAssignableFrom(plugin))) {
+            return paramType.isAssignableFrom(plugin);
         }
 
         // Check if child is an Indicator and paramType is Indicator

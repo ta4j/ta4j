@@ -3,14 +3,17 @@
  */
 package org.ta4j.core.serialization;
 
+import java.lang.reflect.Constructor;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.BaseTradingRecord;
 import org.ta4j.core.Indicator;
+import org.ta4j.core.Rule;
 import org.ta4j.core.analysis.InvestedInterval;
 import org.ta4j.core.indicators.CachedIndicator;
 import org.ta4j.core.indicators.ChopIndicator;
@@ -24,12 +27,15 @@ import org.ta4j.core.indicators.macd.MACDVIndicator;
 import org.ta4j.core.indicators.orderbook.OrderBookIndicator;
 import org.ta4j.core.indicators.orderbook.OrderBookSpreadIndicator;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
+import org.ta4j.core.mocks.MockPlugins;
 import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.Num;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class IndicatorSerializationTest {
     @Test
@@ -499,5 +505,70 @@ public class IndicatorSerializationTest {
 
         org.assertj.core.api.Assertions.assertThat(json.length()).isLessThan(1_000);
         org.assertj.core.api.Assertions.assertThat(IndicatorSerialization.toJson(restored)).isEqualTo(json);
+    }
+
+    @AfterEach
+    void unregisterPlugins() {
+        MockPlugins.unregisterAll();
+    }
+
+    @Test
+    void pluginIndicatorsNeedARegisteredResolver() throws Exception {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3, 4, 5).build();
+        Indicator<?> plugin = MockPlugins.newPluginIndicator(MockPlugins.firstVersion(), series);
+        assertThrows(IndicatorSerializationException.class, () -> IndicatorSerialization.toJson(plugin));
+        TypeResolver.register(MockPlugins.FIRST_OWNER, TypeResolver.definedBy(MockPlugins.firstVersion()));
+        String json = IndicatorSerialization.toJson(plugin);
+        TypeResolver.unregisterAll(MockPlugins.FIRST_OWNER);
+
+        IndicatorSerializationException unknown = assertThrows(IndicatorSerializationException.class,
+                () -> IndicatorSerialization.fromJson(series, json));
+        assertTrue(unknown.getMessage().contains("Unknown indicator type"), unknown.getMessage());
+    }
+
+    @Test
+    void registeredResolverRoundTripsPluginIndicators() throws Exception {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3, 4, 5).build();
+        TypeResolver.register(MockPlugins.FIRST_OWNER, TypeResolver.definedBy(MockPlugins.firstVersion()));
+        Indicator<?> indicator = MockPlugins.newPluginIndicator(MockPlugins.firstVersion(), series);
+
+        String json = IndicatorSerialization.toJson(indicator);
+        Indicator<?> restored = IndicatorSerialization.fromJson(series, json);
+
+        assertTrue(json.contains(MockPlugins.INDICATOR), json);
+        assertSame(MockPlugins.firstVersion().loadClass(MockPlugins.INDICATOR), restored.getClass());
+        assertEquals(indicator.getValue(3), restored.getValue(3));
+    }
+
+    @Test
+    void untrustedDescriptorsOnlyUsePublicConstructorsOfResolvedIndicators() throws Exception {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3, 4, 5).build();
+        TypeResolver.register(MockPlugins.FIRST_OWNER, TypeResolver.definedBy(MockPlugins.firstVersion()));
+        Constructor<?> hidden = MockPlugins.firstVersion()
+                .loadClass(MockPlugins.PACKAGE + ".GuardedIndicator")
+                .getDeclaredConstructor(Indicator.class);
+        hidden.setAccessible(true);
+        Indicator<?> guarded = (Indicator<?>) hidden.newInstance(new ClosePriceIndicator(series));
+        Rule rule = (Rule) MockPlugins.firstVersion()
+                .loadClass(MockPlugins.RULE)
+                .getConstructor(Indicator.class, Indicator.class)
+                .newInstance(guarded, new ClosePriceIndicator(series));
+        ComponentDescriptor descriptor = ComponentSerialization.parse(RuleSerialization.describe(rule).toString());
+
+        assertThrows(RuntimeException.class, () -> RuleSerialization.fromDescriptor(series, descriptor));
+        assertSame(MockPlugins.firstVersion().loadClass(MockPlugins.RULE),
+                RuleSerialization.fromTrustedDescriptor(series, descriptor).getClass());
+    }
+
+    @Test
+    void pluginIndicatorsNamedLikeABuiltInAreRejectedOnWrite() throws Exception {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3).build();
+        TypeResolver.register(MockPlugins.FIRST_OWNER, TypeResolver.definedBy(MockPlugins.firstVersion()));
+        Indicator<?> impostor = (Indicator<?>) MockPlugins.firstVersion()
+                .loadClass("ClosePriceIndicator")
+                .getConstructor(BarSeries.class)
+                .newInstance(series);
+
+        assertThrows(IndicatorSerializationException.class, () -> IndicatorSerialization.toJson(impostor));
     }
 }

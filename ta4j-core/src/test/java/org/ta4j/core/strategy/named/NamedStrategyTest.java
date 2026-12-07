@@ -3,16 +3,21 @@
  */
 package org.ta4j.core.strategy.named;
 
+import java.net.URLClassLoader;
+import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
+import org.ta4j.core.mocks.MockPlugins;
 import org.ta4j.core.named.conflict.ConflictingStrategies;
 import org.ta4j.core.rules.FixedRule;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -97,6 +102,7 @@ class NamedStrategyTest {
     void tearDown() {
         // Clean up test fixtures after each test
         NamedStrategy.unregisterImplementation(TestUnregisterStrategy.class);
+        MockPlugins.unregisterAll();
         NamedStrategy.unregisterImplementation(ConflictingStrategies.First.ConflictingStrategy.class);
         NamedStrategy.unregisterImplementation(ConflictingStrategies.Second.ConflictingStrategy.class);
     }
@@ -257,6 +263,59 @@ class NamedStrategyTest {
 
         private Invalid_Strategy() {
             super("unreachable", new FixedRule(1), new FixedRule(2), 0);
+        }
+    }
+
+    @Test
+    void providerRegistersOnlyStrategiesDefinedByThePluginLoader() throws Exception {
+        List<Class<? extends NamedStrategy>> registered = NamedStrategy.registerProviders(MockPlugins.FIRST_OWNER,
+                MockPlugins.firstVersion());
+
+        assertEquals(List.of(MockPlugins.firstVersion().loadClass(MockPlugins.STRATEGY)), registered);
+        assertSame(MockPlugins.firstVersion().loadClass(MockPlugins.STRATEGY),
+                NamedStrategy.lookup("PluginStrategy").orElseThrow());
+        assertEquals(List.of(), NamedStrategy.registerProviders("app", NamedStrategyTest.class.getClassLoader()));
+    }
+
+    @Test
+    void twoPluginVersionsCoexistWhileTheOlderDrains() throws Exception {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3).build();
+        Class<?> first = MockPlugins.firstVersion().loadClass(MockPlugins.STRATEGY);
+        Class<?> second = MockPlugins.secondVersion().loadClass(MockPlugins.STRATEGY);
+        NamedStrategy.registerProviders(MockPlugins.FIRST_OWNER, MockPlugins.firstVersion());
+        NamedStrategy draining = NamedStrategy.fromLabel(series, "PluginStrategy_1");
+        NamedStrategy.registerProviders(MockPlugins.SECOND_OWNER, MockPlugins.secondVersion());
+
+        assertSame(second, NamedStrategy.fromLabel(series, "PluginStrategy_1").getClass());
+        assertSame(first, draining.getClass());
+        assertEquals(1, NamedStrategy.unregisterAll(MockPlugins.SECOND_OWNER));
+        assertSame(first, NamedStrategy.lookup("PluginStrategy").orElseThrow());
+        assertEquals(1, NamedStrategy.unregisterAll(MockPlugins.FIRST_OWNER));
+        assertFalse(NamedStrategy.lookup("PluginStrategy").isPresent());
+    }
+
+    @Test
+    void providersMayOnlyListStrategiesTheirLoaderDefines() throws Exception {
+        try (URLClassLoader child = MockPlugins.compile(MockPlugins.newRoot("child"),
+                Map.of("acme.child.ChildStrategies", """
+                        package acme.child;
+
+                        import java.util.Collection;
+                        import java.util.List;
+                        import org.ta4j.core.strategy.named.NamedStrategy;
+                        import org.ta4j.core.strategy.named.NamedStrategyProvider;
+
+                        public class ChildStrategies implements NamedStrategyProvider {
+                            @Override
+                            public Collection<Class<? extends NamedStrategy>> namedStrategies() {
+                                return List.of(acme.plugin.PluginStrategy.class);
+                            }
+                        }
+                        """), "acme.child.ChildStrategies", MockPlugins.firstVersion(),
+                MockPlugins.firstVersionClasses().toString())) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> NamedStrategy.registerProviders(MockPlugins.SECOND_OWNER, child));
+            assertFalse(NamedStrategy.lookup("PluginStrategy").isPresent());
         }
     }
 }

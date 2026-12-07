@@ -21,6 +21,7 @@ import org.ta4j.core.Rule;
 import org.ta4j.core.Strategy;
 import org.ta4j.core.TradingRecord;
 import org.ta4j.core.Trade.TradeType;
+import org.ta4j.core.mocks.MockPlugins;
 import org.ta4j.core.named.NamedAssetRegistry;
 import org.ta4j.core.num.DecimalNumFactory;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
@@ -68,6 +69,7 @@ public class StrategySerializationTest {
         NamedStrategy.unregisterImplementation(ToggleNamedStrategy.class);
         NamedStrategy.unregisterImplementation(MultiLevelToggleNamedStrategy.class);
         NamedStrategy.unregisterImplementation(AutoScanNamedStrategy.class);
+        MockPlugins.unregisterAll();
     }
 
     @Test
@@ -1667,5 +1669,41 @@ public class StrategySerializationTest {
                         .withParameters(Map.of("satisfied", false))
                         .build())
                 .build();
+    }
+
+    @Test
+    public void pluginStrategyRoundTripsThroughStrategySerialization() throws Exception {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3).build();
+        NamedStrategy.registerProviders(MockPlugins.FIRST_OWNER, MockPlugins.firstVersion());
+
+        Strategy strategy = NamedStrategy.fromLabel(series, "PluginStrategy_7");
+        Strategy restored = StrategySerialization.fromJson(series, StrategySerialization.toJson(strategy));
+
+        assertThat(restored.getClass()).isSameAs(MockPlugins.firstVersion().loadClass(MockPlugins.STRATEGY));
+        assertThat(restored.getName()).isEqualTo("PluginStrategy_7");
+    }
+
+    @Test
+    public void untrustedDescriptorsNeedAPublicConstructorForUnregisteredResolvedStrategies() {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3).build();
+        TypeResolver.register(MockPlugins.FIRST_OWNER, TypeResolver.definedBy(MockPlugins.firstVersion()));
+        String json = """
+                {"type":"acme.plugin.HiddenStrategy","label":"HiddenStrategy_1","parameters":{"unstableBars":0}}
+                """;
+
+        assertThrows(RuntimeException.class, () -> StrategySerialization.fromJson(series, json));
+        assertThat(StrategySerialization.fromTrustedJson(series, json).getName()).isEqualTo("HiddenStrategy_1");
+    }
+
+    @Test
+    public void untrustedStrategyChildrenSkipNonPublicDescriptorConstructorsOfResolvedRules() {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3).build();
+        TypeResolver.register(MockPlugins.FIRST_OWNER, TypeResolver.definedBy(MockPlugins.firstVersion()));
+        String json = """
+                {"type":"BaseStrategy","label":"Plugin","parameters":{"unstableBars":0},"rules":[{"type":"acme.plugin.Condition","label":"entry"},{"type":"acme.plugin.Condition","label":"exit"}]}
+                """;
+
+        assertThrows(IllegalArgumentException.class, () -> StrategySerialization.fromJson(series, json));
+        assertThat(StrategySerialization.fromTrustedJson(series, json).getName()).isEqualTo("Plugin");
     }
 }
