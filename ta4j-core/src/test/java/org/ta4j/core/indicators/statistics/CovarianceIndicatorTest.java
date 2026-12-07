@@ -355,5 +355,12 @@ public class CovarianceIndicatorTest extends AbstractIndicatorTest<Indicator<Num
                 .isCloseTo(1.2351641146031164e-24, within(1e-36));
         assertThat(new CovarianceIndicator(minimal, large, 2).getValue(1).doubleValue())
                 .isCloseTo(1.2351641146031164e-24, within(1e-36));
+
+        double m = Double.MIN_VALUE;
+        Indicator<Num> swing = new FixedIndicator<>(firstSeries, doubles.numOf(-1e300), doubles.numOf(-1e300),
+                doubles.numOf(1e300));
+        Indicator<Num> subnormal = new FixedIndicator<>(secondSeries, doubles.numOf(3 * m), doubles.numOf(4 * m),
+                doubles.numOf(2 * m));
+        assertThat(new CovarianceIndicator(swing, subnormal, 3).getValue(2).isNaN()).isTrue();
     }
 }

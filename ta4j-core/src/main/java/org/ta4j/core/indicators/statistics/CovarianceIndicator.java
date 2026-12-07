@@ -212,6 +212,11 @@ public class CovarianceIndicator extends CachedIndicator<Num> {
                     : firstValue.dividedBy(count).minus(firstMean.dividedBy(count));
             Num secondMeanChange = secondFinite ? secondDifference.dividedBy(count)
                     : secondValue.dividedBy(count).minus(secondMean.dividedBy(count));
+            // A lost mean change only matters once a later observation reuses that mean.
+            if (i < index && (firstMeanChange.isZero() && !firstDifference.isZero()
+                    || secondMeanChange.isZero() && !secondDifference.isZero())) {
+                return NaN.NaN;
+            }
             Num previousWeight = getBarSeries().numFactory().numOf(observations - 1).dividedBy(count);
             Num contribution;
             // Scale the larger difference first to avoid underflow.
