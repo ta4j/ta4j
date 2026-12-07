@@ -3,6 +3,9 @@
  */
 package org.ta4j.core.indicators.statistics;
 
+import java.math.BigDecimal;
+import java.math.MathContext;
+
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.Indicator;
 import org.ta4j.core.indicators.CachedIndicator;
@@ -127,6 +130,10 @@ public class CovarianceIndicator extends CachedIndicator<Num> {
             Num count = getBarSeries().numFactory().numOf(observations);
             Num firstIncrement = firstDifference.dividedBy(count);
             Num secondIncrement = secondDifference.dividedBy(count);
+            if (lostSubnormal(firstIncrement, firstDifference, count)
+                    || lostSubnormal(secondIncrement, secondDifference, count)) {
+                return exactBinaryCovariance(startIndex, index);
+            }
             if (lostPrecision(firstIncrement, firstDifference, count)
                     || lostPrecision(secondIncrement, secondDifference, count)) {
                 return calculateWithoutAnchors(startIndex, index);
@@ -141,11 +148,39 @@ public class CovarianceIndicator extends CachedIndicator<Num> {
     }
 
     private static boolean lostPrecision(Num increment, Num difference, Num count) {
-        if (increment.isZero() || !Num.isFinite(difference)) {
-            return increment.isZero() && !difference.isZero();
-        }
-        return increment instanceof DoubleNum && Math.abs(increment.doubleValue()) < Double.MIN_NORMAL
+        return increment.isZero() && !difference.isZero() || lostSubnormal(increment, difference, count);
+    }
+
+    private static boolean lostSubnormal(Num increment, Num difference, Num count) {
+        return increment instanceof DoubleNum && !increment.isZero() && Num.isFinite(difference)
+                && Math.abs(increment.doubleValue()) < Double.MIN_NORMAL
                 && !increment.multipliedBy(count).isEqual(difference);
+    }
+
+    // Doubles are exact binary fractions, so BigDecimal sums and products of them
+    // are exact.
+    private Num exactBinaryCovariance(int startIndex, int index) {
+        BigDecimal firstSum = BigDecimal.ZERO;
+        BigDecimal secondSum = BigDecimal.ZERO;
+        BigDecimal productSum = BigDecimal.ZERO;
+        for (long i = startIndex; i <= index; i++) {
+            Num firstValue = indicator1.getValue((int) i);
+            Num secondValue = indicator2.getValue((int) i);
+            if (!Num.isFinite(firstValue) || !Num.isFinite(secondValue)) {
+                return NaN.NaN;
+            }
+            BigDecimal first = new BigDecimal(firstValue.doubleValue());
+            BigDecimal second = new BigDecimal(secondValue.doubleValue());
+            firstSum = firstSum.add(first);
+            secondSum = secondSum.add(second);
+            productSum = productSum.add(first.multiply(second));
+        }
+        BigDecimal n = BigDecimal.valueOf((long) index - startIndex + 1L);
+        double covariance = n.multiply(productSum)
+                .subtract(firstSum.multiply(secondSum))
+                .divide(n.multiply(n), MathContext.DECIMAL128)
+                .doubleValue();
+        return Double.isFinite(covariance) ? getBarSeries().numFactory().numOf(covariance) : NaN.NaN;
     }
 
     private Num exactCovariance(int startIndex, int index, Num firstAnchor, Num secondAnchor) {

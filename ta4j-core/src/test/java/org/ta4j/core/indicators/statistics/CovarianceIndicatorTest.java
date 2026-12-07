@@ -371,5 +371,16 @@ public class CovarianceIndicatorTest extends AbstractIndicatorTest<Indicator<Num
                 .isCloseTo(3.705492343809349e-24, within(1e-36));
         assertThat(new CovarianceIndicator(large, fourMinimal, 2).getValue(1).doubleValue())
                 .isCloseTo(4.940656458412465e-24, within(1e-36));
+
+        double a = 1e300;
+        double u = Math.ulp(a);
+        BarSeries fourBars = new MockBarSeriesBuilder().withNumFactory(doubles).withData(1, 2, 3, 4).build();
+        BarSeries otherFourBars = new MockBarSeriesBuilder().withNumFactory(doubles).withData(1, 2, 3, 4).build();
+        Indicator<Num> ulps = new FixedIndicator<>(fourBars, doubles.numOf(a), doubles.numOf(a + u),
+                doubles.numOf(a + 2 * u), doubles.numOf(a + u));
+        Indicator<Num> minimalSteps = new FixedIndicator<>(otherFourBars, doubles.zero(), doubles.numOf(4 * m),
+                doubles.numOf(8 * m), doubles.numOf(7 * m));
+        assertThat(new CovarianceIndicator(ulps, minimalSteps, 4).getValue(3).doubleValue())
+                .isCloseTo(1.4693679385278594e-39, within(1e-52));
     }
 }
