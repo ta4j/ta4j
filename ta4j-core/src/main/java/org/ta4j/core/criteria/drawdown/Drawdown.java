@@ -67,8 +67,8 @@ public final class Drawdown {
      * @param curve         the equity curve to scan
      * @param relative      {@code true} to express drawdown relative to the peak,
      *                      {@code false} for absolute terms
-     * @return the maximum drawdown amount, or NaN if a committed-capital sample is
-     *         undefined
+     * @return the maximum drawdown amount, or NaN for undefined committed-capital
+     *         drawdown or undefined absolute cumulative P&L drawdown
      *
      * @since 0.19
      */
@@ -85,7 +85,8 @@ public final class Drawdown {
      * @param curve         the equity curve to scan
      * @param relative      {@code true} to express drawdown relative to the peak,
      *                      {@code false} for absolute terms
-     * @return the number of bars of the maximum drawdown
+     * @return the number of bars of the maximum drawdown, or zero if the scan
+     *         returns an undefined drawdown amount
      *
      * @since 0.19
      */
@@ -106,6 +107,7 @@ public final class Drawdown {
         var maxLength = 0;
         boolean committedCapital = curve instanceof CommittedCapitalEquity;
         boolean requiresPositivePeak = relative && committedCapital;
+        boolean guardArithmetic = committedCapital || (!relative && curve instanceof CumulativePnL);
 
         int begin;
         int end;
@@ -144,13 +146,13 @@ public final class Drawdown {
                         : curve.getValue(begin - 1);
                 peakIndex = begin - 1;
             }
-            if (committedCapital && !Num.isFinite(peak)) {
+            if (guardArithmetic && !Num.isFinite(peak)) {
                 return new Scan(NaN.NaN, 0);
             }
             for (long i = begin; i <= end; i++) {
                 int index = (int) i;
                 Num value = curve.getValue(index);
-                if (committedCapital && !Num.isFinite(value)) {
+                if (guardArithmetic && !Num.isFinite(value)) {
                     return new Scan(NaN.NaN, 0);
                 }
                 // A first slot level with the baseline is the peak itself: no move preceded it.
@@ -165,12 +167,12 @@ public final class Drawdown {
                 try {
                     drop = relative ? peak.minus(value).dividedBy(peak) : peak.minus(value);
                 } catch (ArithmeticException ex) {
-                    if (!committedCapital) {
+                    if (!guardArithmetic) {
                         throw ex;
                     }
                     return new Scan(NaN.NaN, 0);
                 }
-                if (committedCapital && !Num.isFinite(drop)) {
+                if (guardArithmetic && !Num.isFinite(drop)) {
                     return new Scan(NaN.NaN, 0);
                 }
                 if (drop.isGreaterThan(maxDrawdown)) {
