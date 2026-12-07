@@ -114,29 +114,34 @@ public abstract class RecursiveCachedIndicator<T> extends CachedIndicator<T> {
 
     @Override
     public T getValue(int index) {
+        BarSeries series = getBarSeries();
+        BarSeriesChangeSnapshot snapshot = null;
+        if (series != null) {
+            snapshot = synchronizeCacheWithSeries(series);
+            T cached = cachedValueOrMiss(index, snapshot);
+            if (!isCacheMiss(cached)) {
+                return cached;
+            }
+        }
         TransientScope scope = enterTransientScope();
         try {
-            return getValueWithPrefill(index);
+            if (snapshot != null) {
+                prefillIfFarBehind(index, snapshot);
+            }
+            return super.getValue(index);
         } finally {
             exitTransientScope(scope);
         }
     }
 
-    private T getValueWithPrefill(int index) {
-        BarSeries series = getBarSeries();
-        if (series != null) {
-            BarSeriesChangeSnapshot snapshot = synchronizeCacheWithSeries(series);
-            final int seriesEndIndex = snapshot.endIndex();
-            if (index <= seriesEndIndex) {
-                int firstRetainedIndex = snapshot.removedThroughIndex() + 1;
-                int startIndex = getCache().recursivePrefillStart(firstRetainedIndex, index);
-                if (index - startIndex > RECURSION_THRESHOLD) {
-                    prefillMissingValues(startIndex, index);
-                }
+    private void prefillIfFarBehind(int index, BarSeriesChangeSnapshot snapshot) {
+        if (index <= snapshot.endIndex()) {
+            int firstRetainedIndex = snapshot.removedThroughIndex() + 1;
+            int startIndex = getCache().recursivePrefillStart(firstRetainedIndex, index);
+            if (index - startIndex > RECURSION_THRESHOLD) {
+                prefillMissingValues(startIndex, index);
             }
         }
-
-        return super.getValue(index);
     }
 
     /**
