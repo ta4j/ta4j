@@ -3,6 +3,10 @@
  */
 package org.ta4j.core.indicators.helpers;
 
+import java.math.BigDecimal;
+import java.math.MathContext;
+import java.math.RoundingMode;
+
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.indicators.RecursiveCachedIndicator;
 import org.ta4j.core.num.DecimalNum;
@@ -25,6 +29,9 @@ import org.ta4j.core.num.Num;
  * Unrepresentable window totals return NaN.
  */
 public class VolumeIndicator extends RecursiveCachedIndicator<Num> {
+
+    // Bound scale alignment for inputs with extremely distant decimal exponents.
+    private static final MathContext EXACT_RESCAN_CONTEXT = new MathContext(100_000, RoundingMode.UNNECESSARY);
 
     private final int barCount;
 
@@ -97,13 +104,34 @@ public class VolumeIndicator extends RecursiveCachedIndicator<Num> {
             }
         }
 
+        int start = Math.max(beginIndex, dropIndex + 1);
         try {
-            int start = Math.max(beginIndex, dropIndex + 1);
             Num sum = series.numFactory().zero();
             for (int i = start; i <= index; i++) {
                 sum = sum.plus(series.getBar(i).getVolume());
             }
             return Num.isFinite(sum) ? sum : NaN.NaN;
+        } catch (ArithmeticException e) {
+            if (series.numFactory().zero() instanceof DecimalNum zero
+                    && zero.getMathContext().getRoundingMode() == RoundingMode.UNNECESSARY) {
+                return strictWindowTotal(series, start, index, zero.getMathContext());
+            }
+            return NaN.NaN;
+        }
+    }
+
+    private static Num strictWindowTotal(BarSeries series, int start, int end, MathContext context) {
+        // A prefix may need more digits than the complete window, e.g. 9 + 2 + 9.
+        try {
+            BigDecimal total = BigDecimal.ZERO;
+            for (int i = start; i <= end; i++) {
+                Num volume = series.getBar(i).getVolume();
+                if (!(volume instanceof DecimalNum decimal) || !context.equals(decimal.getMathContext())) {
+                    return NaN.NaN;
+                }
+                total = total.add(decimal.bigDecimalValue(), EXACT_RESCAN_CONTEXT);
+            }
+            return DecimalNum.valueOf(total.round(context), context);
         } catch (ArithmeticException e) {
             return NaN.NaN;
         }

@@ -106,6 +106,12 @@ public class VolumeIndicatorTest extends AbstractIndicatorTest<Indicator<Num>, N
                 new double[] { 9, 2, 1 }, new double[] { 9, Double.NaN, 3 });
     }
 
+    @Test
+    public void strictDecimalWindowCanRepresentTotalAfterUnrepresentablePartialSum() {
+        assertWindows(DecimalNumFactory.getInstance(new MathContext(1, RoundingMode.UNNECESSARY)), 3,
+                new double[] { 8, 9, 2, 9 }, new double[] { 8, Double.NaN, Double.NaN, 20 });
+    }
+
     private static void assertWindows(NumFactory factory, int window, double[] volumes, double[] expected) {
         BarSeries series = new MockBarSeriesBuilder().withNumFactory(factory).build();
         for (double volume : volumes) {
