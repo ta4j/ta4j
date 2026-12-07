@@ -3,6 +3,7 @@
  */
 package org.ta4j.core.indicators;
 
+import java.lang.invoke.VarHandle;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.IntConsumer;
@@ -22,10 +23,16 @@ import java.util.function.Supplier;
  *
  * <p>
  * Thread-safety is achieved via a {@link ReentrantReadWriteLock} combined with
- * an optimistic, lock-free fast path for cache hits. Cache misses and
- * invalidation acquire write locks. The reentrant nature allows recursive
- * indicators to safely call getValue() from within calculate() without
- * deadlocking.
+ * an optimistic, lock-free fast path for every read-only query (cache hits,
+ * {@link #isCached(int)}, range bounds and {@link #recursivePrefillStart}).
+ * Reads validate against the {@code writeStamp} sequence counter and fall back
+ * to the read lock only when that validation fails, i.e. a writer is active or
+ * a write overlapped the optimistic read; a thread that already holds the write
+ * lock (a recursive {@code calculate()} running inside a prefill or a cache
+ * miss) reads directly, since no other thread can mutate the buffer. Cache
+ * misses and invalidation acquire write locks. The reentrant nature allows
+ * recursive indicators to safely call getValue() from within calculate()
+ * without deadlocking.
  *
  * <h2>Memory Usage</h2>
  * <p>
@@ -168,13 +175,9 @@ class CachedBuffer<T> {
 
         boolean bufferUnchangedSinceAttempt = stampBefore == writeStamp.get() && (stampBefore & 1L) == 0L;
         if (!bufferUnchangedSinceAttempt) {
-            // Fast-path: read lock for cache hits
-            lock.readLock().lock();
-            try {
-                cached = readAtUnlocked(index);
-            } finally {
-                lock.readLock().unlock();
-            }
+            // A writer was active: re-read under the read lock, or directly when
+            // this thread is that writer (recursive calculate() inside a prefill).
+            cached = readAtLocked(index);
             if (cached != NOT_COMPUTED) {
                 if (cached == NULL_VALUE) {
                     return null;
@@ -227,13 +230,7 @@ class CachedBuffer<T> {
      * @see #isCached(int)
      */
     T get(int index) {
-        lock.readLock().lock();
-        Object cached;
-        try {
-            cached = readAtUnlocked(index);
-        } finally {
-            lock.readLock().unlock();
-        }
+        Object cached = readAt(index);
         if (cached == NOT_COMPUTED) {
             return null;
         }
@@ -247,9 +244,11 @@ class CachedBuffer<T> {
 
     /**
      * Gets a cached value, or the result of {@code ifMissing} when the index is not
-     * cached. The lookup is a single read, so a concurrent eviction cannot turn a
-     * cached entry into a {@code null} result; {@code ifMissing} runs after the
-     * lock is released.
+     * cached. The lookup is a single validated read, so a concurrent eviction
+     * cannot turn a cached entry into a {@code null} result. {@code ifMissing} runs
+     * after the lookup without the buffer's read lock; it still runs under the
+     * write lock when the caller already holds it (a recursive
+     * {@code calculate()}).
      *
      * @param index     the series index
      * @param ifMissing supplies the value when the index is not cached
@@ -257,13 +256,7 @@ class CachedBuffer<T> {
      *         value
      */
     T getOrElse(int index, Supplier<? extends T> ifMissing) {
-        lock.readLock().lock();
-        Object cached;
-        try {
-            cached = readAtUnlocked(index);
-        } finally {
-            lock.readLock().unlock();
-        }
+        Object cached = readAt(index);
         if (cached == NOT_COMPUTED) {
             return ifMissing.get();
         }
@@ -289,13 +282,7 @@ class CachedBuffer<T> {
      * @see #get(int)
      */
     boolean isCached(int index) {
-        lock.readLock().lock();
-        try {
-            Object cached = readAtUnlocked(index);
-            return cached != NOT_COMPUTED;
-        } finally {
-            lock.readLock().unlock();
-        }
+        return readAt(index) != NOT_COMPUTED;
     }
 
     /**
@@ -376,26 +363,56 @@ class CachedBuffer<T> {
      * @return the first index to prefill, or {@code targetIndex} for a cache hit
      */
     int recursivePrefillStart(int firstRetainedIndex, int targetIndex) {
-        lock.readLock().lock();
-        try {
-            if (targetIndex < firstCachedIndex) {
-                return firstRetainedIndex;
-            }
-            if (targetIndex > highestResultIndex) {
-                return Math.max(firstRetainedIndex, highestResultIndex + 1);
-            }
-            if (readAtUnlocked(targetIndex) != NOT_COMPUTED) {
-                return targetIndex;
-            }
-            for (int i = Math.max(firstRetainedIndex, firstCachedIndex); i < targetIndex; i++) {
-                if (readAtUnlocked(i) == NOT_COMPUTED) {
-                    return i;
+        long stamp = writeStamp.get();
+        if ((stamp & 1L) == 0L) {
+            Object[] ringBuffer = buffer;
+            int first = firstCachedIndex;
+            int highest = highestResultIndex;
+            // A stable range never exceeds the ring width. A wider one can only be a
+            // torn snapshot: skip the hole scan, which would otherwise walk the
+            // whole bogus span before validation rejects it.
+            if ((long) highest - first + 1L <= ringBuffer.length) {
+                int result = recursivePrefillStart(ringBuffer, first, highest, firstRetainedIndex, targetIndex);
+                if (validate(stamp)) {
+                    return result;
                 }
             }
-            return targetIndex;
+        }
+        if (lock.isWriteLockedByCurrentThread()) {
+            return recursivePrefillStart(buffer, firstCachedIndex, highestResultIndex, firstRetainedIndex, targetIndex);
+        }
+        lock.readLock().lock();
+        try {
+            return recursivePrefillStart(buffer, firstCachedIndex, highestResultIndex, firstRetainedIndex, targetIndex);
         } finally {
             lock.readLock().unlock();
         }
+    }
+
+    /**
+     * Computes {@link #recursivePrefillStart(int, int)} from one snapshot of the
+     * ring state. The snapshot may be torn when read optimistically; callers
+     * discard the result unless the write stamp validates. Slots are mapped with
+     * {@code ringBuffer.length}, which equals {@code capacity} in every stable
+     * state, so a torn snapshot can never index out of bounds.
+     */
+    private static int recursivePrefillStart(Object[] ringBuffer, int first, int highest, int firstRetainedIndex,
+            int targetIndex) {
+        if (targetIndex < first) {
+            return firstRetainedIndex;
+        }
+        if (targetIndex > highest) {
+            return Math.max(firstRetainedIndex, highest + 1);
+        }
+        if (readSlot(ringBuffer, first, highest, targetIndex) != NOT_COMPUTED) {
+            return targetIndex;
+        }
+        for (int i = Math.max(firstRetainedIndex, first); i < targetIndex; i++) {
+            if (readSlot(ringBuffer, first, highest, i) == NOT_COMPUTED) {
+                return i;
+            }
+        }
+        return targetIndex;
     }
 
     /**
@@ -496,6 +513,16 @@ class CachedBuffer<T> {
      * @return the highest cached series index, or -1 if empty
      */
     int getHighestResultIndex() {
+        long stamp = writeStamp.get();
+        if ((stamp & 1L) == 0L) {
+            int value = highestResultIndex;
+            if (validate(stamp)) {
+                return value;
+            }
+        }
+        if (lock.isWriteLockedByCurrentThread()) {
+            return highestResultIndex;
+        }
         lock.readLock().lock();
         try {
             return highestResultIndex;
@@ -508,6 +535,16 @@ class CachedBuffer<T> {
      * @return the first cached series index, or -1 if empty
      */
     int getFirstCachedIndex() {
+        long stamp = writeStamp.get();
+        if ((stamp & 1L) == 0L) {
+            int value = firstCachedIndex;
+            if (validate(stamp)) {
+                return value;
+            }
+        }
+        if (lock.isWriteLockedByCurrentThread()) {
+            return firstCachedIndex;
+        }
         lock.readLock().lock();
         try {
             return firstCachedIndex;
@@ -517,6 +554,16 @@ class CachedBuffer<T> {
     }
 
     int getCapacity() {
+        long stamp = writeStamp.get();
+        if ((stamp & 1L) == 0L) {
+            int value = capacity;
+            if (validate(stamp)) {
+                return value;
+            }
+        }
+        if (lock.isWriteLockedByCurrentThread()) {
+            return capacity;
+        }
         lock.readLock().lock();
         try {
             return capacity;
@@ -545,45 +592,89 @@ class CachedBuffer<T> {
         }
     }
 
+    /**
+     * Lock-free read of one slot, validated against {@link #writeStamp}.
+     *
+     * @return the stored value, or {@link #NOT_COMPUTED} when the index is not
+     *         cached or the stamp validation failed (the caller then falls back to
+     *         a locked read)
+     */
     private Object readAtOptimistic(int index) {
-        if (index < 0) {
+        long stamp = writeStamp.get();
+        if ((stamp & 1L) != 0L) {
             return NOT_COMPUTED;
         }
-
-        long stamp1 = writeStamp.get();
-        if ((stamp1 & 1L) != 0L) {
+        Object value = readSlot(buffer, firstCachedIndex, highestResultIndex, index);
+        if (value == NOT_COMPUTED || !validate(stamp)) {
             return NOT_COMPUTED;
         }
+        return value;
+    }
 
-        int localFirstCachedIndex = firstCachedIndex;
-        if (localFirstCachedIndex < 0) {
+    /**
+     * Reads one slot optimistically. When the stamp validation fails (a writer is
+     * active or a write overlapped the read), re-reads under the read lock, or
+     * directly when the current thread holds the write lock.
+     *
+     * @return the stored value, {@link #NULL_VALUE}, or {@link #NOT_COMPUTED}
+     */
+    private Object readAt(int index) {
+        long stamp = writeStamp.get();
+        if ((stamp & 1L) == 0L) {
+            Object value = readSlot(buffer, firstCachedIndex, highestResultIndex, index);
+            if (validate(stamp)) {
+                return value;
+            }
+        }
+        return readAtLocked(index);
+    }
+
+    /**
+     * Reads one slot under the read lock, or without locking when the current
+     * thread holds the write lock: no other thread can mutate the ring then, and
+     * acquiring the reentrant read lock would only add cost.
+     */
+    private Object readAtLocked(int index) {
+        if (lock.isWriteLockedByCurrentThread()) {
+            return readAtUnlocked(index);
+        }
+        lock.readLock().lock();
+        try {
+            return readAtUnlocked(index);
+        } finally {
+            lock.readLock().unlock();
+        }
+    }
+
+    /**
+     * Validates an optimistic read that started with the even stamp {@code stamp}.
+     *
+     * <p>
+     * The acquire fence keeps the preceding plain reads of the ring state from
+     * being reordered after the re-read of the stamp (as in
+     * {@code StampedLock.validate}). Writers flip the stamp to odd before the first
+     * mutation and back to even after the last, so an unchanged even stamp proves
+     * no mutation overlapped the read.
+     */
+    private boolean validate(long stamp) {
+        VarHandle.acquireFence();
+        return writeStamp.get() == stamp;
+    }
+
+    /**
+     * Reads a slot from a snapshot of the ring state. Uses
+     * {@code ringBuffer.length} (not {@code capacity}) for the slot so that a torn
+     * optimistic snapshot that pairs an old buffer with a new capacity cannot index
+     * out of bounds; in every stable state both are equal.
+     */
+    private static Object readSlot(Object[] ringBuffer, int first, int highest, int index) {
+        if (first < 0 || index < first || index > highest) {
             return NOT_COMPUTED;
         }
-
-        int localHighestResultIndex = highestResultIndex;
-        if (index < localFirstCachedIndex || index > localHighestResultIndex) {
-            return NOT_COMPUTED;
-        }
-
-        // IMPORTANT: Use localBuffer.length (not capacity) for slot calculation.
-        // This ensures we use the correct slot mapping for whichever buffer we're
-        // reading from. If we read an old buffer, we need old buffer's slot mapping.
-        // If we read new buffer, we need new buffer's slot mapping (which matches
-        // how growBuffer() copies values). Using capacity could cause
-        // ArrayIndexOutOfBoundsException if capacity was already updated but we're
-        // reading from the old (smaller) buffer.
-        Object[] localBuffer = buffer;
-        int slot = index % localBuffer.length;
-        Object value = localBuffer[slot];
+        Object value = ringBuffer[index % ringBuffer.length];
         if (value == null || value == NOT_COMPUTED) {
             return NOT_COMPUTED;
         }
-
-        long stamp2 = writeStamp.get();
-        if (stamp1 != stamp2 || (stamp2 & 1L) != 0L) {
-            return NOT_COMPUTED;
-        }
-
         return value;
     }
 
@@ -591,14 +682,27 @@ class CachedBuffer<T> {
      * Checks if an index is within the currently cached range.
      *
      * <p>
-     * This method acquires a read lock internally. For internal use when a lock is
-     * already held, use {@link #isInRangeUnlocked(int)} instead.
+     * This method reads optimistically and falls back to the read lock when the
+     * stamp validation fails (an active writer or a write that overlapped the
+     * read). For internal use when a lock is already held, use
+     * {@link #isInRangeUnlocked(int)} instead.
      *
      * @param index the series index
      * @return true if the index is within the cached range (may still be not
      *         computed)
      */
     boolean isInRange(int index) {
+        long stamp = writeStamp.get();
+        if ((stamp & 1L) == 0L) {
+            int first = firstCachedIndex;
+            int highest = highestResultIndex;
+            if (validate(stamp)) {
+                return first >= 0 && index >= first && index <= highest;
+            }
+        }
+        if (lock.isWriteLockedByCurrentThread()) {
+            return isInRangeUnlocked(index);
+        }
         lock.readLock().lock();
         try {
             return isInRangeUnlocked(index);
@@ -631,15 +735,7 @@ class CachedBuffer<T> {
      *         computed
      */
     private Object readAtUnlocked(int index) {
-        if (!isInRangeUnlocked(index)) {
-            return NOT_COMPUTED;
-        }
-        int slot = indexToSlot(index);
-        Object value = buffer[slot];
-        if (value == null || value == NOT_COMPUTED) {
-            return NOT_COMPUTED;
-        }
-        return value;
+        return readSlot(buffer, firstCachedIndex, highestResultIndex, index);
     }
 
     private void store(int index, T value) {
