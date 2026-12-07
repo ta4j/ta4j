@@ -218,7 +218,7 @@ public final class IndicatorRedundancy {
         int count = names.size();
         double[][] whole = samples.correlation(0, samples.size());
         double[][][] periods = samples.periodCorrelations(blocks);
-        int[] periodSizes = samples.periodSizes(blocks);
+        int[] periodSizes = periods == null ? null : samples.periodSizes(blocks);
 
         Map<String, Verdict> verdicts = new LinkedHashMap<>();
         List<Integer> kept = new ArrayList<>();
@@ -1208,25 +1208,38 @@ public final class IndicatorRedundancy {
             double[][] centered = new double[count][to - from];
             double[] spread = new double[count];
             for (int column = 0; column < count; column++) {
-                // Scaling keeps squares of large finite values finite; offsets from the
-                // first value keep a constant column exactly flat.
+                // Offsets from the first value keep small moves around a large level exact
+                // and a constant column flat; scaling keeps their squares finite. Offsets
+                // between opposite extremes overflow, so those columns scale first.
+                double[] values = columns[column];
+                double anchor = values[from];
                 double scale = 0d;
                 for (int row = from; row < to; row++) {
-                    scale = Math.max(scale, Math.abs(columns[column][row]));
+                    scale = Math.max(scale, Math.abs(values[row] - anchor));
+                }
+                boolean offsetsFinite = Double.isFinite(scale);
+                if (!offsetsFinite) {
+                    scale = 0d;
+                    for (int row = from; row < to; row++) {
+                        scale = Math.max(scale, Math.abs(values[row]));
+                    }
                 }
                 if (scale == 0d) {
                     scale = 1d;
                 }
-                double anchor = columns[column][from] / scale;
+                double[] offsets = centered[column];
                 double sum = 0d;
                 for (int row = from; row < to; row++) {
-                    sum += columns[column][row] / scale - anchor;
+                    double offset = offsetsFinite ? (values[row] - anchor) / scale
+                            : values[row] / scale - anchor / scale;
+                    offsets[row - from] = offset;
+                    sum += offset;
                 }
                 double meanOffset = sum / (to - from);
                 double squares = 0d;
-                for (int row = from; row < to; row++) {
-                    double deviation = (columns[column][row] / scale - anchor) - meanOffset;
-                    centered[column][row - from] = deviation;
+                for (int row = 0; row < offsets.length; row++) {
+                    double deviation = offsets[row] - meanOffset;
+                    offsets[row] = deviation;
                     squares += deviation * deviation;
                 }
                 spread[column] = Math.sqrt(squares);

@@ -450,17 +450,38 @@ class IndicatorRedundancyTest {
     }
 
     @Test
+    void smallMovesAroundALargeLevelStayExact() {
+        BarSeries series = randomWalk(73);
+        double level = 1e8;
+        double ulp = Math.ulp(level);
+        double[] raw = new double[BARS];
+        double[] shifted = new double[BARS];
+        for (int i = 0; i < BARS; i++) {
+            int step = i % 30 == 0 ? 0 : i % 30 >= 28 ? 2 : 1;
+            raw[i] = level + step * ulp;
+            shifted[i] = step * ulp;
+        }
+
+        IndicatorRedundancy.Report report = IndicatorRedundancy.of(series)
+                .add("raw", fixed(series, raw), IndicatorRedundancy.View.LEVEL)
+                .add("shifted", fixed(series, shifted), IndicatorRedundancy.View.LEVEL)
+                .analyze();
+
+        assertThat(report.dropped()).containsExactly("shifted");
+    }
+
+    @Test
     void periodsTooShortForTheMinimumAreUndefined() {
         BarSeries series = randomWalk(71);
         IndicatorRedundancy.Report report = IndicatorRedundancy.of(series)
                 .add("stochK14", new StochasticOscillatorKIndicator(series, 14))
                 .add("willR14", new WilliamsRIndicator(series, 14))
-                .blocks(100_000)
+                .blocks(Integer.MAX_VALUE)
                 .analyze();
 
         assertThat(report.dropped()).isEmpty();
         assertThat(report.pair("stochK14", "willR14").worstPeriodSharedVariance()).isNaN();
-        assertThat(report.blocks()).isEqualTo(100_000);
+        assertThat(report.blocks()).isEqualTo(Integer.MAX_VALUE);
     }
 
     @Test

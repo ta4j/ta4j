@@ -19,6 +19,7 @@ import static org.ta4j.core.indicators.IndicatorSerializationRoundTripTestSuppor
 
 import java.util.List;
 import java.math.MathContext;
+import java.math.RoundingMode;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.ta4j.core.TestUtils.assertNumEquals;
@@ -254,6 +255,17 @@ public class CorrelationCoefficientIndicatorTest extends AbstractIndicatorTest<I
             assertThat(CorrelationCoefficientIndicator.ofSample(down, up, 2).getValue(1).doubleValue()).isCloseTo(-1,
                     within(1e-12));
         }
+    }
+
+    @Test
+    public void strictDecimalsKeepTinyVariancesExact() {
+        NumFactory strict = DecimalNumFactory.getInstance(new MathContext(10, RoundingMode.UNNECESSARY));
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(strict).withData(1, 2).build();
+        Indicator<Num> small = new FixedIndicator<>(series, strict.zero(), strict.numOf("2e-200"));
+        Indicator<Num> doubled = new FixedIndicator<>(series, strict.zero(), strict.numOf("4e-200"));
+
+        assertThat(CorrelationCoefficientIndicator.ofSample(small, doubled, 2).getValue(1))
+                .isEqualByComparingTo(strict.one());
     }
 
     @Test
