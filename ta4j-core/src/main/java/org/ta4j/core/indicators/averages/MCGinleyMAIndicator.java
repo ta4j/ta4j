@@ -57,10 +57,14 @@ public class MCGinleyMAIndicator extends RecursiveCachedIndicator<Num> {
         // Current price
         Num currentPrice = indicator.getValue(index);
 
-        // Speed ratio (smoothing factor)
-        Num numBars = indicator.getBarSeries().numFactory().numOf(barCount);
         try {
+            // Speed ratio (smoothing factor)
+            Num numBars = indicator.getBarSeries().numFactory().numOf(barCount);
             Num speedRatio = numBars.multipliedBy(currentPrice.dividedBy(previousMcGinley).pow(4));
+            if (!Num.isFinite(speedRatio)) {
+                // Dividing by an overflowed speed ratio would hide the overflow as no change
+                return NaN.NaN;
+            }
 
             // McGinley formula
             Num mcGinley = previousMcGinley.plus(currentPrice.minus(previousMcGinley).dividedBy(speedRatio));

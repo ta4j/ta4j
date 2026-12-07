@@ -84,6 +84,35 @@ public class McGinleysMAIndicatorTest extends AbstractIndicatorTest<Indicator<Nu
     }
 
     @Test
+    public void returnsNaNWhenTheSpeedRatioOverflows() {
+        BarSeries doubles = new MockBarSeriesBuilder().withNumFactory(DoubleNumFactory.getInstance())
+                .withData(1, 1e80)
+                .build();
+        MCGinleyMAIndicator mcg = new MCGinleyMAIndicator(new ClosePriceIndicator(doubles), 2);
+
+        // (1e80 / 1)^4 overflows, and dividing by it would leave the average at 1
+        assertSame(NaN.NaN, mcg.getValue(1));
+
+        BarSeries finite = new MockBarSeriesBuilder().withNumFactory(DoubleNumFactory.getInstance())
+                .withData(10, 20)
+                .build();
+        assertNumEquals(10.3125, new MCGinleyMAIndicator(new ClosePriceIndicator(finite), 2).getValue(1));
+    }
+
+    @Test
+    public void returnsNaNWhenTheBarCountNeedsRounding() {
+        BarSeries strict = new MockBarSeriesBuilder()
+                .withNumFactory(DecimalNumFactory.getInstance(new MathContext(3, RoundingMode.UNNECESSARY)))
+                .withData(10, 10)
+                .build();
+        MCGinleyMAIndicator mcg = new MCGinleyMAIndicator(new ClosePriceIndicator(strict), 1234);
+
+        assertNumEquals(10, mcg.getValue(0));
+        // 1234 needs a fourth digit
+        assertSame(NaN.NaN, mcg.getValue(1));
+    }
+
+    @Test
     public void headAdvanceReanchorsRecursionAtFirstRetainedBar() {
         // McGinley recurses into index - 1, so when the recursion is severed by
         // a head advance it must re-anchor at the first retained bar instead of
