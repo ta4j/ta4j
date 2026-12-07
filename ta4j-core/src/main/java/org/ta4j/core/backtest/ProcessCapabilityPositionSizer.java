@@ -257,7 +257,7 @@ public final class ProcessCapabilityPositionSizer implements PositionSizer {
             BigDecimal stat = mantissa(statistic).scaleByPowerOfTen((int) (statisticExponent - shift));
             ratio = limit.divide(limit.add(stat), MathContext.DECIMAL128);
         }
-        BigDecimal product = mantissa(base).multiply(ratio, MathContext.DECIMAL128);
+        BigDecimal product = mantissa(base).multiply(ratio, MathContext.DECIMAL128).stripTrailingZeros();
         long scale = product.scale() - (exponent(base) + ratioExponent);
         if (scale > Integer.MAX_VALUE) {
             return BigDecimal.ZERO;

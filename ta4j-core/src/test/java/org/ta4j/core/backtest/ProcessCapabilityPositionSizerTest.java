@@ -770,6 +770,9 @@ public class ProcessCapabilityPositionSizerTest {
                             100, 3).amount(context(series, 0, 0)));
             assertExactAmount("3E" + (2 - (long) Integer.MAX_VALUE),
                     new ProcessCapabilityPositionSizer(statistic, 100, 3).amount(context(series, 1, 1)));
+            assertExactAmount("3E" + (-(long) Integer.MAX_VALUE),
+                    new ProcessCapabilityPositionSizer(statistic, new BigDecimal("1.0"), 3)
+                            .amount(context(series, 1, 1)));
             Num underflow = new ProcessCapabilityPositionSizer(statistic, new BigDecimal("0.1"), 3)
                     .amount(context(series, 1, 1));
             assertExactAmount(unlimited.epsilon().bigDecimalValue().toString(), underflow);
