@@ -15,6 +15,7 @@
         <!-- Coverage ratchet: current floors; raise as coverage improves, never lower. -->
         <ta4j.jacoco.line.minimum>0.51</ta4j.jacoco.line.minimum>
         <ta4j.jacoco.branch.minimum>0.44</ta4j.jacoco.branch.minimum>
+        <jmh.version>1.37</jmh.version>
     </properties>
 
     <dependencies>
@@ -45,6 +46,19 @@
             <artifactId>ta4j-core</artifactId>
             <version>${project.version}</version>
             <classifier>tests</classifier>
+            <scope>test</scope>
+        </dependency>
+        <!-- JMH micro-benchmarks (src/test/java/**/*JmhBenchmark.java); test scope only -->
+        <dependency>
+            <groupId>org.openjdk.jmh</groupId>
+            <artifactId>jmh-core</artifactId>
+            <version>${jmh.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.openjdk.jmh</groupId>
+            <artifactId>jmh-generator-annprocess</artifactId>
+            <version>${jmh.version}</version>
             <scope>test</scope>
         </dependency>
 
