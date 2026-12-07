@@ -1319,11 +1319,20 @@ public final class StrategySerialization {
         return NamedStrategy.requireRegistered(simpleName);
     }
 
+    private static boolean isRegisteredOrBuiltIn(Class<? extends NamedStrategy> strategyType) {
+        return strategyType.getName().startsWith(DescriptorTrust.CORE_PACKAGE_PREFIX)
+                || NamedStrategy.lookup(strategyType.getSimpleName()).orElse(null) == strategyType;
+    }
+
     private static Constructor<? extends Strategy> findNamedStrategyConstructor(
             Class<? extends NamedStrategy> strategyType) {
         try {
             Constructor<? extends Strategy> constructor = strategyType.getDeclaredConstructor(BarSeries.class,
                     String[].class);
+            if (!isRegisteredOrBuiltIn(strategyType) && !DescriptorTrust.mayInvoke(constructor)) {
+                throw new IllegalArgumentException("Named strategy " + strategyType.getName()
+                        + " needs a public (BarSeries, String...) constructor or a registration for untrusted reconstruction");
+            }
             constructor.setAccessible(true);
             return constructor;
         } catch (NoSuchMethodException ex) {

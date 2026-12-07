@@ -75,6 +75,7 @@ class PluginClassLoaderTest {
             NamedRule.unregisterAll(owner);
             TypeResolver.unregisterAll(owner);
         }
+        NamedStrategy.lookup("HiddenStrategy").ifPresent(NamedStrategy::unregisterImplementation);
     }
 
     @Test
@@ -203,6 +204,17 @@ class PluginClassLoaderTest {
         TypeResolver.register("v2", TypeResolver.definedBy(secondVersion));
 
         assertSame(registered, RuleSerialization.resolveRuleType(PACKAGE + ".PluginNamedRule"));
+    }
+
+    @Test
+    void untrustedDescriptorsNeedAPublicConstructorForUnregisteredResolvedStrategies() {
+        TypeResolver.register("v1", TypeResolver.definedBy(firstVersion));
+        String json = """
+                {"type":"acme.plugin.HiddenStrategy","label":"HiddenStrategy_1","parameters":{"unstableBars":0}}
+                """;
+
+        assertThrows(RuntimeException.class, () -> StrategySerialization.fromJson(series, json));
+        assertEquals("HiddenStrategy_1", StrategySerialization.fromTrustedJson(series, json).getName());
     }
 
     @Test
@@ -339,7 +351,21 @@ class PluginClassLoaderTest {
                                 return true;
                             }
                         }
-                        """, "PluginStrategies", """
+                        """, "HiddenStrategy",
+                """
+                        package acme.plugin;
+
+                        import org.ta4j.core.BarSeries;
+                        import org.ta4j.core.rules.BooleanRule;
+                        import org.ta4j.core.strategy.named.NamedStrategy;
+
+                        public class HiddenStrategy extends NamedStrategy {
+                            HiddenStrategy(BarSeries series, String... parameters) {
+                                super(buildLabel(HiddenStrategy.class, parameters), BooleanRule.TRUE, BooleanRule.FALSE);
+                            }
+                        }
+                        """,
+                "PluginStrategies", """
                         package acme.plugin;
 
                         import java.util.Collection;
