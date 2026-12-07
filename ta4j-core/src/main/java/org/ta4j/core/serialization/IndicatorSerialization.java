@@ -33,6 +33,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.function.Predicate;
 import java.util.jar.JarFile;
 import java.util.stream.Stream;
 
@@ -315,9 +316,11 @@ public final class IndicatorSerialization {
 
     private static Indicator<?> instantiate(BarSeries series, ComponentDescriptor descriptor) {
         Class<?> type;
+        boolean builtIn;
         try {
             type = resolveIndicatorClass(descriptor.getType());
-            if (type == null) {
+            builtIn = type != null;
+            if (!builtIn) {
                 type = RegisteredTypeResolvers.resolve(descriptor.getType(), Indicator.class);
             }
         } catch (RuntimeException e) {
@@ -341,7 +344,7 @@ public final class IndicatorSerialization {
         Map<String, Object> parameters = descriptor.getParameters();
         Object instance;
         try {
-            instance = tryInstantiate(type, series, components, parameters);
+            instance = tryInstantiate(type, series, components, parameters, builtIn);
         } catch (RuntimeException e) {
             if (e instanceof IndicatorSerializationException) {
                 throw e;
@@ -356,17 +359,19 @@ public final class IndicatorSerialization {
     }
 
     private static Object tryInstantiate(Class<?> type, BarSeries series, List<Indicator<?>> components,
-            Map<String, Object> parameters) {
+            Map<String, Object> parameters, boolean builtIn) {
+        Predicate<Constructor<?>> eligible = constructor -> !Modifier.isPrivate(constructor.getModifiers())
+                && (builtIn || DescriptorTrust.mayInvoke(constructor));
         Constructor<?>[] constructors = type.getDeclaredConstructors();
         Arrays.sort(constructors,
                 (left, right) -> Integer.compare(right.getParameterCount(), left.getParameterCount()));
         Map<String, Object> parameterValues = parameters == null ? Map.of() : new LinkedHashMap<>(parameters);
         boolean hasIndicatorConstructor = Arrays.stream(constructors)
-                .filter(constructor -> !Modifier.isPrivate(constructor.getModifiers()))
+                .filter(eligible)
                 .anyMatch(IndicatorSerialization::constructorConsumesIndicators);
         InvocationPlan bestPlan = null;
         for (Constructor<?> constructor : constructors) {
-            if (Modifier.isPrivate(constructor.getModifiers())) {
+            if (!eligible.test(constructor)) {
                 continue;
             }
             Optional<InvocationPlan> plan = tryInvoke(constructor, series, components, parameterValues,

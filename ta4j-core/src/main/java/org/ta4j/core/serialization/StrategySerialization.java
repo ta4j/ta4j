@@ -1118,6 +1118,9 @@ public final class StrategySerialization {
         }
         Class<? extends Strategy> strategyType = DescriptorTrust.resolve(type, Strategy.class, STRATEGY_PACKAGE);
         if (strategyType == null) {
+            strategyType = RegisteredTypeResolvers.resolve(type, Strategy.class);
+        }
+        if (strategyType == null) {
             throw new IllegalArgumentException("Unknown strategy type: " + type);
         }
         return strategyType;

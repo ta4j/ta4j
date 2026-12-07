@@ -12,6 +12,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.lang.reflect.Constructor;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.file.Files;
@@ -36,6 +37,7 @@ import org.ta4j.core.Strategy;
 import org.ta4j.core.indicators.helpers.ClosePriceIndicator;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
 import org.ta4j.core.rules.BooleanRule;
+import org.ta4j.core.rules.named.NamedRule;
 import org.ta4j.core.strategy.named.NamedStrategy;
 import org.ta4j.core.strategy.named.NamedStrategyProvider;
 
@@ -70,6 +72,7 @@ class PluginClassLoaderTest {
     void unregister() {
         for (Object owner : List.of("v1", "v2")) {
             NamedStrategy.unregisterAll(owner);
+            NamedRule.unregisterAll(owner);
             TypeResolver.unregisterAll(owner);
         }
     }
@@ -175,6 +178,34 @@ class PluginClassLoaderTest {
     }
 
     @Test
+    void untrustedDescriptorsOnlyUsePublicConstructorsOfResolvedIndicators() throws Exception {
+        TypeResolver.register("v1", TypeResolver.definedBy(firstVersion));
+        Constructor<?> hidden = firstVersion.loadClass(PACKAGE + ".GuardedIndicator")
+                .getDeclaredConstructor(Indicator.class);
+        hidden.setAccessible(true);
+        Indicator<?> guarded = (Indicator<?>) hidden.newInstance(new ClosePriceIndicator(series));
+        Rule rule = (Rule) firstVersion.loadClass(RULE)
+                .getConstructor(Indicator.class, Indicator.class)
+                .newInstance(guarded, new ClosePriceIndicator(series));
+        ComponentDescriptor descriptor = parse(RuleSerialization.describe(rule).toString());
+
+        assertThrows(RuntimeException.class, () -> RuleSerialization.fromDescriptor(series, descriptor));
+        assertSame(firstVersion.loadClass(RULE),
+                RuleSerialization.fromTrustedDescriptor(series, descriptor).getClass());
+    }
+
+    @Test
+    void registeredNamedRuleWinsOverAResolverForTheSameName() throws Exception {
+        @SuppressWarnings("unchecked")
+        Class<? extends NamedRule> registered = (Class<? extends NamedRule>) firstVersion
+                .loadClass(PACKAGE + ".PluginNamedRule");
+        NamedRule.registerImplementation("v1", registered);
+        TypeResolver.register("v2", TypeResolver.definedBy(secondVersion));
+
+        assertSame(registered, RuleSerialization.resolveRuleType(PACKAGE + ".PluginNamedRule"));
+    }
+
+    @Test
     void definedByIgnoresClassesFromParentLoaders() {
         TypeResolver resolver = TypeResolver.definedBy(firstVersion);
 
@@ -245,33 +276,84 @@ class PluginClassLoaderTest {
                         super(first, second);
                     }
                 }
-                """, "PluginStrategy", """
-                package acme.plugin;
+                """, "PluginStrategy",
+                """
+                                        package acme.plugin;
 
-                import org.ta4j.core.BarSeries;
-                import org.ta4j.core.rules.BooleanRule;
-                import org.ta4j.core.strategy.named.NamedStrategy;
+                                        import org.ta4j.core.BarSeries;
+                                        import org.ta4j.core.rules.BooleanRule;
+                        import org.ta4j.core.rules.named.NamedRule;
+                                        import org.ta4j.core.strategy.named.NamedStrategy;
 
-                public class PluginStrategy extends NamedStrategy {
-                    public PluginStrategy(BarSeries series, String... parameters) {
-                        super(buildLabel(PluginStrategy.class, parameters), BooleanRule.TRUE, BooleanRule.FALSE);
-                    }
-                }
-                """, "PluginStrategies", """
-                package acme.plugin;
+                                        public class PluginStrategy extends NamedStrategy {
+                                            public PluginStrategy(BarSeries series, String... parameters) {
+                                                super(buildLabel(PluginStrategy.class, parameters), BooleanRule.TRUE, BooleanRule.FALSE);
+                                            }
+                                        }
+                                        """,
+                "GuardedIndicator", """
+                        package acme.plugin;
 
-                import java.util.Collection;
-                import java.util.List;
-                import org.ta4j.core.strategy.named.NamedStrategy;
-                import org.ta4j.core.strategy.named.NamedStrategyProvider;
+                        import org.ta4j.core.BarSeries;
+                        import org.ta4j.core.Indicator;
+                        import org.ta4j.core.indicators.CachedIndicator;
+                        import org.ta4j.core.num.Num;
 
-                public class PluginStrategies implements NamedStrategyProvider {
-                    @Override
-                    public Collection<Class<? extends NamedStrategy>> namedStrategies() {
-                        return List.of(PluginStrategy.class);
-                    }
-                }
-                """);
+                        public class GuardedIndicator extends CachedIndicator<Num> {
+                            private final Indicator<Num> source;
+
+                            public GuardedIndicator(BarSeries series) {
+                                super(series);
+                                throw new IllegalArgumentException("guarded");
+                            }
+
+                            GuardedIndicator(Indicator<Num> source) {
+                                super(source);
+                                this.source = source;
+                            }
+
+                            @Override
+                            protected Num calculate(int index) {
+                                return source.getValue(index);
+                            }
+
+                            @Override
+                            public int getCountOfUnstableBars() {
+                                return 0;
+                            }
+                        }
+                        """, "PluginNamedRule", """
+                        package acme.plugin;
+
+                        import org.ta4j.core.BarSeries;
+                        import org.ta4j.core.TradingRecord;
+                        import org.ta4j.core.rules.named.NamedRule;
+
+                        public class PluginNamedRule extends NamedRule {
+                            public PluginNamedRule(BarSeries series, String... parameters) {
+                                super(PluginNamedRule.class, parameters);
+                            }
+
+                            @Override
+                            public boolean isSatisfied(int index, TradingRecord tradingRecord) {
+                                return true;
+                            }
+                        }
+                        """, "PluginStrategies", """
+                        package acme.plugin;
+
+                        import java.util.Collection;
+                        import java.util.List;
+                        import org.ta4j.core.strategy.named.NamedStrategy;
+                        import org.ta4j.core.strategy.named.NamedStrategyProvider;
+
+                        public class PluginStrategies implements NamedStrategyProvider {
+                            @Override
+                            public Collection<Class<? extends NamedStrategy>> namedStrategies() {
+                                return List.of(PluginStrategy.class);
+                            }
+                        }
+                        """);
         List<String> arguments = new ArrayList<>(List.of("-d", classes.toString(), "-classpath",
                 System.getProperty("surefire.test.class.path", System.getProperty("java.class.path")), "-proc:none"));
         for (Map.Entry<String, String> file : files.entrySet()) {

@@ -363,6 +363,9 @@ public final class RuleSerialization {
             ruleType = registeredNamedRule(type);
         }
         if (ruleType == null) {
+            ruleType = RegisteredTypeResolvers.resolve(type, Rule.class);
+        }
+        if (ruleType == null) {
             throw new IllegalArgumentException("Unknown rule type: " + type);
         }
         return ruleType;

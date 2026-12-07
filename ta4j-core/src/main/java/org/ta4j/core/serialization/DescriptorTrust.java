@@ -16,9 +16,9 @@ import java.util.function.Supplier;
  * infers public constructors so a descriptor cannot bypass the validation of a
  * public constructor through a private one. Trusted reconstruction, entered
  * through the {@code fromTrusted*} methods, keeps the historical behavior for
- * custom types and non-public constructors. Types resolved by a registered
- * {@link TypeResolver} are an explicit application opt-in and resolve at either
- * trust level.
+ * custom types and non-public constructors. Callers consult registered
+ * {@link TypeResolver}s, an explicit application opt-in, at either trust level
+ * after this lookup and any registry lookup find nothing.
  * <p>
  * The trust decision is scoped to the current call, so it covers every nested
  * rule and strategy component that call reconstructs and ends when it returns.
@@ -59,16 +59,9 @@ final class DescriptorTrust {
      * @param fallbackPackages packages tried, in order, for simple names
      * @param <T>              required supertype
      * @return the resolved, uninitialized subtype, or {@code null} when the type is
-     *         unknown, of the wrong kind, or not allowed for untrusted input and
-     *         not resolved by a registered {@link TypeResolver}
+     *         unknown, of the wrong kind, or not allowed for untrusted input
      */
     static <T> Class<? extends T> resolve(String typeName, Class<T> expectedType, String... fallbackPackages) {
-        Class<? extends T> resolved = resolveBuiltIn(typeName, expectedType, fallbackPackages);
-        return resolved != null ? resolved : RegisteredTypeResolvers.resolve(typeName, expectedType);
-    }
-
-    private static <T> Class<? extends T> resolveBuiltIn(String typeName, Class<T> expectedType,
-            String... fallbackPackages) {
         if (isTrusted()) {
             return ComponentDescriptor.resolveSubtype(typeName, expectedType, fallbackPackages);
         }
