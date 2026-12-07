@@ -6,6 +6,8 @@ package org.ta4j.core.indicators.averages;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.ta4j.core.TestUtils.assertNumEquals;
 
+import java.util.Arrays;
+
 import org.junit.jupiter.api.Test;
 import org.ta4j.core.Bar;
 import org.ta4j.core.BarSeries;
@@ -39,6 +41,18 @@ public class WMAIndicatorTest extends AbstractIndicatorTest<Indicator<Num>, Num>
         assertNumEquals(3.3333, wmaIndicator.getValue(3));
         assertNumEquals(4.3333, wmaIndicator.getValue(4));
         assertNumEquals(5.3333, wmaIndicator.getValue(5));
+    }
+
+    @Test
+    public void largeWindowsNormalizeWithoutIntegerOverflow() {
+        double[] values = new double[65536];
+        Arrays.fill(values, 1);
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(values).build();
+        Indicator<Num> close = new ClosePriceIndicator(series);
+        for (int barCount : new int[] { 46340, 46341, 65536 }) {
+            Indicator<Num> average = new WMAIndicator(close, barCount);
+            assertThat(average.getValue(barCount - 1)).isEqualByComparingTo(numOf(1));
+        }
     }
 
     @Test
