@@ -12,6 +12,7 @@ import java.time.DayOfWeek;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.List;
+import java.net.URLClassLoader;
 import java.util.Optional;
 import java.util.Map;
 import java.util.Set;
@@ -1464,5 +1465,36 @@ public class RuleSerializationTest {
         Rule restored = RuleSerialization.fromDescriptor(series, descriptor);
 
         assertEquals(rule.isSatisfied(3), restored.isSatisfied(3));
+    }
+
+    @Test
+    void namedRulesDoNotShadowBuiltInChildTypes() throws Exception {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3, 4, 5).build();
+        try (URLClassLoader loader = MockPlugins.compile(MockPlugins.newRoot("shadow"),
+                Map.of("acme.shadow.ClosePriceIndicator", """
+                        package acme.shadow;
+
+                        import org.ta4j.core.BarSeries;
+                        import org.ta4j.core.TradingRecord;
+                        import org.ta4j.core.rules.named.NamedRule;
+
+                        public class ClosePriceIndicator extends NamedRule {
+                            public ClosePriceIndicator(BarSeries series, String... parameters) {
+                                super(ClosePriceIndicator.class, parameters);
+                            }
+
+                            @Override
+                            public boolean isSatisfied(int index, TradingRecord tradingRecord) {
+                                return true;
+                            }
+                        }
+                        """), "", getClass().getClassLoader(), "")) {
+            NamedRule.registerImplementation(MockPlugins.FIRST_OWNER,
+                    loader.loadClass("acme.shadow.ClosePriceIndicator").asSubclass(NamedRule.class));
+            Rule rule = new OverIndicatorRule(new ClosePriceIndicator(series), new ClosePriceIndicator(series));
+            ComponentDescriptor descriptor = ComponentSerialization.parse(RuleSerialization.describe(rule).toString());
+
+            assertSame(OverIndicatorRule.class, RuleSerialization.fromDescriptor(series, descriptor).getClass());
+        }
     }
 }
