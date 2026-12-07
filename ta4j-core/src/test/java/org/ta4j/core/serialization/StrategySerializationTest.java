@@ -1720,7 +1720,8 @@ public class StrategySerializationTest {
 
         Strategy restored = StrategySerialization.fromJson(series, StrategySerialization.toJson(strategy));
 
+        assertThat(gate.isSatisfied(3)).isTrue();
         assertThat(restored.getEntryRule().getClass()).isSameAs(gateType);
-        assertThat(restored.getEntryRule().isSatisfied(3)).isEqualTo(gate.isSatisfied(3));
+        assertThat(restored.getEntryRule().isSatisfied(3)).isTrue();
     }
 }

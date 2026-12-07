@@ -1002,7 +1002,7 @@ public final class StrategySerialization {
         }
         if (!ruleType.getName().startsWith(DescriptorTrust.CORE_PACKAGE_PREFIX)
                 && ruleType == RegisteredTypeResolvers.resolve(type, Rule.class)) {
-            return tryDescriptorConstructor(ruleType, series, descriptor)
+            return tryDescriptorConstructor(ruleType, series, descriptor, false)
                     .orElseGet(() -> RuleSerialization.fromDescriptor(series, descriptor, parentContext));
         }
 
@@ -1017,7 +1017,7 @@ public final class StrategySerialization {
             }
         }
 
-        Optional<Rule> constructed = tryDescriptorConstructor(ruleType, series, descriptor);
+        Optional<Rule> constructed = tryDescriptorConstructor(ruleType, series, descriptor, true);
         if (constructed.isPresent()) {
             return constructed.get();
         }
@@ -1080,7 +1080,7 @@ public final class StrategySerialization {
     }
 
     private static Optional<Rule> tryDescriptorConstructor(Class<? extends Rule> ruleType, BarSeries series,
-            ComponentDescriptor descriptor) {
+            ComponentDescriptor descriptor, boolean allowNoArgs) {
         try {
             Constructor<? extends Rule> constructor = reflectable(ruleType,
                     ruleType.getDeclaredConstructor(BarSeries.class, ComponentDescriptor.class));
@@ -1103,6 +1103,9 @@ public final class StrategySerialization {
             throw new IllegalStateException("Failed to construct rule: " + ruleType.getName(), ex);
         }
 
+        if (!allowNoArgs) {
+            return Optional.empty();
+        }
         try {
             Constructor<? extends Rule> constructor = inferable(ruleType.getDeclaredConstructor());
             constructor.setAccessible(true);

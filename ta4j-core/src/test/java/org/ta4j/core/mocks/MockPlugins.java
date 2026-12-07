@@ -301,11 +301,21 @@ public final class MockPlugins {
         sources.put(PACKAGE + ".Gate", """
                 package acme.plugin;
 
+                import org.ta4j.core.BarSeries;
+                import org.ta4j.core.BaseBarSeriesBuilder;
                 import org.ta4j.core.Indicator;
+                import org.ta4j.core.indicators.helpers.ConstantIndicator;
                 import org.ta4j.core.num.Num;
                 import org.ta4j.core.rules.OverIndicatorRule;
 
                 public class Gate extends OverIndicatorRule {
+                    private static final BarSeries EMPTY = new BaseBarSeriesBuilder().build();
+
+                    public Gate() {
+                        this(new ConstantIndicator<>(EMPTY, EMPTY.numFactory().zero()),
+                                new ConstantIndicator<>(EMPTY, EMPTY.numFactory().one()));
+                    }
+
                     public Gate(Indicator<Num> first, Indicator<Num> second) {
                         super(first, second);
                     }
