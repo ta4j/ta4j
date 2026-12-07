@@ -1497,4 +1497,15 @@ public class RuleSerializationTest {
             assertSame(OverIndicatorRule.class, RuleSerialization.fromDescriptor(series, descriptor).getClass());
         }
     }
+
+    @Test
+    void trustedNestedRulesMatchCustomChildrenWhateverTheirName() {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3, 4, 5).build();
+        ComponentDescriptor descriptor = RuleSerialization.describe(new NotRule(new ta4jtest.external.Gate()));
+
+        Rule restored = RuleSerialization.fromTrustedDescriptor(series, descriptor);
+
+        assertSame(NotRule.class, restored.getClass());
+        assertThat(restored.isSatisfied(3)).isFalse();
+    }
 }

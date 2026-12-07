@@ -919,11 +919,15 @@ public final class RuleSerialization {
         if (childType == null) {
             return false;
         }
+        Class<? extends Rule> loadable = DescriptorTrust.resolve(childType, Rule.class, RULE_PACKAGE);
         boolean builtIn = IndicatorSerialization.isBuiltInIndicator(childType)
-                || DescriptorTrust.resolve(childType, Rule.class, RULE_PACKAGE) != null;
+                || (loadable != null && loadable.getName().startsWith(DescriptorTrust.CORE_PACKAGE_PREFIX));
         Class<? extends Rule> namedRule = builtIn ? null : registeredNamedRule(childType);
         if (namedRule != null) {
             return paramType.isAssignableFrom(namedRule);
+        }
+        if (loadable != null && !builtIn) {
+            return paramType.isAssignableFrom(loadable);
         }
         if (!builtIn) {
             boolean resolved = false;
