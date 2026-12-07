@@ -471,6 +471,46 @@ class IndicatorRedundancyTest {
     }
 
     @Test
+    void scalingKeepsNearbySamplesDistinct() {
+        BarSeries series = randomWalk(79);
+        double[] first = { 11, 10, 9, 10 };
+        double[] second = { 2, 3, 8, 3 };
+        double[] x = new double[BARS];
+        double[] y = new double[BARS];
+        for (int i = 0; i < BARS; i++) {
+            x[i] = 1e17 + 16 * first[i % 4];
+            y[i] = 1e17 + 16 * second[i % 4];
+        }
+
+        IndicatorRedundancy.Report report = IndicatorRedundancy.of(series)
+                .add("x", fixed(series, x), IndicatorRedundancy.View.LEVEL)
+                .add("y", fixed(series, y), IndicatorRedundancy.View.LEVEL)
+                .analyze();
+
+        assertThat(report.dropped()).isEmpty();
+    }
+
+    @Test
+    void identicalSweepOutputsShareOneRepresentative() {
+        double[] closes = new double[128];
+        double[] alternating = new double[128];
+        for (int i = 0; i < closes.length; i++) {
+            closes[i] = i + 1;
+            alternating[i] = i % 2 == 0 ? 1 : -1;
+        }
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(NUM).withData(closes).build();
+        Indicator<Num> one = fixed(series, alternating);
+        Indicator<Num> other = fixed(series, alternating.clone());
+        IndicatorRedundancy.SweepReport<String> sweep = IndicatorRedundancy.of(series)
+                .sweep(name -> name.equals("one") ? one : other, List.of("one", "other"))
+                .view(IndicatorRedundancy.View.LEVEL)
+                .coverage(1d)
+                .analyze();
+
+        assertThat(sweep.representatives()).containsExactly("one");
+    }
+
+    @Test
     void periodsTooShortForTheMinimumAreUndefined() {
         BarSeries series = randomWalk(71);
         IndicatorRedundancy.Report report = IndicatorRedundancy.of(series)

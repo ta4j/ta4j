@@ -124,8 +124,14 @@ public class CovarianceIndicator extends CachedIndicator<Num> {
                 return calculateWithoutAnchors(startIndex, index);
             }
             Num count = getBarSeries().numFactory().numOf(observations);
-            firstAverageOffset = firstAverageOffset.plus(firstDifference.dividedBy(count));
-            secondAverageOffset = secondAverageOffset.plus(secondDifference.dividedBy(count));
+            Num firstIncrement = firstDifference.dividedBy(count);
+            Num secondIncrement = secondDifference.dividedBy(count);
+            if (firstIncrement.isZero() && !firstDifference.isZero()
+                    || secondIncrement.isZero() && !secondDifference.isZero()) {
+                return calculateWithoutAnchors(startIndex, index);
+            }
+            firstAverageOffset = firstAverageOffset.plus(firstIncrement);
+            secondAverageOffset = secondAverageOffset.plus(secondIncrement);
             coDeviationTotal = coDeviationTotal
                     .plus(firstDifference.multipliedBy(secondOffset.minus(secondAverageOffset)));
         }
@@ -146,9 +152,9 @@ public class CovarianceIndicator extends CachedIndicator<Num> {
         Num firstSum = zero;
         Num secondSum = zero;
         Num productSum = zero;
-        for (int i = startIndex; i <= index; i++) {
-            Num firstValue = indicator1.getValue(i);
-            Num secondValue = indicator2.getValue(i);
+        for (long i = startIndex; i <= index; i++) {
+            Num firstValue = indicator1.getValue((int) i);
+            Num secondValue = indicator2.getValue((int) i);
             if (!Num.isFinite(firstValue) || !Num.isFinite(secondValue)) {
                 return NaN.NaN;
             }

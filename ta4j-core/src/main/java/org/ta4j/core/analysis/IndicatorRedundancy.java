@@ -1224,9 +1224,8 @@ public final class IndicatorRedundancy {
                         scale = Math.max(scale, Math.abs(values[row]));
                     }
                 }
-                if (scale == 0d) {
-                    scale = 1d;
-                }
+                // A power of two divides exactly, keeping nearby samples distinct.
+                scale = scale == 0d ? 1d : Math.scalb(1d, Math.getExponent(scale));
                 double[] offsets = centered[column];
                 double sum = 0d;
                 for (int row = from; row < to; row++) {
@@ -1249,7 +1248,7 @@ public final class IndicatorRedundancy {
                     double value;
                     if (!(spread[first] > 0d) || !(spread[second] > 0d)) {
                         value = Double.NaN;
-                    } else if (first == second) {
+                    } else if (first == second || Arrays.equals(centered[first], centered[second])) {
                         value = 1d;
                     } else {
                         double products = 0d;

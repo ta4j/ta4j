@@ -184,8 +184,8 @@ public class VarianceIndicator extends CachedIndicator<Num> {
         Num anchor = indicator.getValue(startIndex);
         Num sum = numFactory.zero();
         Num sumOfSquares = numFactory.zero();
-        for (int i = startIndex; i <= index; i++) {
-            Num offset = indicator.getValue(i).minus(anchor);
+        for (long i = startIndex; i <= index; i++) {
+            Num offset = indicator.getValue((int) i).minus(anchor);
             sum = sum.plus(offset);
             sumOfSquares = sumOfSquares.plus(offset.multipliedBy(offset));
         }
