@@ -329,16 +329,24 @@ public final class IndicatorRedundancy {
         if (!Num.isFinite(current) || !Num.isFinite(previous)) {
             return Double.NaN;
         }
-        return current.minus(previous).doubleValue();
+        try {
+            return current.minus(previous).doubleValue();
+        } catch (ArithmeticException notRepresentable) {
+            return current.doubleValue() - previous.doubleValue();
+        }
     }
 
     private static double logChange(Num current, Num previous) {
         if (!Num.isFinite(current) || !Num.isFinite(previous) || !current.isPositive() || !previous.isPositive()) {
             return Double.NaN;
         }
-        double relative = current.minus(previous).dividedBy(previous).doubleValue();
-        if (Double.isFinite(relative) && relative > -1d) {
-            return Math.log1p(relative);
+        try {
+            double relative = current.minus(previous).dividedBy(previous).doubleValue();
+            if (Double.isFinite(relative) && relative > -1d) {
+                return Math.log1p(relative);
+            }
+        } catch (ArithmeticException notRepresentable) {
+            return logChange(current.doubleValue(), previous.doubleValue());
         }
         return logChange(current.doubleValue(), previous.doubleValue());
     }

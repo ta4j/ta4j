@@ -7,6 +7,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.within;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import java.math.MathContext;
+import java.math.RoundingMode;
 import java.util.Arrays;
 import java.util.ConcurrentModificationException;
 import java.util.List;
@@ -305,6 +307,30 @@ class IndicatorRedundancyTest {
 
         assertThat(report.pair("level", "copy").correlation()).isCloseTo(1d, within(1e-9));
         assertThat(report.dropped()).containsExactly("copy", "logLevel");
+    }
+
+    @Test
+    void changesSurviveDecimalContextsThatRejectTheArithmetic() {
+        assertChangesAnalyzed(DecimalNumFactory.getInstance(new MathContext(2, RoundingMode.UNNECESSARY)), "1E+20",
+                "1");
+        assertChangesAnalyzed(DecimalNumFactory.getInstance(MathContext.UNLIMITED), "3", "4");
+    }
+
+    private static void assertChangesAnalyzed(NumFactory decimals, String low, String high) {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(decimals).build();
+        Random random = new Random(83);
+        Num[] values = new Num[BARS];
+        for (int i = 0; i < BARS; i++) {
+            series.barBuilder().openPrice(1).highPrice(1).lowPrice(1).closePrice(1).add();
+            values[i] = decimals.numOf(random.nextBoolean() ? low : high);
+        }
+
+        IndicatorRedundancy.Report report = IndicatorRedundancy.of(series)
+                .add("change", new FixedIndicator<>(series, values), IndicatorRedundancy.View.CHANGE)
+                .add("logChange", new FixedIndicator<>(series, values), IndicatorRedundancy.View.LOG_CHANGE)
+                .analyze();
+
+        assertThat(report.pair("change", "logChange").correlation()).isCloseTo(1d, within(1e-6));
     }
 
     @Test
