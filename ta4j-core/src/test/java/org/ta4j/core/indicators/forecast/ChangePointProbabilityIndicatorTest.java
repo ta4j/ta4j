@@ -18,6 +18,9 @@ import org.junit.jupiter.api.Test;
 import org.ta4j.core.Bar;
 import org.ta4j.core.BaseBar;
 import org.ta4j.core.BarSeries;
+import org.ta4j.core.BaseBarSeries;
+import org.ta4j.core.bars.TimeBarBuilder;
+import org.ta4j.core.indicators.averages.SMAIndicator;
 import org.ta4j.core.Indicator;
 import org.ta4j.core.indicators.CachedIndicator;
 import org.ta4j.core.indicators.IndicatorSerializationRoundTripTestSupport;
@@ -401,6 +404,32 @@ public class ChangePointProbabilityIndicatorTest {
         ChangePointProbabilityIndicator fresh = new ChangePointProbabilityIndicator(
                 closesIndexedOn(series, dependency));
         assertSameValue(20, fresh.getValue(20), probability.getValue(20));
+    }
+
+    @Test
+    public void editBelowTheSourceFloorRestartsThePosterior() {
+        double[] observations = gaussian(73L, 400, 0, 1);
+        BarSeries series = closesOf(observations);
+        ChangePointProbabilityIndicator probability = new ChangePointProbabilityIndicator(
+                new SMAIndicator(new ClosePriceIndicator(series), 30));
+        probability.getValue(398);
+        series.setMaximumBarCount(150);
+
+        Bar original = series.getBar(270);
+        ((BaseBarSeries) series).replaceBar(270,
+                new TimeBarBuilder(series.numFactory()).timePeriod(original.getTimePeriod())
+                        .endTime(original.getEndTime())
+                        .openPrice(150)
+                        .highPrice(150)
+                        .lowPrice(150)
+                        .closePrice(150)
+                        .volume(0)
+                        .build());
+
+        ChangePointProbabilityIndicator fresh = new ChangePointProbabilityIndicator(
+                new SMAIndicator(new ClosePriceIndicator(series), 30));
+        assertThat(fresh.getValue(399).isNaN()).isFalse();
+        assertSameValue(399, fresh.getValue(399), probability.getValue(399));
     }
 
     /** The {@code dependency} closes, indexed on {@code series}. */

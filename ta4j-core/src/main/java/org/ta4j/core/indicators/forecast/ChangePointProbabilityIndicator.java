@@ -346,6 +346,16 @@ public class ChangePointProbabilityIndicator extends CachedIndicator<Num> {
         if (earliestChangedIndex < 0) {
             return;
         }
+        boolean retainsChangedState = (cursorFrame != null && cursorIndex >= earliestChangedIndex)
+                || !checkpoints.tailMap(earliestChangedIndex, true).isEmpty();
+        if (retainsChangedState && !sourceCanReconstructInputAt(earliestChangedIndex)) {
+            // A replay from the edit would mix truncated source values with a
+            // full-history prefix, so the posterior restarts at the retained head.
+            checkpoints.clear();
+            cursorFrame = null;
+            cursorIndex = -1;
+            return;
+        }
         checkpoints.tailMap(earliestChangedIndex, true).clear();
         if (cursorFrame != null && cursorIndex >= earliestChangedIndex) {
             cursorFrame = null;
