@@ -15,6 +15,8 @@ import java.util.List;
 import java.util.Random;
 
 import org.junit.jupiter.api.Test;
+import org.ta4j.core.Bar;
+import org.ta4j.core.BaseBar;
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.Indicator;
 import org.ta4j.core.indicators.CachedIndicator;
@@ -380,6 +382,60 @@ public class ChangePointProbabilityIndicatorTest {
         assertSameValue(256, unbounded.getValue(256), bounded.getValue(256));
         assertSameValue(257, unbounded.getValue(257), bounded.getValue(257));
         assertThat(bounded.getValue(257).isNaN()).isFalse();
+    }
+
+    @Test
+    public void mutatedDependencyTerminalBarIsReplayed() {
+        double[] observations = gaussian(71L, 22, 0, 1);
+        BarSeries series = closesOf(observations);
+        BarSeries dependency = closesOf(Arrays.copyOf(observations, 20));
+        SilentCloseBar terminal = new SilentCloseBar(
+                dependency.barBuilder().closePrice(100 + observations[20]).build());
+        dependency.addBar(terminal);
+        ChangePointProbabilityIndicator probability = new ChangePointProbabilityIndicator(
+                closesIndexedOn(series, dependency));
+
+        assertThat(probability.getValue(20).isNaN()).isFalse();
+        terminal.close = dependency.numFactory().numOf(1000);
+
+        ChangePointProbabilityIndicator fresh = new ChangePointProbabilityIndicator(
+                closesIndexedOn(series, dependency));
+        assertSameValue(20, fresh.getValue(20), probability.getValue(20));
+    }
+
+    /** The {@code dependency} closes, indexed on {@code series}. */
+    private static Indicator<Num> closesIndexedOn(BarSeries series, BarSeries dependency) {
+        ClosePriceIndicator closes = new ClosePriceIndicator(dependency);
+        return new CachedIndicator<>(series, closes) {
+            @Override
+            protected Num calculate(int index) {
+                return closes.getValue(index);
+            }
+
+            @Override
+            public int getCountOfUnstableBars() {
+                return 0;
+            }
+        };
+    }
+
+    /** A bar whose close changes without publishing the mutation. */
+    private static final class SilentCloseBar extends BaseBar {
+
+        private static final long serialVersionUID = 1L;
+        private volatile Num close;
+
+        private SilentCloseBar(Bar source) {
+            super(source.getTimePeriod(), source.getBeginTime(), source.getEndTime(), source.getOpenPrice(),
+                    source.getHighPrice(), source.getLowPrice(), source.getClosePrice(), source.getVolume(),
+                    source.getAmount(), source.getTrades());
+            close = source.getClosePrice();
+        }
+
+        @Override
+        public Num getClosePrice() {
+            return close;
+        }
     }
 
     /** A stochastic of {@code dependency} closes, indexed on {@code series}. */

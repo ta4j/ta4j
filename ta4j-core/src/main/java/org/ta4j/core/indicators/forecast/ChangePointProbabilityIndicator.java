@@ -278,7 +278,12 @@ public class ChangePointProbabilityIndicator extends CachedIndicator<Num> {
             from = cursorIndex + 1;
         }
 
+        // A terminal bar can change without a revision change, so only frames
+        // below every source series' terminal bar are retained.
         int retainableEnd = endIndex - 1;
+        for (BarSeries source : sourceSeries) {
+            retainableEnd = Math.min(retainableEnd, source.getEndIndex() - 1);
+        }
         int sourceUnstableBars = observationIndicator.getCountOfUnstableBars();
         List<Map.Entry<Integer, ChangePointPosterior.Frame>> newCheckpoints = new ArrayList<>();
         int newCursorIndex = -1;
