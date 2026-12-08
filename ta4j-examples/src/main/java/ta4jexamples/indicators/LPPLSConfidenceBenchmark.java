@@ -44,9 +44,10 @@ public class LPPLSConfidenceBenchmark {
         int bars = args.length > 0 ? parsePositive(args[0], "bars") : 2000;
         int updates = args.length > 1 ? parsePositive(args[1], "measuredUpdates") : 20;
         int warmUp = LPPLSConfidenceScanIndicator.LONG_MAX_WINDOW - 1;
-        if (bars < warmUp + 3 + updates) {
-            throw new IllegalArgumentException("bars must be at least " + (warmUp + 3 + updates)
-                    + " to warm up and measure " + updates + " updates");
+        long minimumBars = (long) warmUp + 3 + updates;
+        if (bars < minimumBars) {
+            throw new IllegalArgumentException(
+                    "bars must be at least " + minimumBars + " to warm up and measure " + updates + " updates");
         }
         BarSeries series = randomWalk(bars);
         int lastIndex = series.getEndIndex();
