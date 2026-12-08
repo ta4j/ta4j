@@ -9,6 +9,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -316,6 +317,52 @@ class OrderBookIndicatorTest {
             feed.shutdownNow();
         }
         assertTrue(indicator.getValue(0).isPresent());
+    }
+
+    @Test
+    void appendWaitingForTheSeriesLockDoesNotBlockReadersHoldingIt() throws Exception {
+        ReentrantReadWriteLock seriesLock = new ReentrantReadWriteLock();
+        ConcurrentBarSeries series = ConstrainedSeriesSupport.seriesWithReadWriteLock(series(1), seriesLock);
+        OrderBookIndicator indicator = new OrderBookIndicator(series, Duration.ofDays(1), BarTime.END);
+        BaseOrderBook first = book(1, OrderBook.State.SYNCHRONIZED);
+        indicator.addObservation(first);
+        ExecutorService threads = Executors.newFixedThreadPool(3);
+        try {
+            CountDownLatch readerHoldsSeries = new CountDownLatch(1);
+            CountDownLatch appendQueued = new CountDownLatch(1);
+            Future<Optional<OrderBook>> reader = threads.submit(() -> {
+                seriesLock.readLock().lock();
+                try {
+                    readerHoldsSeries.countDown();
+                    assertTrue(appendQueued.await(5, TimeUnit.SECONDS));
+                    return indicator.getValue(0);
+                } finally {
+                    seriesLock.readLock().unlock();
+                }
+            });
+            assertTrue(readerHoldsSeries.await(5, TimeUnit.SECONDS));
+            // A queued writer makes new series readers wait, like a bar feed.
+            Future<?> writer = threads.submit(() -> series.withWriteLock(() -> {
+            }));
+            awaitQueued(seriesLock, 1);
+            Future<?> append = threads.submit(() -> indicator.addObservation(book(2, OrderBook.State.SYNCHRONIZED)));
+            awaitQueued(seriesLock, 2);
+            appendQueued.countDown();
+
+            assertSame(first, reader.get(5, TimeUnit.SECONDS).orElseThrow());
+            writer.get(5, TimeUnit.SECONDS);
+            append.get(5, TimeUnit.SECONDS);
+        } finally {
+            threads.shutdownNow();
+        }
+    }
+
+    private static void awaitQueued(ReentrantReadWriteLock lock, int waiting) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (lock.getQueueLength() < waiting) {
+            assertTrue(System.nanoTime() < deadline, "threads never queued on the series lock");
+            Thread.sleep(1);
+        }
     }
 
     @Test

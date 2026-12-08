@@ -17,6 +17,7 @@ import org.ta4j.core.BarSeries;
 import org.ta4j.core.BaseOrderBook;
 import org.ta4j.core.OrderBook;
 import org.ta4j.core.indicators.AbstractIndicator;
+import org.ta4j.core.num.NumFactory;
 
 /**
  * L2 history joined to a bar timeline by availability time. Each lookup selects
@@ -130,16 +131,17 @@ public final class OrderBookIndicator extends AbstractIndicator<Optional<OrderBo
             throw new IllegalArgumentException("maximumAge must be nonnegative");
         }
         List<OrderBook> frozen = new ArrayList<>(observations.size());
+        NumFactory numFactory = series.numFactory();
         OrderBook previous = null;
         for (OrderBook observation : observations) {
-            BaseOrderBook book = validated(series, previous, observation);
+            BaseOrderBook book = validated(numFactory, previous, observation);
             previous = book;
             frozen.add(book);
         }
         return frozen;
     }
 
-    private static BaseOrderBook validated(BarSeries series, OrderBook previous, OrderBook observation) {
+    private static BaseOrderBook validated(NumFactory numFactory, OrderBook previous, OrderBook observation) {
         BaseOrderBook book = BaseOrderBook.copyOf(observation);
         OrderBook.Metadata metadata = book.getMetadata();
         if (previous != null) {
@@ -153,7 +155,7 @@ public final class OrderBookIndicator extends AbstractIndicator<Optional<OrderBo
                         "observations must belong to one venue, instrument and quantity unit");
             }
         }
-        if (!series.numFactory().produces(book.numFactory().zero())) {
+        if (!numFactory.produces(book.numFactory().zero())) {
             throw new IllegalArgumentException("book numeric factory must be compatible with series");
         }
         return book;
@@ -176,10 +178,13 @@ public final class OrderBookIndicator extends AbstractIndicator<Optional<OrderBo
      */
     public void addObservation(OrderBook observation) {
         Objects.requireNonNull(observation, "observation");
+        // Read before locking: a ConcurrentBarSeries takes its own lock here, and
+        // readers may hold it while they wait for this history's lock.
+        NumFactory numFactory = getBarSeries().numFactory();
         lock.writeLock().lock();
         try {
             OrderBook previous = observations.isEmpty() ? null : observations.getLast();
-            observations.add(validated(getBarSeries(), previous, observation));
+            observations.add(validated(numFactory, previous, observation));
         } finally {
             lock.writeLock().unlock();
         }
