@@ -3,10 +3,16 @@
  */
 package org.ta4j.core.indicators.forecast;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Deque;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.TreeMap;
 
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
@@ -53,12 +59,14 @@ import org.ta4j.core.num.Num;
  * that needs removed bars restarts the filter at the first retained bar.
  *
  * <p>
- * The retained posteriors are tied to the series history revision. When a
- * published bar change reaches an index the filter already consumed, the
- * posteriors from that index onward are discarded and rebuilt from an earlier
- * one. The posterior of the terminal bar is never retained, so updates to a
- * forming bar replay at most one step. A replay during which the consumed
- * history changed returns a transient {@code NaN} and keeps no state.
+ * The retained posteriors are tied to the history revision of every series the
+ * observations read. When a published bar change reaches an index the filter
+ * already consumed, the posteriors from that index onward are discarded and
+ * rebuilt from an earlier one. A head advance keeps them unless the source
+ * graph reanchors to the retained window, which restarts the filter. The
+ * posterior of the terminal bar is never retained, so updates to a forming bar
+ * replay at most one step. A replay during which the consumed history or a
+ * retained head changed returns a transient {@code NaN} and keeps no state.
  *
  * @see <a href="https://arxiv.org/abs/0710.3742">Adams and MacKay, Bayesian
  *      Online Changepoint Detection</a>
@@ -92,8 +100,11 @@ public class ChangePointProbabilityIndicator extends CachedIndicator<Num> {
     private final transient TreeMap<Integer, ChangePointPosterior.Frame> checkpoints = new TreeMap<>();
     private transient int cursorIndex = -1;
     private transient ChangePointPosterior.Frame cursorFrame;
-    private transient long stateRevision = -1L;
-    private transient int stateBeginIndex = -1;
+    // Every series the observations read, this indicator's own first.
+    private final transient BarSeries[] sourceSeries;
+    // Guarded by filterLock, one entry per source series.
+    private final transient long[] sourceRevisions;
+    private final transient int[] sourceBeginIndexes;
 
     /**
      * Creates change-point probability of standardized close-price returns with
@@ -153,6 +164,34 @@ public class ChangePointProbabilityIndicator extends CachedIndicator<Num> {
         this.maximumRunLength = maximumRunLength;
         this.recentRunLength = recentRunLength;
         this.posterior = new ChangePointPosterior(expectedRunLength, maximumRunLength, 0d, 1d, 2d, 1d);
+        this.sourceSeries = seriesOf(this, observationIndicator);
+        this.sourceRevisions = new long[sourceSeries.length];
+        this.sourceBeginIndexes = new int[sourceSeries.length];
+        Arrays.fill(sourceRevisions, -1L);
+        Arrays.fill(sourceBeginIndexes, -1);
+    }
+
+    private static BarSeries[] seriesOf(Indicator<?> indicator, Indicator<?> source) {
+        Set<BarSeries> series = Collections.newSetFromMap(new IdentityHashMap<>());
+        List<BarSeries> ordered = new ArrayList<>();
+        if (indicator.getBarSeries() != null && series.add(indicator.getBarSeries())) {
+            ordered.add(indicator.getBarSeries());
+        }
+        Set<Indicator<?>> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        Deque<Indicator<?>> pending = new ArrayDeque<>();
+        pending.add(source);
+        while (!pending.isEmpty()) {
+            Indicator<?> current = pending.removeLast();
+            if (!visited.add(current)) {
+                continue;
+            }
+            BarSeries currentSeries = current.getBarSeries();
+            if (currentSeries != null && series.add(currentSeries)) {
+                ordered.add(currentSeries);
+            }
+            pending.addAll(current.getDependencies());
+        }
+        return ordered.toArray(new BarSeries[0]);
     }
 
     @Override
@@ -193,19 +232,24 @@ public class ChangePointProbabilityIndicator extends CachedIndicator<Num> {
      */
     private ChangePointPosterior.Frame advanceTo(int index) {
         BarSeries series = getBarSeries();
-        BarSeries.BarSeriesChangeSnapshot snapshot = series.getBarSeriesChangeSnapshot(stateRevision);
-        discardChangedState(snapshot.earliestChangedIndex());
-        stateRevision = snapshot.revision();
-        int beginIndex = series.getBeginIndex();
-        if (beginIndex != stateBeginIndex) {
-            if (stateBeginIndex >= 0 && minimumCacheableIndexAfterHeadAdvance(beginIndex) == Integer.MAX_VALUE) {
-                // A source that reanchors to the retained window breaks the chain.
-                checkpoints.clear();
-                cursorFrame = null;
-                cursorIndex = -1;
-            }
-            stateBeginIndex = beginIndex;
+        boolean headAdvanced = false;
+        for (int i = 0; i < sourceSeries.length; i++) {
+            // Dependency series share absolute indexes with this one.
+            BarSeries.BarSeriesChangeSnapshot change = sourceSeries[i].getBarSeriesChangeSnapshot(sourceRevisions[i]);
+            discardChangedState(change.earliestChangedIndex());
+            sourceRevisions[i] = change.revision();
+            int sourceBeginIndex = sourceSeries[i].getBeginIndex();
+            headAdvanced |= sourceBeginIndexes[i] >= 0 && sourceBeginIndex != sourceBeginIndexes[i];
+            sourceBeginIndexes[i] = sourceBeginIndex;
         }
+        int beginIndex = series.getBeginIndex();
+        if (headAdvanced && minimumCacheableIndexAfterHeadAdvance(beginIndex) == Integer.MAX_VALUE) {
+            // A source that reanchors to the retained window breaks the chain.
+            checkpoints.clear();
+            cursorFrame = null;
+            cursorIndex = -1;
+        }
+        int endIndex = series.getEndIndex();
         // A pruned index reads the first retained bar.
         int target = Math.max(index, beginIndex);
         checkpoints.headMap(beginIndex - 1).clear();
@@ -229,7 +273,7 @@ public class ChangePointProbabilityIndicator extends CachedIndicator<Num> {
             from = cursorIndex + 1;
         }
 
-        int retainableEnd = snapshot.endIndex() - 1;
+        int retainableEnd = endIndex - 1;
         int sourceUnstableBars = observationIndicator.getCountOfUnstableBars();
         List<Map.Entry<Integer, ChangePointPosterior.Frame>> newCheckpoints = new ArrayList<>();
         int newCursorIndex = -1;
@@ -262,15 +306,17 @@ public class ChangePointProbabilityIndicator extends CachedIndicator<Num> {
             }
         }
 
-        if (series.getBeginIndex() != beginIndex) {
-            // The head moved during the replay, so a pruned read may have returned a
-            // later bar.
-            return null;
-        }
-        if (snapshot.revision() >= 0L) {
-            int changed = series.getBarSeriesChangeSnapshot(snapshot.revision()).earliestChangedIndex();
-            if (changed >= 0 && changed <= target) {
+        for (int i = 0; i < sourceSeries.length; i++) {
+            if (sourceSeries[i].getBeginIndex() != sourceBeginIndexes[i]) {
+                // The head moved during the replay, so a pruned read may have
+                // returned a later bar.
                 return null;
+            }
+            if (sourceRevisions[i] >= 0L) {
+                int changed = sourceSeries[i].getBarSeriesChangeSnapshot(sourceRevisions[i]).earliestChangedIndex();
+                if (changed >= 0 && changed <= target) {
+                    return null;
+                }
             }
         }
         for (Map.Entry<Integer, ChangePointPosterior.Frame> entry : newCheckpoints) {

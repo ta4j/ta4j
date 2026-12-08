@@ -17,6 +17,7 @@ import java.util.Random;
 import org.junit.jupiter.api.Test;
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.Indicator;
+import org.ta4j.core.indicators.CachedIndicator;
 import org.ta4j.core.indicators.IndicatorSerializationRoundTripTestSupport;
 import org.ta4j.core.indicators.StochasticIndicator;
 import org.ta4j.core.indicators.helpers.ClosePriceIndicator;
@@ -326,6 +327,40 @@ public class ChangePointProbabilityIndicatorTest {
                 new StochasticIndicator(new ClosePriceIndicator(series), 2));
         assertSameValue(24, fresh.getValue(24), probability.getValue(24));
         assertThat(probability.getValue(24).isNaN()).isTrue();
+    }
+
+    @Test
+    public void reanchoringSourceOnADependencySeriesRestartsThePosterior() {
+        double[] closes = new double[26];
+        for (int i = 0; i < closes.length; i++) {
+            closes[i] = i % 2 == 0 ? 1 : 2;
+        }
+        BarSeries series = closesOf(closes);
+        BarSeries dependency = closesOf(closes);
+        ChangePointProbabilityIndicator probability = new ChangePointProbabilityIndicator(
+                stochasticOf(series, dependency));
+
+        assertThat(probability.getValue(23).isNaN()).isFalse();
+        dependency.setMaximumBarCount(21);
+
+        ChangePointProbabilityIndicator fresh = new ChangePointProbabilityIndicator(stochasticOf(series, dependency));
+        assertSameValue(24, fresh.getValue(24), probability.getValue(24));
+    }
+
+    /** A stochastic of {@code dependency} closes, indexed on {@code series}. */
+    private static Indicator<Num> stochasticOf(BarSeries series, BarSeries dependency) {
+        StochasticIndicator stochastic = new StochasticIndicator(new ClosePriceIndicator(dependency), 2);
+        return new CachedIndicator<>(series, stochastic) {
+            @Override
+            protected Num calculate(int index) {
+                return stochastic.getValue(index);
+            }
+
+            @Override
+            public int getCountOfUnstableBars() {
+                return stochastic.getCountOfUnstableBars();
+            }
+        };
     }
 
     @Test
