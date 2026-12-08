@@ -105,6 +105,7 @@ public class ChangePointProbabilityIndicator extends CachedIndicator<Num> {
     // Guarded by filterLock, one entry per source series.
     private final transient long[] sourceRevisions;
     private final transient int[] sourceBeginIndexes;
+    private final transient int[] sourceEndIndexes;
 
     /**
      * Creates change-point probability of standardized close-price returns with
@@ -167,8 +168,10 @@ public class ChangePointProbabilityIndicator extends CachedIndicator<Num> {
         this.sourceSeries = seriesOf(this, observationIndicator);
         this.sourceRevisions = new long[sourceSeries.length];
         this.sourceBeginIndexes = new int[sourceSeries.length];
+        this.sourceEndIndexes = new int[sourceSeries.length];
         Arrays.fill(sourceRevisions, -1L);
         Arrays.fill(sourceBeginIndexes, -1);
+        Arrays.fill(sourceEndIndexes, -1);
     }
 
     private static BarSeries[] seriesOf(Indicator<?> indicator, Indicator<?> source) {
@@ -236,7 +239,8 @@ public class ChangePointProbabilityIndicator extends CachedIndicator<Num> {
         for (int i = 0; i < sourceSeries.length; i++) {
             // Dependency series share absolute indexes with this one.
             BarSeries.BarSeriesChangeSnapshot change = sourceSeries[i].getBarSeriesChangeSnapshot(sourceRevisions[i]);
-            discardChangedState(change.earliestChangedIndex());
+            discardChangedState(change.earliestChangedIndex(), sourceEndIndexes[i]);
+            sourceEndIndexes[i] = sourceSeries[i].getEndIndex();
             sourceRevisions[i] = change.revision();
             int sourceBeginIndex = sourceSeries[i].getBeginIndex();
             if (sourceBeginIndexes[i] >= 0 && sourceBeginIndex != sourceBeginIndexes[i]) {
@@ -342,13 +346,13 @@ public class ChangePointProbabilityIndicator extends CachedIndicator<Num> {
     /**
      * Drops retained posteriors that consumed history changed at or after an index.
      */
-    private void discardChangedState(int earliestChangedIndex) {
+    private void discardChangedState(int earliestChangedIndex, int previousEndIndex) {
         if (earliestChangedIndex < 0) {
             return;
         }
-        boolean retainsChangedState = (cursorFrame != null && cursorIndex >= earliestChangedIndex)
-                || !checkpoints.tailMap(earliestChangedIndex, true).isEmpty();
-        if (retainsChangedState && !sourceCanReconstructInputAt(earliestChangedIndex)) {
+        boolean retainsState = cursorFrame != null || !checkpoints.isEmpty();
+        if (retainsState && earliestChangedIndex <= previousEndIndex
+                && !sourceCanReconstructInputAt(earliestChangedIndex)) {
             // A replay from the edit would mix truncated source values with a
             // full-history prefix, so the posterior restarts at the retained head.
             checkpoints.clear();

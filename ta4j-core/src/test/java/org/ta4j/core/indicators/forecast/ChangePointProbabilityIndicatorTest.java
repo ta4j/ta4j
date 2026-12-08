@@ -408,11 +408,20 @@ public class ChangePointProbabilityIndicatorTest {
 
     @Test
     public void editBelowTheSourceFloorRestartsThePosterior() {
+        assertEditBelowTheSourceFloorRestartsThePosterior(398);
+    }
+
+    @Test
+    public void editAboveRetainedStateBelowTheSourceFloorRestartsThePosterior() {
+        assertEditBelowTheSourceFloorRestartsThePosterior(256);
+    }
+
+    private static void assertEditBelowTheSourceFloorRestartsThePosterior(int readBeforeEdit) {
         double[] observations = gaussian(73L, 400, 0, 1);
         BarSeries series = closesOf(observations);
         ChangePointProbabilityIndicator probability = new ChangePointProbabilityIndicator(
                 new SMAIndicator(new ClosePriceIndicator(series), 30));
-        probability.getValue(398);
+        probability.getValue(readBeforeEdit);
         series.setMaximumBarCount(150);
 
         Bar original = series.getBar(270);
