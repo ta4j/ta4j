@@ -9,6 +9,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.locks.ReadWriteLock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 import org.ta4j.core.Bar;
 import org.ta4j.core.BarSeries;
@@ -17,17 +19,28 @@ import org.ta4j.core.OrderBook;
 import org.ta4j.core.indicators.AbstractIndicator;
 
 /**
- * Frozen L2 history joined to a bar timeline by availability time. Each lookup
- * selects the last observation available at the chosen bar boundary, including
- * the last input observation on a timestamp tie. Event time is not eligibility.
- * Fresh unsynchronized observations remain visible; no lookup skips a gap.
+ * L2 history joined to a bar timeline by availability time. Each lookup selects
+ * the last observation available at the chosen bar boundary, including the last
+ * input observation on a timestamp tie. Event time is not eligibility. Fresh
+ * unsynchronized observations remain visible; no lookup skips a gap.
  *
  * <p>
- * Construction uses O(observations × retained depth) storage; lookup uses O(log
- * observations) comparisons. There is no live append API: changing the L2
- * dataset requires a new indicator graph. Bar boundaries are read on every
- * call. Configuration JSON/expression reconstruction cannot bind this external
- * dataset.
+ * The history is either supplied up front (research and backtests) or grown
+ * live with {@link #addObservation(OrderBook)} while the bar series grows, for
+ * example from an exchange L2 feed maintained with
+ * {@link org.ta4j.core.BaseOrderBookBuilder}. Both paths apply the same
+ * validation and lookup, so a live run and a replay of its recorded
+ * observations select the same books. Appends are visible to every indicator
+ * composed on this one, and observations that no retained bar can select any
+ * longer are dropped as the series evicts bars.
+ *
+ * <p>
+ * Storage is O(retained observations × retained depth); lookup uses O(log
+ * observations) comparisons. Append at the cadence lookups need (for example
+ * one snapshot per bar boundary), not per exchange update: observations newer
+ * than the last bar's boundary are kept until a bar can select or pass them.
+ * Bar boundaries are read on every call. Configuration JSON/expression
+ * reconstruction cannot bind this external dataset.
  *
  * @since 0.28.1
  */
@@ -53,12 +66,29 @@ public final class OrderBookIndicator extends AbstractIndicator<Optional<OrderBo
         END
     }
 
+    private final ReadWriteLock lock = new ReentrantReadWriteLock();
     private final List<OrderBook> observations;
     private final Duration maximumAge;
     private final BarTime barTime;
+    private int head;
 
     /**
-     * Freezes a single market's nondecreasing availability history. Immutable
+     * Starts an empty live history for one market, grown with
+     * {@link #addObservation(OrderBook)}.
+     *
+     * @param series     decision timeline
+     * @param maximumAge nonnegative inclusive age limit; zero requires an exact
+     *                   match
+     * @param barTime    explicit opening or closing decision boundary
+     * @throws IllegalArgumentException for negative maximumAge
+     * @since 0.30.2
+     */
+    public OrderBookIndicator(BarSeries series, Duration maximumAge, BarTime barTime) {
+        this(series, List.of(), maximumAge, barTime);
+    }
+
+    /**
+     * Starts from a single market's nondecreasing availability history. Immutable
      * BaseOrderBook instances are reused; external implementations are copied. The
      * caller explicitly binds the market to the series, irrespective of name.
      *
@@ -79,7 +109,7 @@ public final class OrderBookIndicator extends AbstractIndicator<Optional<OrderBo
 
     private OrderBookIndicator(List<OrderBook> observations, BarSeries series, Duration maximumAge, BarTime barTime) {
         super(series);
-        this.observations = observations;
+        this.observations = new ArrayList<>(observations);
         this.maximumAge = maximumAge;
         this.barTime = barTime;
     }
@@ -94,28 +124,88 @@ public final class OrderBookIndicator extends AbstractIndicator<Optional<OrderBo
             throw new IllegalArgumentException("maximumAge must be nonnegative");
         }
         List<OrderBook> frozen = new ArrayList<>(observations.size());
-        OrderBook.Metadata first = null;
-        Instant previous = null;
+        OrderBook previous = null;
         for (OrderBook observation : observations) {
-            BaseOrderBook book = BaseOrderBook.copyOf(observation);
-            OrderBook.Metadata metadata = book.getMetadata();
-            if (previous != null && metadata.availableTime().isBefore(previous)) {
+            BaseOrderBook book = validated(series, previous, observation);
+            previous = book;
+            frozen.add(book);
+        }
+        return frozen;
+    }
+
+    private static BaseOrderBook validated(BarSeries series, OrderBook previous, OrderBook observation) {
+        BaseOrderBook book = BaseOrderBook.copyOf(observation);
+        OrderBook.Metadata metadata = book.getMetadata();
+        if (previous != null) {
+            OrderBook.Metadata last = previous.getMetadata();
+            if (metadata.availableTime().isBefore(last.availableTime())) {
                 throw new IllegalArgumentException("observations must have nondecreasing availableTime");
             }
-            if (first != null
-                    && (!first.venue().equals(metadata.venue()) || !first.instrument().equals(metadata.instrument())
-                            || !first.quantityUnit().equals(metadata.quantityUnit()))) {
+            if (!last.venue().equals(metadata.venue()) || !last.instrument().equals(metadata.instrument())
+                    || !last.quantityUnit().equals(metadata.quantityUnit())) {
                 throw new IllegalArgumentException(
                         "observations must belong to one venue, instrument and quantity unit");
             }
-            if (!series.numFactory().produces(book.numFactory().zero())) {
-                throw new IllegalArgumentException("book numeric factory must be compatible with series");
-            }
-            first = metadata;
-            previous = metadata.availableTime();
-            frozen.add(book);
         }
-        return List.copyOf(frozen);
+        if (!series.numFactory().produces(book.numFactory().zero())) {
+            throw new IllegalArgumentException("book numeric factory must be compatible with series");
+        }
+        return book;
+    }
+
+    /**
+     * Appends the next observation of this indicator's market, typically an
+     * immutable snapshot published by a maintained
+     * {@link org.ta4j.core.BaseOrderBookBuilder}. The observation is validated
+     * exactly as a constructor history entry and becomes visible to the next
+     * lookup. Safe to call from a feed thread while other threads read values.
+     *
+     * <p>
+     * Observations that no retained bar can select any longer, because a newer one
+     * is available at the series' first retained boundary, are dropped.
+     *
+     * @param observation next observation; its availableTime must not precede the
+     *                    previous observation's
+     * @throws NullPointerException     if observation is null
+     * @throws IllegalArgumentException for decreasing availability, a different
+     *                                  market or incompatible numeric values; the
+     *                                  history is left unchanged
+     * @since 0.30.2
+     */
+    public void addObservation(OrderBook observation) {
+        Objects.requireNonNull(observation, "observation");
+        BarSeries series = getBarSeries();
+        Instant firstBoundary = series
+                .withReadLock(() -> series.isEmpty() ? null : boundary(series.getBar(series.getBeginIndex())));
+        lock.writeLock().lock();
+        try {
+            OrderBook previous = observations.isEmpty() ? null : observations.getLast();
+            observations.add(validated(series, previous, observation));
+            if (firstBoundary != null) {
+                evictUnreachable(firstBoundary);
+            }
+        } finally {
+            lock.writeLock().unlock();
+        }
+    }
+
+    /**
+     * Drops observations superseded at the first retained boundary. Every retained
+     * bar's boundary is at or after it, so none can select them.
+     */
+    private void evictUnreachable(Instant firstBoundary) {
+        while (head + 1 < observations.size()
+                && !observations.get(head + 1).getMetadata().availableTime().isAfter(firstBoundary)) {
+            head++;
+        }
+        if (head > 0 && head >= observations.size() / 2) {
+            observations.subList(0, head).clear();
+            head = 0;
+        }
+    }
+
+    private Instant boundary(Bar bar) {
+        return barTime == BarTime.BEGIN ? bar.getBeginTime() : bar.getEndTime();
     }
 
     /**
@@ -139,26 +229,31 @@ public final class OrderBookIndicator extends AbstractIndicator<Optional<OrderBo
             if (series.isEmpty() || index < series.getBeginIndex()) {
                 return null;
             }
-            Bar bar = series.getBar(index);
-            return barTime == BarTime.BEGIN ? bar.getBeginTime() : bar.getEndTime();
+            return boundary(series.getBar(index));
         });
         if (cutoff == null) {
             return Optional.empty();
         }
-        int low = 0;
-        int high = observations.size();
-        while (low < high) {
-            int middle = low + (high - low) / 2;
-            if (observations.get(middle).getMetadata().availableTime().isAfter(cutoff)) {
-                high = middle;
-            } else {
-                low = middle + 1;
+        OrderBook selected;
+        lock.readLock().lock();
+        try {
+            int low = head;
+            int high = observations.size();
+            while (low < high) {
+                int middle = low + (high - low) / 2;
+                if (observations.get(middle).getMetadata().availableTime().isAfter(cutoff)) {
+                    high = middle;
+                } else {
+                    low = middle + 1;
+                }
             }
+            if (low == head) {
+                return Optional.empty();
+            }
+            selected = observations.get(low - 1);
+        } finally {
+            lock.readLock().unlock();
         }
-        if (low == 0) {
-            return Optional.empty();
-        }
-        OrderBook selected = observations.get(low - 1);
         return Duration.between(selected.getMetadata().availableTime(), cutoff).compareTo(maximumAge) <= 0
                 ? Optional.of(selected)
                 : Optional.empty();
