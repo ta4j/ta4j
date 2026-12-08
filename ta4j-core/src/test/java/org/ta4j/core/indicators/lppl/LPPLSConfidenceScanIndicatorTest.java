@@ -4,14 +4,21 @@
 package org.ta4j.core.indicators.lppl;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.math.MathContext;
 import java.util.Arrays;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.Indicator;
 import org.ta4j.core.indicators.helpers.ClosePriceIndicator;
+import org.ta4j.core.mocks.MockBarSeriesBuilder;
+import org.ta4j.core.num.DecimalNumFactory;
+import org.ta4j.core.num.Num;
 import org.ta4j.core.serialization.ComponentSerialization;
 
 class LPPLSConfidenceScanIndicatorTest {
@@ -62,9 +69,54 @@ class LPPLSConfidenceScanIndicatorTest {
         assertThat(scan.getCountOfUnstableBars()).isEqualTo(MAX_WINDOW - 1);
         assertThat(scan.getValue(MAX_WINDOW - 2)).isEqualTo(LPPLSConfidence.undefined());
         assertThat(scan.getValue(MAX_WINDOW - 2).confidence(LPPLSBubble.POSITIVE)).isNaN();
+        assertThat(scan.getValue(MAX_WINDOW - 1).isDefined()).isTrue();
 
         prices[LAST - 50] = 0.0;
         assertThat(scan(prices).getValue(LAST).isDefined()).isFalse();
+    }
+
+    @Test
+    void oversizedStepScansOneWindowWithoutOverflow() {
+        BarSeries series = LPPLSTestFixtures.series(LPPLSTestFixtures.bubblePrices(10, 2.0, 1));
+        LPPLSConfidenceScanIndicator scan = new LPPLSConfidenceScanIndicator(series, 10, 10, Integer.MAX_VALUE);
+
+        assertThat(scan.windowCount()).isEqualTo(1);
+        assertThat(scan.getValue(9).windowCount()).isEqualTo(1);
+    }
+
+    @Test
+    void unrepresentableDecimalArithmeticDoesNotThrow() {
+        BarSeries series = new MockBarSeriesBuilder()
+                .withNumFactory(DecimalNumFactory.getInstance(MathContext.UNLIMITED))
+                .withData(1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 2.75, 2.875, 3)
+                .build();
+        LPPLSConfidenceScanIndicator scan = new LPPLSConfidenceScanIndicator(series, 10, 10, 1);
+
+        assertThatCode(() -> scan.getValue(9)).doesNotThrowAnyException();
+        assertThatCode(() -> new LPPLSConfidenceIndicator(scan, LPPLSBubble.POSITIVE).getValue(9))
+                .doesNotThrowAnyException();
+    }
+
+    @Test
+    @Timeout(30)
+    void headAdvanceDuringReadIsNotMisaligned() {
+        BarSeries series = LPPLSTestFixtures.series(LPPLSTestFixtures.bubblePrices(10, 2.0, 1));
+        series.setMaximumBarCount(10);
+        AtomicBoolean appended = new AtomicBoolean();
+        ClosePriceIndicator appendingSource = new ClosePriceIndicator(series) {
+            @Override
+            public Num getValue(int index) {
+                if (appended.compareAndSet(false, true)) {
+                    series.barBuilder().closePrice(series.getLastBar().getClosePrice().doubleValue()).add();
+                }
+                return super.getValue(index);
+            }
+        };
+        LPPLSConfidenceScanIndicator scan = new LPPLSConfidenceScanIndicator(appendingSource, 10, 10, 1);
+
+        assertThat(scan.getValue(9).isDefined()).isFalse();
+        assertThat(series.getBeginIndex()).isEqualTo(1);
+        assertThat(scan.getValue(10).isDefined()).isTrue();
     }
 
     @Test

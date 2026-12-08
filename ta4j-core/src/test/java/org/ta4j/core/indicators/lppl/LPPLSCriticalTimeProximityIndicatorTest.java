@@ -8,7 +8,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import org.junit.jupiter.api.Test;
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.Indicator;
+import org.ta4j.core.num.Num;
 import org.ta4j.core.serialization.ComponentSerialization;
+import org.ta4j.core.serialization.IndicatorSerialization;
 
 class LPPLSCriticalTimeProximityIndicatorTest {
 
@@ -21,6 +23,7 @@ class LPPLSCriticalTimeProximityIndicatorTest {
 
         assertThat(positive.getCountOfUnstableBars()).isEqualTo(59);
         assertThat(positive.getValue(58).isNaN()).isTrue();
+        assertThat(positive.getValue(59).isNaN()).isFalse();
         assertThat(positive.getValue(61).doubleValue())
                 .isEqualTo(scan.getValue(61).criticalTimeProximity(LPPLSBubble.POSITIVE))
                 .isGreaterThan(0.9);
@@ -28,14 +31,22 @@ class LPPLSCriticalTimeProximityIndicatorTest {
     }
 
     @Test
-    void jsonRoundTripPreservesScanAndBubble() {
+    void descriptorAndJsonRoundTripsPreserveScanAndOutputs() {
         BarSeries series = LPPLSTestFixtures.series(LPPLSTestFixtures.bubblePrices(22, 2.0, 1));
         LPPLSCriticalTimeProximityIndicator original = new LPPLSCriticalTimeProximityIndicator(
                 new LPPLSConfidenceScanIndicator(series, 12, 20, 4), LPPLSBubble.POSITIVE);
+        assertThat(original.getValue(21).isNaN()).isFalse();
 
-        Indicator<?> restored = Indicator.fromJson(series, original.toJson());
+        Indicator<?> fromDescriptor = IndicatorSerialization.fromDescriptor(series, original.toDescriptor());
+        Indicator<?> fromJson = Indicator.fromJson(series, original.toJson());
 
-        assertThat(ComponentSerialization.toJson(restored.toDescriptor()))
-                .isEqualTo(ComponentSerialization.toJson(original.toDescriptor()));
+        for (Indicator<?> restored : new Indicator<?>[] { fromDescriptor, fromJson }) {
+            assertThat(ComponentSerialization.toJson(restored.toDescriptor()))
+                    .isEqualTo(ComponentSerialization.toJson(original.toDescriptor()));
+            for (int index : new int[] { 18, 19, 21 }) {
+                assertThat(Double.valueOf(((Num) restored.getValue(index)).doubleValue()))
+                        .isEqualTo(Double.valueOf(original.getValue(index).doubleValue()));
+            }
+        }
     }
 }

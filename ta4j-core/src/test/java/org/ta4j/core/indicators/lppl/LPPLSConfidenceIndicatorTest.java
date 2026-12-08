@@ -23,6 +23,7 @@ class LPPLSConfidenceIndicatorTest {
 
         assertThat(positive.getCountOfUnstableBars()).isEqualTo(59);
         assertThat(positive.getValue(58).isNaN()).isTrue();
+        assertThat(positive.getValue(59).doubleValue()).isEqualTo(scan.getValue(59).confidence(LPPLSBubble.POSITIVE));
         assertThat(positive.getValue(61).doubleValue()).isEqualTo(scan.getValue(61).confidence(LPPLSBubble.POSITIVE))
                 .isGreaterThan(0.5);
         assertThat(negative.getValue(61).isZero()).isTrue();

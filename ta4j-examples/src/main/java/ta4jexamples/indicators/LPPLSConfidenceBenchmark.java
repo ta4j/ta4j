@@ -41,10 +41,14 @@ public class LPPLSConfidenceBenchmark {
      * @param args optional bar count and number of measured updates
      */
     public static void main(String[] args) {
-        int bars = args.length > 0 ? Integer.parseInt(args[0]) : 2000;
-        int updates = args.length > 1 ? Integer.parseInt(args[1]) : 20;
-        BarSeries series = randomWalk(bars);
+        int bars = args.length > 0 ? parsePositive(args[0], "bars") : 2000;
+        int updates = args.length > 1 ? parsePositive(args[1], "measuredUpdates") : 20;
         int warmUp = LPPLSConfidenceScanIndicator.LONG_MAX_WINDOW - 1;
+        if (bars < warmUp + 3 + updates) {
+            throw new IllegalArgumentException("bars must be at least " + (warmUp + 3 + updates)
+                    + " to warm up and measure " + updates + " updates");
+        }
+        BarSeries series = randomWalk(bars);
         int lastIndex = series.getEndIndex();
 
         // JIT warm-up on bars that are not measured.
@@ -53,8 +57,8 @@ public class LPPLSConfidenceBenchmark {
         }
 
         long totalNanos = 0;
-        LPPLSConfidence[] latest = null;
-        for (int i = 0; i < updates; i++) {
+        LPPLSConfidence[] latest = new LPPLSConfidence[0];
+        for (int i = updates - 1; i >= 0; i--) {
             long start = System.nanoTime();
             latest = update(series, lastIndex - i);
             totalNanos += System.nanoTime() - start;
@@ -67,6 +71,18 @@ public class LPPLSConfidenceBenchmark {
         LOG.info("Latest short scale: positive {}, negative {}; long scale: positive {}, negative {}",
                 latest[0].confidence(LPPLSBubble.POSITIVE), latest[0].confidence(LPPLSBubble.NEGATIVE),
                 latest[1].confidence(LPPLSBubble.POSITIVE), latest[1].confidence(LPPLSBubble.NEGATIVE));
+    }
+
+    private static int parsePositive(String text, String name) {
+        try {
+            int value = Integer.parseInt(text);
+            if (value < 1) {
+                throw new IllegalArgumentException(name + " must be positive: " + text);
+            }
+            return value;
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(name + " must be an integer: " + text, e);
+        }
     }
 
     private static LPPLSConfidence[] update(BarSeries series, int index) {

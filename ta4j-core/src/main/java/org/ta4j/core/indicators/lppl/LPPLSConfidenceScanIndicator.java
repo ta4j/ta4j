@@ -150,20 +150,21 @@ public final class LPPLSConfidenceScanIndicator extends CachedIndicator<LPPLSCon
     @Override
     protected LPPLSConfidence calculate(int index) {
         int startIndex = index - maxWindow + 1;
-        if (index < getCountOfUnstableBars() || startIndex < getBarSeries().getBeginIndex()) {
+        if (index < getCountOfUnstableBars()) {
             return LPPLSConfidence.undefined();
         }
-        double[] logPrices = centeredLogPrices(startIndex, index);
+        double[] logPrices = readLogPrices(startIndex, index);
         if (logPrices == null) {
             return LPPLSConfidence.undefined();
         }
-        int windowCount = 0;
+        int windowCount = windowCount();
         int positive = 0;
         int negative = 0;
-        double[] positiveOffsets = new double[windowCount()];
-        double[] negativeOffsets = new double[windowCount()];
-        for (int window = minWindow; window <= maxWindow; window += windowStep) {
-            windowCount++;
+        double[] positiveOffsets = new double[windowCount];
+        double[] negativeOffsets = new double[windowCount];
+        for (int ordinal = 0; ordinal < windowCount; ordinal++) {
+            // Derived from the ordinal so a large step cannot overflow the loop.
+            int window = minWindow + ordinal * windowStep;
             double[] windowPrices = Arrays.copyOfRange(logPrices, logPrices.length - window, logPrices.length);
             LPPLSCalibrator.Fit fit = LPPLSCalibrator.fit(windowPrices);
             if (fit == null) {
@@ -181,31 +182,82 @@ public final class LPPLSConfidenceScanIndicator extends CachedIndicator<LPPLSCon
     }
 
     /**
+     * Reads the largest window from one consistent snapshot of the series. When
+     * bars are pruned or history is revised during the read, the read is retried a
+     * bounded number of times; after that, or when a source value is transient, the
+     * result is marked transient so it is not cached.
+     *
+     * @return centered log prices, or {@code null} when no defined window exists
+     */
+    private double[] readLogPrices(int startIndex, int index) {
+        BarSeries series = getBarSeries();
+        for (int attempt = 0;; attempt++) {
+            if (seriesChangeRetriesExhausted(attempt)) {
+                return null;
+            }
+            int removedBarsCount = series.getRemovedBarsCount();
+            long barHistoryRevision = series.getBarHistoryRevision();
+            if (startIndex < series.getBeginIndex()) {
+                return null;
+            }
+            double[] logPrices;
+            try {
+                logPrices = centeredLogPrices(startIndex, index);
+            } catch (TransientValueException transientRead) {
+                markResultTransient();
+                return null;
+            }
+            if (series.getRemovedBarsCount() == removedBarsCount
+                    && series.getBarHistoryRevision() == barHistoryRevision) {
+                return logPrices;
+            }
+        }
+    }
+
+    /**
      * Reads the largest window as log prices centered on the current bar. The
      * centering keeps the least-squares system well conditioned for any price
      * level; it shifts only {@code A}. Prices convert to {@code double} after the
      * logarithm because the calibration is primitive-only.
      */
     private double[] centeredLogPrices(int startIndex, int index) {
-        Num reference = priceIndicator.getValue(index);
+        Num reference = readNonTransient(priceIndicator::getValue, index);
         if (!Num.isFinite(reference) || !reference.isPositive()) {
             return null;
         }
         double[] logPrices = new double[index - startIndex + 1];
         for (int i = startIndex; i <= index; i++) {
-            Num value = priceIndicator.getValue(i);
+            Num value = readNonTransient(priceIndicator::getValue, i);
             if (!Num.isFinite(value) || !value.isPositive()) {
                 return null;
             }
-            Num ratio = value.dividedBy(reference);
-            double logRatio = Num.isFinite(ratio) && ratio.isPositive() ? ratio.log().doubleValue()
-                    : value.log().minus(reference.log()).doubleValue();
+            double logRatio = logRatio(value, reference);
             if (!Double.isFinite(logRatio)) {
                 return null;
             }
             logPrices[i - startIndex] = logRatio;
         }
         return logPrices;
+    }
+
+    /**
+     * @return {@code ln(value / reference)}, or {@code NaN} when the active decimal
+     *         context cannot represent the ratio or its logarithm
+     */
+    private static double logRatio(Num value, Num reference) {
+        try {
+            Num ratio = value.dividedBy(reference);
+            if (Num.isFinite(ratio) && ratio.isPositive()) {
+                return ratio.log().doubleValue();
+            }
+        } catch (ArithmeticException unrepresentableRatio) {
+            // Fall through to the difference of logarithms.
+        }
+        try {
+            return value.log().minus(reference.log()).doubleValue();
+        } catch (ArithmeticException unrepresentableLog) {
+            return Double.NaN;
+        }
     }
 
     private static double proximity(double[] offsets, int count) {

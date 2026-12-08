@@ -39,7 +39,7 @@ public record LPPLSConfidence(int windowCount, int positiveQualified, int negati
      */
     public LPPLSConfidence {
         if (windowCount < 0 || positiveQualified < 0 || negativeQualified < 0
-                || positiveQualified + negativeQualified > windowCount) {
+                || (long) positiveQualified + negativeQualified > windowCount) {
             throw new IllegalArgumentException("qualified counts must be non-negative and at most windowCount");
         }
         validateProximity(positiveQualified, positiveTcProximity);

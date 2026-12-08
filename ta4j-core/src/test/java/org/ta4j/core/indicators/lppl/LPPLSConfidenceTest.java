@@ -24,6 +24,8 @@ class LPPLSConfidenceTest {
     @Test
     void rejectsInconsistentCounts() {
         assertThatThrownBy(() -> new LPPLSConfidence(2, 2, 1, 0.5, 0.5)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new LPPLSConfidence(1, Integer.MAX_VALUE, 1, 0.5, 0.5))
+                .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new LPPLSConfidence(2, 0, 0, 0.5, Double.NaN))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new LPPLSConfidence(2, 1, 0, 1.5, Double.NaN))
