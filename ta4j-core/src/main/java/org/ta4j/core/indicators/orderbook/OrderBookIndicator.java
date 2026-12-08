@@ -17,6 +17,7 @@ import org.ta4j.core.BarSeries;
 import org.ta4j.core.BaseOrderBook;
 import org.ta4j.core.OrderBook;
 import org.ta4j.core.indicators.AbstractIndicator;
+import org.ta4j.core.indicators.CachedIndicator;
 
 /**
  * L2 history joined to a bar timeline by availability time. Each lookup selects
@@ -33,6 +34,12 @@ import org.ta4j.core.indicators.AbstractIndicator;
  * observations select the same books. Appends are visible to every indicator
  * composed on this one, and observations that no retained bar can select any
  * longer are dropped as the series evicts bars.
+ *
+ * <p>
+ * A lookup at a boundary no observation has passed yet may still change with
+ * the next append, so it is marked transient (see {@link CachedIndicator}):
+ * cached indicators composed on this one recompute it instead of keeping a
+ * stale value. Settled lookups are final and cacheable.
  *
  * <p>
  * Storage is O(retained observations × retained depth); lookup uses O(log
@@ -162,7 +169,10 @@ public final class OrderBookIndicator extends AbstractIndicator<Optional<OrderBo
      *
      * <p>
      * Observations that no retained bar can select any longer, because a newer one
-     * is available at the series' first retained boundary, are dropped.
+     * is available at the earliest retained decision boundary, are dropped. They
+     * are not restored if the series is later cleared and restarted at an earlier
+     * time. With {@link BarTime#BEGIN} the earliest boundary is found by scanning
+     * the retained bars, because opening times need not increase.
      *
      * @param observation next observation; its availableTime must not precede the
      *                    previous observation's
@@ -175,8 +185,7 @@ public final class OrderBookIndicator extends AbstractIndicator<Optional<OrderBo
     public void addObservation(OrderBook observation) {
         Objects.requireNonNull(observation, "observation");
         BarSeries series = getBarSeries();
-        Instant firstBoundary = series
-                .withReadLock(() -> series.isEmpty() ? null : boundary(series.getBar(series.getBeginIndex())));
+        Instant firstBoundary = series.withReadLock(() -> earliestRetainedBoundary(series));
         lock.writeLock().lock();
         try {
             OrderBook previous = observations.isEmpty() ? null : observations.getLast();
@@ -190,8 +199,29 @@ public final class OrderBookIndicator extends AbstractIndicator<Optional<OrderBo
     }
 
     /**
-     * Drops observations superseded at the first retained boundary. Every retained
-     * bar's boundary is at or after it, so none can select them.
+     * Closing times strictly increase along a series, so the first retained bar has
+     * the earliest END boundary. Opening times need not, so BEGIN scans.
+     */
+    private Instant earliestRetainedBoundary(BarSeries series) {
+        if (series.isEmpty()) {
+            return null;
+        }
+        if (barTime == BarTime.END) {
+            return series.getBar(series.getBeginIndex()).getEndTime();
+        }
+        Instant earliest = null;
+        for (int index = series.getBeginIndex(); index <= series.getEndIndex(); index++) {
+            Instant begin = series.getBar(index).getBeginTime();
+            if (earliest == null || begin.isBefore(earliest)) {
+                earliest = begin;
+            }
+        }
+        return earliest;
+    }
+
+    /**
+     * Drops observations superseded at the earliest retained boundary. Every
+     * retained bar's boundary is at or after it, so none can select them.
      */
     private void evictUnreachable(Instant firstBoundary) {
         while (head + 1 < observations.size()
@@ -247,6 +277,11 @@ public final class OrderBookIndicator extends AbstractIndicator<Optional<OrderBo
                     low = middle + 1;
                 }
             }
+            if (low == observations.size()) {
+                // No observation after the boundary yet: a later append available at
+                // or before it would change this answer, so no cache may keep it.
+                Transience.mark();
+            }
             if (low == head) {
                 return Optional.empty();
             }
@@ -257,6 +292,21 @@ public final class OrderBookIndicator extends AbstractIndicator<Optional<OrderBo
         return Duration.between(selected.getMetadata().availableTime(), cutoff).compareTo(maximumAge) <= 0
                 ? Optional.of(selected)
                 : Optional.empty();
+    }
+
+    /**
+     * Gives this non-cached source access to {@link CachedIndicator}'s transient
+     * marking, so cached compositions recompute values a later append can change.
+     * Never instantiated.
+     */
+    private abstract static class Transience extends CachedIndicator<Object> {
+        private Transience(BarSeries series) {
+            super(series);
+        }
+
+        static void mark() {
+            markResultTransient();
+        }
     }
 
     /**

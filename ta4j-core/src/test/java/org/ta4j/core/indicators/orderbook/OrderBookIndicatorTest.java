@@ -314,4 +314,42 @@ class OrderBookIndicatorTest {
         }
         assertTrue(indicator.getValue(0).isPresent());
     }
+
+    @Test
+    void cachedCompositionRecomputesUntilAnAppendSettlesTheBoundary() {
+        BarSeries series = series(1, 2);
+        OrderBookIndicator books = new OrderBookIndicator(series, Duration.ofDays(1), BarTime.END);
+        SMAIndicator smoothed = new SMAIndicator(new OrderBookSpreadIndicator(books), 1);
+        assertTrue(smoothed.getValue(0).isNaN());
+        assertTrue(smoothed.getValue(1).isNaN());
+        books.addObservation(book(1, OrderBook.State.SYNCHRONIZED));
+        assertEquals(FACTORY.two(), smoothed.getValue(0));
+        assertEquals(FACTORY.two(), smoothed.getValue(1));
+        books.addObservation(book(2, OrderBook.State.UNSYNCHRONIZED));
+        assertEquals(FACTORY.two(), smoothed.getValue(0));
+        assertTrue(smoothed.getValue(1).isNaN());
+    }
+
+    @Test
+    void openingBoundaryRetentionKeepsBooksForEarlierOpeningsOfLaterBars() {
+        BarSeries series = new BaseBarSeriesBuilder().withNumFactory(FACTORY).build();
+        for (int[] bar : new int[][] { { 10, 20 }, { 0, 30 } }) {
+            series.barBuilder()
+                    .timePeriod(Duration.ofSeconds(bar[1] - bar[0]))
+                    .endTime(START.plusSeconds(bar[1]))
+                    .openPrice(100)
+                    .highPrice(100)
+                    .lowPrice(100)
+                    .closePrice(100)
+                    .volume(1)
+                    .add();
+        }
+        BaseOrderBook opening = book(0, OrderBook.State.SYNCHRONIZED);
+        BaseOrderBook first = book(10, OrderBook.State.SYNCHRONIZED);
+        OrderBookIndicator indicator = new OrderBookIndicator(series, List.of(opening, first), Duration.ofDays(1),
+                BarTime.BEGIN);
+        indicator.addObservation(book(20, OrderBook.State.SYNCHRONIZED));
+        assertSame(first, indicator.getValue(0).orElseThrow());
+        assertSame(opening, indicator.getValue(1).orElseThrow());
+    }
 }
