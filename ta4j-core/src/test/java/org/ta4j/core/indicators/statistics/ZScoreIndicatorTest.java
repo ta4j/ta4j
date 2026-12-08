@@ -4,6 +4,8 @@
 package org.ta4j.core.indicators.statistics;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.within;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.ta4j.core.TestUtils.assertNumEquals;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -14,6 +16,7 @@ import org.ta4j.core.indicators.AbstractIndicatorTest;
 import org.ta4j.core.indicators.helpers.ClosePriceIndicator;
 import org.ta4j.core.indicators.helpers.ConstantIndicator;
 import org.ta4j.core.indicators.helpers.DifferenceIndicator;
+import org.ta4j.core.indicators.helpers.LogReturnIndicator;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
 import org.ta4j.core.num.Num;
 import org.ta4j.core.num.NumFactory;
@@ -97,5 +100,36 @@ public class ZScoreIndicatorTest extends AbstractIndicatorTest<Indicator<Num>, N
         @SuppressWarnings("unchecked")
         Indicator<Num> restoredIndicator = (Indicator<Num>) restored;
         assertThat(restoredIndicator.getValue(1)).isEqualByComparingTo(zScore.getValue(1));
+    }
+
+    @Test
+    public void rollingZScoreUsesOnlyTheTrailingWindow() {
+        BarSeries data = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2, 3, 4, 10).build();
+        ZScoreIndicator zScore = ZScoreIndicator.ofRolling(new ClosePriceIndicator(data), 3);
+
+        assertThat(zScore.getValue(1).isNaN()).isTrue();
+        assertThat(zScore.getValue(2).doubleValue()).isCloseTo(1 / Math.sqrt(2.0 / 3), within(1e-9));
+        double mean = 17.0 / 3;
+        double deviation = Math.sqrt((Math.pow(3 - mean, 2) + Math.pow(4 - mean, 2) + Math.pow(10 - mean, 2)) / 3);
+        assertThat(zScore.getValue(4).doubleValue()).isCloseTo((10 - mean) / deviation, within(1e-9));
+    }
+
+    @Test
+    public void rollingZScoreStartsAfterTheSourceWarmUp() {
+        BarSeries data = new MockBarSeriesBuilder().withNumFactory(numFactory)
+                .withData(100, 101, 103, 102, 105, 104)
+                .build();
+        ZScoreIndicator zScore = ZScoreIndicator.ofRolling(new LogReturnIndicator(data), 3);
+
+        assertThat(zScore.getCountOfUnstableBars()).isEqualTo(3);
+        assertThat(zScore.getValue(2).isNaN()).isTrue();
+        assertThat(zScore.getValue(3).isNaN()).isFalse();
+        assertThat(zScore.getValue(5).isNaN()).isFalse();
+    }
+
+    @Test
+    public void rollingZScoreRejectsInvalidWindows() {
+        assertThrows(IllegalArgumentException.class,
+                () -> ZScoreIndicator.ofRolling(new ClosePriceIndicator(series), 1));
     }
 }
