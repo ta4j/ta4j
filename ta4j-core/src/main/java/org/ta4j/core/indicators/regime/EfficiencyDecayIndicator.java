@@ -91,7 +91,7 @@ public class EfficiencyDecayIndicator extends CachedIndicator<Num> {
             return NaN.NaN;
         }
         Num ratio = efficiencyRatio.getValue(index);
-        Num peak = peakEfficiency.getValue(index);
+        Num peak = peakEfficiency.getValue(index).abs();
         if (!Num.isFinite(ratio) || !Num.isFinite(peak) || !peak.isPositive()) {
             return NaN.NaN;
         }
@@ -117,7 +117,12 @@ public class EfficiencyDecayIndicator extends CachedIndicator<Num> {
      * @since 0.30.2
      */
     public Num peakEfficiencyRatio(int index) {
-        return peakEfficiency.getValue(index);
+        return peakEfficiency.getValue(index).abs();
+    }
+
+    @Override
+    protected boolean hasRecursiveDependencies() {
+        return true;
     }
 
     /**
@@ -188,21 +193,17 @@ public class EfficiencyDecayIndicator extends CachedIndicator<Num> {
             return Num.isFinite(ratio) ? ratio : NaN.NaN;
         }
 
-        private int direction(int index) {
-            Num signed = signedRatio(index);
-            if (!Num.isFinite(signed)) {
-                return 0;
-            }
-            return signed.isPositive() ? 1 : signed.isNegative() ? -1 : 0;
-        }
-
         @Override
         public int getCountOfUnstableBars() {
             return price.getCountOfUnstableBars() + barCount;
         }
     }
 
-    /** Running maximum of the efficiency ratio over the current trend run. */
+    /**
+     * Running maximum of the efficiency ratio over the current trend run, signed by
+     * the trend direction so the recurrence carries the direction with the peak
+     * instead of re-reading an earlier, possibly no longer computable, ratio.
+     */
     private static final class PeakEfficiency extends RecursiveCachedIndicator<Num> {
 
         private final EfficiencyRatio efficiencyRatio;
@@ -214,18 +215,19 @@ public class EfficiencyDecayIndicator extends CachedIndicator<Num> {
 
         @Override
         protected Num calculate(int index) {
-            int direction = efficiencyRatio.direction(index);
-            if (direction == 0) {
+            Num signed = efficiencyRatio.signedRatio(index);
+            if (!Num.isFinite(signed) || signed.isZero()) {
                 return NaN.NaN;
             }
-            Num ratio = efficiencyRatio.getValue(index);
             int previousIndex = index - 1;
-            if (previousIndex < getBarSeries().getBeginIndex()
-                    || efficiencyRatio.direction(previousIndex) != direction) {
-                return ratio;
+            if (previousIndex < getBarSeries().getBeginIndex()) {
+                return signed;
             }
             Num previousPeak = getValue(previousIndex);
-            return Num.isFinite(previousPeak) ? previousPeak.max(ratio) : ratio;
+            if (!Num.isFinite(previousPeak) || previousPeak.isPositive() != signed.isPositive()) {
+                return signed;
+            }
+            return signed.isPositive() ? previousPeak.max(signed) : previousPeak.min(signed);
         }
 
         @Override

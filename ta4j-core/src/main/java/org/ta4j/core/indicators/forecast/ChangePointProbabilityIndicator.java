@@ -3,6 +3,8 @@
  */
 package org.ta4j.core.indicators.forecast;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.TreeMap;
@@ -50,6 +52,14 @@ import org.ta4j.core.num.Num;
  * series it carries state computed from bars that were since removed; a replay
  * that needs removed bars restarts the filter at the first retained bar.
  *
+ * <p>
+ * The retained posteriors are tied to the series history revision. When a
+ * published bar change reaches an index the filter already consumed, the
+ * posteriors from that index onward are discarded and rebuilt from an earlier
+ * one. The posterior of the terminal bar is never retained, so updates to a
+ * forming bar replay at most one step. A replay during which the consumed
+ * history changed returns a transient {@code NaN} and keeps no state.
+ *
  * @see <a href="https://arxiv.org/abs/0710.3742">Adams and MacKay, Bayesian
  *      Online Changepoint Detection</a>
  * @since 0.30.2
@@ -82,6 +92,7 @@ public class ChangePointProbabilityIndicator extends CachedIndicator<Num> {
     private final transient TreeMap<Integer, ChangePointPosterior.Frame> checkpoints = new TreeMap<>();
     private transient int cursorIndex = -1;
     private transient ChangePointPosterior.Frame cursorFrame;
+    private transient long stateRevision = -1L;
 
     /**
      * Creates change-point probability of standardized close-price returns with
@@ -131,6 +142,11 @@ public class ChangePointProbabilityIndicator extends CachedIndicator<Num> {
             throw new IllegalArgumentException("maximumRunLength must be in [recentRunLength, "
                     + OnlineChangePointForecastStateIndicator.MAX_RUN_LENGTH + "]");
         }
+        try {
+            Math.addExact(observationIndicator.getCountOfUnstableBars(), MINIMUM_OBSERVATION_COUNT - 1);
+        } catch (ArithmeticException exception) {
+            throw new IllegalArgumentException("combined unstable bar count exceeds Integer.MAX_VALUE", exception);
+        }
         this.observationIndicator = observationIndicator;
         this.expectedRunLength = expectedRunLength;
         this.maximumRunLength = maximumRunLength;
@@ -157,56 +173,108 @@ public class ChangePointProbabilityIndicator extends CachedIndicator<Num> {
             probability += Math.exp(frame.logProbabilities[runLength]);
         }
         // The posterior lives in primitive log space; Num has no log-sum-exp.
-        Num value = getBarSeries().numFactory().numOf(Math.max(0d, Math.min(1d, probability)));
+        Num value;
+        try {
+            value = getBarSeries().numFactory().numOf(Math.max(0d, Math.min(1d, probability)));
+        } catch (ArithmeticException exception) {
+            // A factory whose rounding forbids inexact results cannot represent it.
+            return NaN.NaN;
+        }
         return Num.isFinite(value) ? value : NaN.NaN;
     }
 
     /**
-     * Rolls the filter forward to {@code index} from the cursor, the nearest usable
-     * checkpoint or the first retained bar.
+     * Rolls the filter forward to {@code index} from the newest usable retained
+     * posterior (the cursor or a checkpoint) or from the first retained bar.
      *
      * @return the posterior after {@code index}, or {@code null} when a transient
-     *         observation stopped the replay
+     *         observation or a concurrent history change stopped the replay
      */
     private ChangePointPosterior.Frame advanceTo(int index) {
-        int beginIndex = getBarSeries().getBeginIndex();
+        BarSeries series = getBarSeries();
+        BarSeries.BarSeriesChangeSnapshot snapshot = series.getBarSeriesChangeSnapshot(stateRevision);
+        discardChangedState(snapshot.earliestChangedIndex());
+        stateRevision = snapshot.revision();
+        int beginIndex = series.getBeginIndex();
         checkpoints.headMap(beginIndex - 1).clear();
-        ChangePointPosterior.Frame frame;
-        int from;
-        if (cursorFrame != null && cursorIndex < index && cursorIndex + 1 >= beginIndex) {
+        if (cursorFrame != null && cursorIndex + 1 < beginIndex) {
+            cursorFrame = null;
+            cursorIndex = -1;
+        }
+
+        ChangePointPosterior.Frame frame = ChangePointPosterior.Frame.unavailable();
+        int from = beginIndex;
+        Map.Entry<Integer, ChangePointPosterior.Frame> checkpoint = checkpoints.floorEntry(index - 1);
+        if (checkpoint != null) {
+            frame = checkpoint.getValue();
+            from = checkpoint.getKey() + 1;
+        }
+        if (cursorFrame != null && cursorIndex < index && cursorIndex + 1 >= from) {
             frame = cursorFrame;
             from = cursorIndex + 1;
-        } else {
-            Map.Entry<Integer, ChangePointPosterior.Frame> checkpoint = checkpoints.floorEntry(index - 1);
-            if (checkpoint != null) {
-                frame = checkpoint.getValue();
-                from = checkpoint.getKey() + 1;
-            } else {
+        }
+
+        int retainableEnd = snapshot.endIndex() - 1;
+        int sourceUnstableBars = observationIndicator.getCountOfUnstableBars();
+        List<Map.Entry<Integer, ChangePointPosterior.Frame>> newCheckpoints = new ArrayList<>();
+        int newCursorIndex = -1;
+        ChangePointPosterior.Frame newCursorFrame = null;
+        for (int step = from; step <= index; step++) {
+            if (!frame.isAvailable() && step - beginIndex < sourceUnstableBars) {
+                // A new seed waits for the source warm-up without reading it.
                 frame = ChangePointPosterior.Frame.unavailable();
-                from = beginIndex;
+            } else {
+                Num value;
+                try {
+                    value = readNonTransient(observationIndicator::getValue, step);
+                } catch (TransientValueException exception) {
+                    return null;
+                }
+                double observation = ChangePointPosterior.finitePrimitive(value);
+                frame = Double.isFinite(observation)
+                        ? posterior.advance(frame.isAvailable() ? frame : posterior.initial(), observation)
+                        : ChangePointPosterior.Frame.unavailable();
+            }
+            if (step <= retainableEnd) {
+                if (step % CHECKPOINT_INTERVAL == 0) {
+                    newCheckpoints.add(Map.entry(step, frame));
+                }
+                newCursorIndex = step;
+                newCursorFrame = frame;
+            }
+            if (step == index) {
+                break;
             }
         }
-        int sourceUnstableBars = observationIndicator.getCountOfUnstableBars();
-        for (int step = from; step <= index; step++) {
-            Num value;
-            try {
-                value = readNonTransient(observationIndicator::getValue, step);
-            } catch (TransientValueException exception) {
+
+        if (snapshot.revision() >= 0L) {
+            int changed = series.getBarSeriesChangeSnapshot(snapshot.revision()).earliestChangedIndex();
+            if (changed >= 0 && changed <= index) {
                 return null;
             }
-            double observation = ChangePointPosterior.finitePrimitive(value);
-            if (step - beginIndex < sourceUnstableBars || !Double.isFinite(observation)) {
-                frame = ChangePointPosterior.Frame.unavailable();
-            } else {
-                frame = posterior.advance(frame.isAvailable() ? frame : posterior.initial(), observation);
-            }
-            if (step % CHECKPOINT_INTERVAL == 0) {
-                checkpoints.put(step, frame);
-            }
-            cursorIndex = step;
-            cursorFrame = frame;
+        }
+        for (Map.Entry<Integer, ChangePointPosterior.Frame> entry : newCheckpoints) {
+            checkpoints.put(entry.getKey(), entry.getValue());
+        }
+        if (newCursorFrame != null && (cursorFrame == null || newCursorIndex > cursorIndex)) {
+            cursorIndex = newCursorIndex;
+            cursorFrame = newCursorFrame;
         }
         return frame;
+    }
+
+    /**
+     * Drops retained posteriors that consumed history changed at or after an index.
+     */
+    private void discardChangedState(int earliestChangedIndex) {
+        if (earliestChangedIndex < 0) {
+            return;
+        }
+        checkpoints.tailMap(earliestChangedIndex, true).clear();
+        if (cursorFrame != null && cursorIndex >= earliestChangedIndex) {
+            cursorFrame = null;
+            cursorIndex = -1;
+        }
     }
 
     @Override

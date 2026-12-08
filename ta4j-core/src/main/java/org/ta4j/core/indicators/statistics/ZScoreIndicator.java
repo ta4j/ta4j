@@ -97,10 +97,11 @@ public class ZScoreIndicator extends CachedIndicator<Num> {
         }
         Num deviation = deviationIndicator.getValue(index);
         Num standardDeviation = standardDeviationIndicator.getValue(index);
-        if (Num.isNaNOrNull(deviation) || Num.isNaNOrNull(standardDeviation) || standardDeviation.isZero()) {
+        if (!Num.isFinite(deviation) || !Num.isFinite(standardDeviation) || standardDeviation.isZero()) {
             return NaN.NaN;
         }
-        return deviation.dividedBy(standardDeviation);
+        Num score = deviation.dividedBy(standardDeviation);
+        return Num.isFinite(score) ? score : NaN.NaN;
     }
 
     /**

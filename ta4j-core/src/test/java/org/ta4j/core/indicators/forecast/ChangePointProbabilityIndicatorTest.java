@@ -7,15 +7,22 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.within;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import java.math.MathContext;
+import java.math.RoundingMode;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import java.util.Random;
 
 import org.junit.jupiter.api.Test;
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.Indicator;
 import org.ta4j.core.indicators.IndicatorSerializationRoundTripTestSupport;
+import org.ta4j.core.indicators.helpers.ClosePriceIndicator;
 import org.ta4j.core.indicators.helpers.FixedNumIndicator;
 import org.ta4j.core.indicators.regime.StandardizedReturnIndicator;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
+import org.ta4j.core.num.DecimalNumFactory;
 import org.ta4j.core.num.DoubleNumFactory;
 import org.ta4j.core.num.Num;
 
@@ -166,6 +173,8 @@ public class ChangePointProbabilityIndicatorTest {
         assertThrows(IllegalArgumentException.class,
                 () -> new ChangePointProbabilityIndicator(observations, 100, 10_001, 10));
         assertThrows(NullPointerException.class, () -> new ChangePointProbabilityIndicator((Indicator<Num>) null));
+        WarmUpClose endless = new WarmUpClose(series, Integer.MAX_VALUE);
+        assertThrows(IllegalArgumentException.class, () -> new ChangePointProbabilityIndicator(endless));
     }
 
     @Test
@@ -178,6 +187,131 @@ public class ChangePointProbabilityIndicatorTest {
         assertThat(probability.getExpectedRunLength()).isEqualTo(50d);
         assertThat(probability.getMaximumRunLength()).isEqualTo(200);
         assertThat(probability.getRecentRunLength()).isEqualTo(5);
+    }
+
+    /**
+     * Close prices {@code 100 + observation}, so observations can be edited in
+     * place.
+     */
+    private static BarSeries closesOf(double[] observations) {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(DoubleNumFactory.getInstance()).build();
+        for (double observation : observations) {
+            series.barBuilder().closePrice(100 + observation).add();
+        }
+        return series;
+    }
+
+    /** Close prices that report a fixed warm-up and record every index read. */
+    private static final class WarmUpClose extends ClosePriceIndicator {
+
+        private final int unstableBars;
+        private final transient List<Integer> reads = new ArrayList<>();
+
+        private WarmUpClose(BarSeries series, int unstableBars) {
+            super(series);
+            this.unstableBars = unstableBars;
+        }
+
+        @Override
+        public Num getValue(int index) {
+            reads.add(index);
+            return super.getValue(index);
+        }
+
+        @Override
+        public int getCountOfUnstableBars() {
+            return unstableBars;
+        }
+    }
+
+    @Test
+    public void replayDoesNotReadTheSourceBeforeItsWarmUpEnds() {
+        BarSeries series = closesOf(gaussian(37L, 80, 0, 1));
+        WarmUpClose source = new WarmUpClose(series, 30);
+        ChangePointProbabilityIndicator probability = new ChangePointProbabilityIndicator(source);
+
+        assertThat(probability.getValue(48).isNaN()).isTrue();
+        assertThat(probability.getValue(49).isNaN()).isFalse();
+        assertThat(probability.getValue(79).isNaN()).isFalse();
+        assertThat(source.reads).isNotEmpty().allSatisfy(index -> assertThat(index).isGreaterThanOrEqualTo(30));
+    }
+
+    @Test
+    public void editingAConsumedBarRebuildsThePosteriorFromThatBar() {
+        double[] observations = gaussian(41L, BAR_COUNT, 0, 1);
+        BarSeries series = closesOf(observations);
+        ChangePointProbabilityIndicator probability = new ChangePointProbabilityIndicator(
+                new ClosePriceIndicator(series), 50d, 100, 5);
+        for (int i = 0; i < BAR_COUNT; i++) {
+            probability.getValue(i);
+        }
+
+        // Bar 300 lies between the checkpoints at 256 and 512 and was consumed by
+        // both the cursor and the checkpoint at 512.
+        series.getBar(300).addPrice(series.numFactory().numOf(130));
+        series.barBuilder().closePrice(100.5).add();
+
+        ChangePointProbabilityIndicator fresh = new ChangePointProbabilityIndicator(new ClosePriceIndicator(series),
+                50d, 100, 5);
+        for (int index : new int[] { BAR_COUNT, 299, 300, 301, 400, 512, 513, BAR_COUNT - 1 }) {
+            assertSameValue(index, fresh.getValue(index), probability.getValue(index));
+        }
+    }
+
+    @Test
+    public void historicalReadKeepsTheNewerContinuationPosterior() {
+        double[] observations = gaussian(43L, 31, 0, 1);
+        BarSeries series = closesOf(Arrays.copyOf(observations, 30));
+        ChangePointProbabilityIndicator probability = new ChangePointProbabilityIndicator(
+                new ClosePriceIndicator(series));
+        assertThat(probability.getValue(29).isNaN()).isFalse();
+
+        series.setMaximumBarCount(10);
+        probability.getValue(23);
+        series.barBuilder().closePrice(100 + observations[30]).add();
+
+        ChangePointProbabilityIndicator unbounded = probabilityOf(observationsPlus100(observations));
+        assertSameValue(30, unbounded.getValue(30), probability.getValue(30));
+    }
+
+    @Test
+    public void smallCapacityContinuesThePosteriorAcrossHeadAdvances() {
+        double[] observations = gaussian(47L, 60, 0, 1);
+        ChangePointProbabilityIndicator unbounded = new ChangePointProbabilityIndicator(
+                new WarmUpClose(closesOf(observations), 2));
+
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(DoubleNumFactory.getInstance()).build();
+        ChangePointProbabilityIndicator bounded = new ChangePointProbabilityIndicator(new WarmUpClose(series, 2));
+        for (int i = 0; i < observations.length; i++) {
+            series.barBuilder().closePrice(100 + observations[i]).add();
+            if (i == 25) {
+                series.setMaximumBarCount(2);
+            }
+            assertSameValue(i, unbounded.getValue(i), bounded.getValue(i));
+        }
+        assertThat(bounded.getValue(observations.length - 1).isNaN()).isFalse();
+    }
+
+    @Test
+    public void unrepresentableProbabilityIsUndefined() {
+        BarSeries series = new MockBarSeriesBuilder()
+                .withNumFactory(DecimalNumFactory.getInstance(new MathContext(1, RoundingMode.UNNECESSARY)))
+                .withData(new double[30])
+                .build();
+        double[] ones = new double[30];
+        Arrays.fill(ones, 1d);
+        ChangePointProbabilityIndicator probability = new ChangePointProbabilityIndicator(
+                new FixedNumIndicator(series, ones), 3d, 10, 1);
+
+        assertThat(probability.getValue(29).isNaN()).isTrue();
+    }
+
+    private static double[] observationsPlus100(double[] observations) {
+        double[] shifted = new double[observations.length];
+        for (int i = 0; i < observations.length; i++) {
+            shifted[i] = 100 + observations[i];
+        }
+        return shifted;
     }
 
     private static void assertSameValue(int index, Num expected, Num actual) {

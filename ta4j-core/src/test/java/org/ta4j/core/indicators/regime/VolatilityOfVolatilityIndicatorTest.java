@@ -12,6 +12,7 @@ import org.ta4j.core.BarSeries;
 import org.ta4j.core.indicators.IndicatorSerializationRoundTripTestSupport;
 import org.ta4j.core.indicators.helpers.ClosePriceIndicator;
 import org.ta4j.core.num.DoubleNumFactory;
+import org.ta4j.core.num.Num;
 
 public class VolatilityOfVolatilityIndicatorTest {
 
@@ -26,7 +27,9 @@ public class VolatilityOfVolatilityIndicatorTest {
         assertThat(volOfVol.getValue(68).isNaN()).isTrue();
         assertClose(0, volOfVol.getValue(69), 1e-9);
         assertClose(0, volOfVol.getValue(80), 1e-9);
-        assertThat(volOfVol.getValue(85).doubleValue()).isGreaterThan(0.001);
+        Num transition = volOfVol.getValue(85);
+        assertThat(Num.isFinite(transition)).isTrue();
+        assertThat(transition.doubleValue()).isGreaterThan(0.001);
     }
 
     @Test

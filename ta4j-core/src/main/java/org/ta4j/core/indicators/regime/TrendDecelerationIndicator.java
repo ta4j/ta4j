@@ -30,8 +30,9 @@ import org.ta4j.core.num.Num;
  * values mean it is steepening. Log prices keep the value comparable across
  * assets and price levels (units: log return per bar, per bar). The default
  * window is 20 bars. Values are {@code NaN} during warm-up ({@code 2 * (n - 1)}
- * bars), on a flat slope and on non-positive prices. Each bar costs O(1) for
- * sequential reads.
+ * bars), on a flat slope and on non-positive prices. Sequential reads cost O(1)
+ * per bar where {@link SimpleLinearRegressionIndicator} can use its rolling
+ * path (typical windows and precisions); otherwise a bar costs O(n).
  *
  * @since 0.30.2
  */

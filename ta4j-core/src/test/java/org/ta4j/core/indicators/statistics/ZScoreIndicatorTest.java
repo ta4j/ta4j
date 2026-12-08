@@ -16,8 +16,10 @@ import org.ta4j.core.indicators.AbstractIndicatorTest;
 import org.ta4j.core.indicators.helpers.ClosePriceIndicator;
 import org.ta4j.core.indicators.helpers.ConstantIndicator;
 import org.ta4j.core.indicators.helpers.DifferenceIndicator;
+import org.ta4j.core.indicators.helpers.FixedNumIndicator;
 import org.ta4j.core.indicators.helpers.LogReturnIndicator;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
+import org.ta4j.core.num.DoubleNumFactory;
 import org.ta4j.core.num.Num;
 import org.ta4j.core.num.NumFactory;
 
@@ -125,6 +127,18 @@ public class ZScoreIndicatorTest extends AbstractIndicatorTest<Indicator<Num>, N
         assertThat(zScore.getValue(2).isNaN()).isTrue();
         assertThat(zScore.getValue(3).isNaN()).isFalse();
         assertThat(zScore.getValue(5).isNaN()).isFalse();
+    }
+
+    @Test
+    public void rollingZScoreIsUndefinedWhenTheDeviationOverflows() {
+        BarSeries data = new MockBarSeriesBuilder().withNumFactory(DoubleNumFactory.getInstance())
+                .withData(1, 1)
+                .build();
+        ZScoreIndicator overflowing = ZScoreIndicator.ofRolling(new FixedNumIndicator(data, -1e200, 1e200), 2);
+        ZScoreIndicator ordinary = ZScoreIndicator.ofRolling(new FixedNumIndicator(data, -1, 1), 2);
+
+        assertThat(overflowing.getValue(1).isNaN()).isTrue();
+        assertThat(ordinary.getValue(1).doubleValue()).isCloseTo(1, within(1e-12));
     }
 
     @Test

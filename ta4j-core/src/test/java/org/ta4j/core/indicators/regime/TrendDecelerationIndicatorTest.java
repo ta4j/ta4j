@@ -57,6 +57,25 @@ public class TrendDecelerationIndicatorTest {
     }
 
     @Test
+    public void undefinedPriceIsNaNWhileInAWindowThenRecovers() {
+        double[] closes = new double[30];
+        for (int i = 0; i < closes.length; i++) {
+            closes[i] = 100 * Math.exp(0.01 * i);
+        }
+        closes[12] = Double.NaN;
+        BarSeries series = RegimeTestSeries.fromCloses(DoubleNumFactory.getInstance(), closes);
+        TrendDecelerationIndicator deceleration = new TrendDecelerationIndicator(new ClosePriceIndicator(series),
+                BAR_COUNT);
+
+        assertClose(0, deceleration.getValue(11), 1e-9);
+        for (int i = 12; i <= 20; i++) {
+            assertThat(deceleration.getValue(i).isNaN()).as("NaN at %s", i).isTrue();
+        }
+        assertClose(0, deceleration.getValue(21), 1e-9);
+        assertClose(0.01, deceleration.slope(21), 1e-9);
+    }
+
+    @Test
     public void rejectsInvalidConfiguration() {
         BarSeries series = RegimeTestSeries.fromLogPrices(DoubleNumFactory.getInstance(), new double[] { 0, 0 });
         assertThrows(IllegalArgumentException.class,

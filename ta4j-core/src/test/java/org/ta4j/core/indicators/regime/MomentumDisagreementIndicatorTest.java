@@ -84,6 +84,29 @@ public class MomentumDisagreementIndicatorTest extends AbstractIndicatorTest<Mom
     }
 
     @Test
+    public void undefinedPriceIsNaNWhileInAWindowThenRecovers() {
+        double[] closes = new double[30];
+        for (int i = 0; i < closes.length; i++) {
+            closes[i] = 100 * Math.exp(0.01 * i);
+        }
+        closes[12] = Double.NaN;
+        BarSeries series = RegimeTestSeries.fromCloses(numFactory, closes);
+        MomentumDisagreementIndicator disagreement = new MomentumDisagreementIndicator(new ClosePriceIndicator(series),
+                10, 3);
+
+        // Returns read only window endpoints; the fast volatility reads every return.
+        assertClose(0, disagreement.getValue(11), 1e-12);
+        for (int i = 12; i <= 15; i++) {
+            assertThat(disagreement.getValue(i).isNaN()).as("NaN at %s", i).isTrue();
+        }
+        assertClose(0, disagreement.getValue(16), 1e-12);
+        assertClose(0, disagreement.getValue(21), 1e-12);
+        assertThat(disagreement.getValue(22).isNaN()).isTrue();
+        assertClose(0, disagreement.getValue(23), 1e-12);
+        assertClose(0, disagreement.getValue(29), 1e-12);
+    }
+
+    @Test
     public void rejectsInvalidConfiguration() {
         BarSeries series = RegimeTestSeries.fromLogPrices(numFactory, new double[] { 0, 0 });
         ClosePriceIndicator close = new ClosePriceIndicator(series);

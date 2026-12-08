@@ -68,6 +68,55 @@ public class EfficiencyDecayIndicatorTest extends AbstractIndicatorTest<Efficien
     }
 
     @Test
+    public void undefinedPriceIsNaNWhileInTheWindowAndThePeakRestartsAfterIt() {
+        // Clean +1 uptrend to bar 19, an undefined bar 20, then +1/-0.5 chop.
+        double[] closes = new double[36];
+        closes[0] = 100;
+        for (int i = 1; i < 20; i++) {
+            closes[i] = closes[i - 1] + 1;
+        }
+        closes[20] = Double.NaN;
+        closes[21] = 121;
+        for (int i = 22; i < closes.length; i++) {
+            closes[i] = closes[i - 1] + (i % 2 == 0 ? 1 : -0.5);
+        }
+        BarSeries series = RegimeTestSeries.fromCloses(numFactory, closes);
+        EfficiencyDecayIndicator decay = new EfficiencyDecayIndicator(new ClosePriceIndicator(series), 5);
+
+        assertClose(0, decay.getValue(19), 1e-12);
+        for (int i = 20; i <= 25; i++) {
+            assertThat(decay.getValue(i).isNaN()).as("NaN at %s", i).isTrue();
+        }
+        // Bar 26 window moves: +1 -0.5 +1 -0.5 +1 -> ER = 0.5. The pre-gap peak of 1
+        // is forgotten, so the new run starts at its own peak.
+        assertClose(0.5, decay.peakEfficiencyRatio(26), 1e-12);
+        assertClose(0, decay.getValue(26), 1e-12);
+        // Bar 27 window moves: -0.5 +1 -0.5 +1 -0.5 -> ER = 1/7 against a 0.5 peak.
+        assertClose(1 - 2.0 / 7, decay.getValue(27), 1e-12);
+    }
+
+    @Test
+    public void boundedSeriesCarriesThePeakAcrossHeadAdvances() {
+        double[] closes = trendChopReversal();
+        BarSeries unboundedSeries = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(closes).build();
+        EfficiencyDecayIndicator unbounded = new EfficiencyDecayIndicator(new ClosePriceIndicator(unboundedSeries), 5);
+
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).build();
+        series.setMaximumBarCount(6);
+        EfficiencyDecayIndicator bounded = new EfficiencyDecayIndicator(new ClosePriceIndicator(series), 5);
+        for (int i = 0; i < closes.length; i++) {
+            series.barBuilder().closePrice(closes[i]).add();
+            Num expected = unbounded.getValue(i);
+            Num actual = bounded.getValue(i);
+            if (expected.isNaN()) {
+                assertThat(actual.isNaN()).as("NaN at %s", i).isTrue();
+            } else {
+                assertClose(expected.doubleValue(), actual, 1e-12);
+            }
+        }
+    }
+
+    @Test
     public void appendingBarsNeverChangesPastValues() {
         double[] logPrices = RegimeTestSeries.cumulate(RegimeTestSeries.gaussianReturns(17L, 120, 0.01));
         RegimeTestSeries.assertNoLookAhead(logPrices, 70,

@@ -28,8 +28,9 @@ import org.ta4j.core.num.Num;
  * them a scale-free input for change-point models such as
  * {@link org.ta4j.core.indicators.forecast.ChangePointProbabilityIndicator}.
  * The default window is 60 bars. Values are {@code NaN} during warm-up
- * ({@code volatilityBarCount + 1} bars) and when the return or the volatility
- * is undefined or zero. Each bar costs O(1) for sequential reads.
+ * ({@code volatilityBarCount + 1} bars), when the return is undefined, and when
+ * the preceding volatility is undefined or zero. An unchanged price with
+ * positive preceding volatility is a valid zero.
  *
  * @since 0.30.2
  */

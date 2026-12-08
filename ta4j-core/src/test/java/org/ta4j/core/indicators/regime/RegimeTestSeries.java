@@ -14,6 +14,7 @@ import org.ta4j.core.BarSeries;
 import org.ta4j.core.Indicator;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
 import org.ta4j.core.num.DoubleNumFactory;
+import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.Num;
 import org.ta4j.core.num.NumFactory;
 
@@ -30,6 +31,17 @@ final class RegimeTestSeries {
         BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).build();
         for (double logPrice : logPrices) {
             series.barBuilder().closePrice(Math.exp(logPrice)).add();
+        }
+        return series;
+    }
+
+    /**
+     * Close prices as given; a {@code Double.NaN} entry becomes an undefined close.
+     */
+    static BarSeries fromCloses(NumFactory numFactory, double[] closes) {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).build();
+        for (double close : closes) {
+            series.barBuilder().closePrice(Double.isNaN(close) ? NaN.NaN : numFactory.numOf(close)).add();
         }
         return series;
     }

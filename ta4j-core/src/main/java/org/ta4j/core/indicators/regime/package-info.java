@@ -6,11 +6,13 @@
  * whether the current trend regime is ending.
  *
  * <p>
- * Each indicator uses only closed bars up to the evaluated index, so its value
- * at index {@code i} is available for decisions on bar {@code i + 1}. Bar
- * counts are timeframe-agnostic: the defaults follow the daily-bar literature,
- * and callers on intraday bars scale them (for example, multiply day counts by
- * 24 for continuously traded 1h crypto bars).
+ * Each indicator reads only bars up to the evaluated index, never later ones,
+ * and does not itself check that the bar at that index has closed: a forming
+ * terminal bar is read at its current state. Callers should evaluate index
+ * {@code i} once bar {@code i} has closed and use the value for decisions on
+ * bar {@code i + 1}. Bar counts are timeframe-agnostic: the defaults follow the
+ * daily-bar literature, and callers on intraday bars scale them (for example,
+ * multiply day counts by 24 for continuously traded 1h crypto bars).
  *
  * <ul>
  * <li>{@link org.ta4j.core.indicators.regime.MomentumDisagreementIndicator}:
