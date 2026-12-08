@@ -17,7 +17,6 @@ import org.ta4j.core.BarSeries;
 import org.ta4j.core.BaseOrderBook;
 import org.ta4j.core.OrderBook;
 import org.ta4j.core.indicators.AbstractIndicator;
-import org.ta4j.core.indicators.CachedIndicator;
 
 /**
  * L2 history joined to a bar timeline by availability time. Each lookup selects
@@ -31,23 +30,24 @@ import org.ta4j.core.indicators.CachedIndicator;
  * example from an exchange L2 feed maintained with
  * {@link org.ta4j.core.BaseOrderBookBuilder}. Both paths apply the same
  * validation and lookup, so a live run and a replay of its recorded
- * observations select the same books. Appends are visible to every indicator
- * composed on this one, and observations that no retained bar can select any
- * longer are dropped as the series evicts bars.
+ * observations select the same books.
  *
  * <p>
- * A lookup at a boundary no observation has passed yet may still change with
- * the next append, so it is marked transient (see {@link CachedIndicator}):
- * cached indicators composed on this one recompute it instead of keeping a
- * stale value. Settled lookups are final and cacheable.
+ * Like a bar, an observation must be in place before the bar it serves is
+ * evaluated: append the book available at a bar's boundary, then evaluate that
+ * bar. A lookup always reads the current history, but cached indicators
+ * composed on this one keep a value computed before a later append, as they do
+ * for any source.
  *
  * <p>
  * Storage is O(retained observations × retained depth); lookup uses O(log
  * observations) comparisons. Append at the cadence lookups need (for example
- * one snapshot per bar boundary), not per exchange update: observations newer
- * than the last bar's boundary are kept until a bar can select or pass them.
- * Bar boundaries are read on every call. Configuration JSON/expression
- * reconstruction cannot bind this external dataset.
+ * one snapshot per bar boundary), not per exchange update. Nothing is dropped
+ * automatically, because a replaced or later bar may move its boundary
+ * backwards; a live feed that knows its boundaries only move forward bounds
+ * memory with {@link #discardObservationsBefore(Instant)}. Bar boundaries are
+ * read on every call. Configuration JSON/expression reconstruction cannot bind
+ * this external dataset.
  *
  * @since 0.28.1
  */
@@ -77,7 +77,6 @@ public final class OrderBookIndicator extends AbstractIndicator<Optional<OrderBo
     private final List<OrderBook> observations;
     private final Duration maximumAge;
     private final BarTime barTime;
-    private int head;
 
     /**
      * Starts an empty live history for one market, grown with
@@ -167,13 +166,6 @@ public final class OrderBookIndicator extends AbstractIndicator<Optional<OrderBo
      * exactly as a constructor history entry and becomes visible to the next
      * lookup. Safe to call from a feed thread while other threads read values.
      *
-     * <p>
-     * Observations that no retained bar can select any longer, because a newer one
-     * is available at the earliest retained decision boundary, are dropped. They
-     * are not restored if the series is later cleared and restarted at an earlier
-     * time. With {@link BarTime#BEGIN} the earliest boundary is found by scanning
-     * the retained bars, because opening times need not increase.
-     *
      * @param observation next observation; its availableTime must not precede the
      *                    previous observation's
      * @throws NullPointerException     if observation is null
@@ -184,53 +176,41 @@ public final class OrderBookIndicator extends AbstractIndicator<Optional<OrderBo
      */
     public void addObservation(OrderBook observation) {
         Objects.requireNonNull(observation, "observation");
-        BarSeries series = getBarSeries();
-        Instant firstBoundary = series.withReadLock(() -> earliestRetainedBoundary(series));
         lock.writeLock().lock();
         try {
             OrderBook previous = observations.isEmpty() ? null : observations.getLast();
-            observations.add(validated(series, previous, observation));
-            if (firstBoundary != null) {
-                evictUnreachable(firstBoundary);
-            }
+            observations.add(validated(getBarSeries(), previous, observation));
         } finally {
             lock.writeLock().unlock();
         }
     }
 
     /**
-     * Closing times strictly increase along a series, so the first retained bar has
-     * the earliest END boundary. Opening times need not, so BEGIN scans.
+     * Drops observations that no lookup at {@code boundary} or later can select:
+     * every observation before the newest one available at or before it. Lookups at
+     * boundaries at or after {@code boundary} are unchanged; earlier ones may
+     * become empty. A live feed calls this with the earliest boundary it will still
+     * evaluate, for example the first retained bar's closing time when bars only
+     * close forward.
+     *
+     * @param boundary earliest decision boundary later lookups use
+     * @return number of observations dropped
+     * @throws NullPointerException if boundary is null
+     * @since 0.30.2
      */
-    private Instant earliestRetainedBoundary(BarSeries series) {
-        if (series.isEmpty()) {
-            return null;
-        }
-        if (barTime == BarTime.END) {
-            return series.getBar(series.getBeginIndex()).getEndTime();
-        }
-        Instant earliest = null;
-        for (int index = series.getBeginIndex(); index <= series.getEndIndex(); index++) {
-            Instant begin = series.getBar(index).getBeginTime();
-            if (earliest == null || begin.isBefore(earliest)) {
-                earliest = begin;
+    public int discardObservationsBefore(Instant boundary) {
+        Objects.requireNonNull(boundary, "boundary");
+        lock.writeLock().lock();
+        try {
+            int keepFrom = 0;
+            while (keepFrom + 1 < observations.size()
+                    && !observations.get(keepFrom + 1).getMetadata().availableTime().isAfter(boundary)) {
+                keepFrom++;
             }
-        }
-        return earliest;
-    }
-
-    /**
-     * Drops observations superseded at the earliest retained boundary. Every
-     * retained bar's boundary is at or after it, so none can select them.
-     */
-    private void evictUnreachable(Instant firstBoundary) {
-        while (head + 1 < observations.size()
-                && !observations.get(head + 1).getMetadata().availableTime().isAfter(firstBoundary)) {
-            head++;
-        }
-        if (head > 0 && head >= observations.size() / 2) {
-            observations.subList(0, head).clear();
-            head = 0;
+            observations.subList(0, keepFrom).clear();
+            return keepFrom;
+        } finally {
+            lock.writeLock().unlock();
         }
     }
 
@@ -243,8 +223,7 @@ public final class OrderBookIndicator extends AbstractIndicator<Optional<OrderBo
      * retained range and decision boundary are captured in one series read scope,
      * so concurrent eviction cannot substitute a later bar's timestamp. Evicted
      * indices are empty rather than re-anchored, which would read a later bar's
-     * time. An empty search is confirmed against a freshly captured boundary, so a
-     * bar replaced during the lookup is searched again at its new boundary.
+     * time.
      *
      * @throws IndexOutOfBoundsException for a negative index or one beyond the
      *                                   series end
@@ -253,52 +232,7 @@ public final class OrderBookIndicator extends AbstractIndicator<Optional<OrderBo
     @Override
     public Optional<OrderBook> getValue(int index) {
         BarSeries series = getBarSeries();
-        Instant cutoff = boundaryAt(series, index);
-        while (cutoff != null) {
-            OrderBook selected;
-            lock.readLock().lock();
-            try {
-                int low = head;
-                int high = observations.size();
-                while (low < high) {
-                    int middle = low + (high - low) / 2;
-                    if (observations.get(middle).getMetadata().availableTime().isAfter(cutoff)) {
-                        high = middle;
-                    } else {
-                        low = middle + 1;
-                    }
-                }
-                if (low == observations.size()) {
-                    // No observation after the boundary yet: a later append available at
-                    // or before it would change this answer, so no cache may keep it.
-                    Transience.mark();
-                }
-                selected = low == head ? null : observations.get(low - 1);
-            } finally {
-                lock.readLock().unlock();
-            }
-            if (selected != null) {
-                return Duration.between(selected.getMetadata().availableTime(), cutoff).compareTo(maximumAge) <= 0
-                        ? Optional.of(selected)
-                        : Optional.empty();
-            }
-            // Empty may come from a replaced bar whose new boundary pruned the books the
-            // captured one needed; only an unchanged boundary makes it a real answer.
-            Instant current = boundaryAt(series, index);
-            if (cutoff.equals(current)) {
-                return Optional.empty();
-            }
-            cutoff = current;
-        }
-        return Optional.empty();
-    }
-
-    /**
-     * Captures the retained range check and decision boundary in one series read
-     * scope.
-     */
-    private Instant boundaryAt(BarSeries series, int index) {
-        return series.withReadLock(() -> {
+        Instant cutoff = series.withReadLock(() -> {
             if (index < 0 || index > series.getEndIndex()) {
                 throw new IndexOutOfBoundsException("bar index outside series range: " + index);
             }
@@ -307,21 +241,32 @@ public final class OrderBookIndicator extends AbstractIndicator<Optional<OrderBo
             }
             return boundary(series.getBar(index));
         });
-    }
-
-    /**
-     * Gives this non-cached source access to {@link CachedIndicator}'s transient
-     * marking, so cached compositions recompute values a later append can change.
-     * Never instantiated.
-     */
-    private abstract static class Transience extends CachedIndicator<Object> {
-        private Transience(BarSeries series) {
-            super(series);
+        if (cutoff == null) {
+            return Optional.empty();
         }
-
-        static void mark() {
-            markResultTransient();
+        OrderBook selected;
+        lock.readLock().lock();
+        try {
+            int low = 0;
+            int high = observations.size();
+            while (low < high) {
+                int middle = low + (high - low) / 2;
+                if (observations.get(middle).getMetadata().availableTime().isAfter(cutoff)) {
+                    high = middle;
+                } else {
+                    low = middle + 1;
+                }
+            }
+            if (low == 0) {
+                return Optional.empty();
+            }
+            selected = observations.get(low - 1);
+        } finally {
+            lock.readLock().unlock();
         }
+        return Duration.between(selected.getMetadata().availableTime(), cutoff).compareTo(maximumAge) <= 0
+                ? Optional.of(selected)
+                : Optional.empty();
     }
 
     /**

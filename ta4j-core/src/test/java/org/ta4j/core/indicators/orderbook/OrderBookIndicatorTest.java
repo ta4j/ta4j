@@ -15,13 +15,10 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Supplier;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 import org.junit.jupiter.api.Test;
-import org.ta4j.core.Bar;
 import org.ta4j.core.BarSeries;
-import org.ta4j.core.BaseBarSeries;
 import org.ta4j.core.BaseBarSeriesBuilder;
 import org.ta4j.core.BaseOrderBook;
 import org.ta4j.core.ConcurrentBarSeries;
@@ -30,6 +27,7 @@ import org.ta4j.core.OrderBook;
 import org.ta4j.core.OrderBookLevel;
 import org.ta4j.core.indicators.orderbook.OrderBookIndicator.BarTime;
 import org.ta4j.core.indicators.averages.SMAIndicator;
+import org.ta4j.core.indicators.helpers.PercentageChangeIndicator;
 import org.ta4j.core.num.DecimalNumFactory;
 import org.ta4j.core.num.DoubleNumFactory;
 import org.ta4j.core.num.NumFactory;
@@ -258,7 +256,7 @@ class OrderBookIndicatorTest {
     }
 
     @Test
-    void appendsBeyondRetentionKeepRetainedLookupsAndRejectInvalidObservations() {
+    void explicitDiscardKeepsLaterLookupsAndInvalidAppendsLeaveHistoryUnchanged() {
         BarSeries series = series();
         series.setMaximumBarCount(2);
         OrderBookIndicator indicator = new OrderBookIndicator(series, Duration.ofDays(1), BarTime.END);
@@ -272,6 +270,8 @@ class OrderBookIndicatorTest {
             indicator.addObservation(book);
             appended.add(book);
         }
+        assertEquals(6, indicator.discardObservationsBefore(START.plusSeconds(6)));
+        assertEquals(0, indicator.discardObservationsBefore(START.plusSeconds(6)));
         assertTrue(indicator.getValue(5).isEmpty());
         assertSame(appended.get(6), indicator.getValue(6).orElseThrow());
         assertSame(appended.get(7), indicator.getValue(7).orElseThrow());
@@ -319,87 +319,41 @@ class OrderBookIndicatorTest {
     }
 
     @Test
-    void cachedCompositionRecomputesUntilAnAppendSettlesTheBoundary() {
-        BarSeries series = series(1, 2);
+    void appendsBeforeEvaluationReachStatefulCompositions() {
+        BarSeries series = series(1);
         OrderBookIndicator books = new OrderBookIndicator(series, Duration.ofDays(1), BarTime.END);
-        SMAIndicator smoothed = new SMAIndicator(new OrderBookSpreadIndicator(books), 1);
-        assertTrue(smoothed.getValue(0).isNaN());
-        assertTrue(smoothed.getValue(1).isNaN());
+        PercentageChangeIndicator change = new PercentageChangeIndicator(new OrderBookSpreadIndicator(books), 5);
         books.addObservation(book(1, OrderBook.State.SYNCHRONIZED));
-        assertEquals(FACTORY.two(), smoothed.getValue(0));
-        assertEquals(FACTORY.two(), smoothed.getValue(1));
-        books.addObservation(book(2, OrderBook.State.UNSYNCHRONIZED));
-        assertEquals(FACTORY.two(), smoothed.getValue(0));
-        assertTrue(smoothed.getValue(1).isNaN());
+        for (int second = 2; second <= 3; second++) {
+            addBar(series, second);
+            assertTrue(change.getValue(series.getEndIndex()).isZero(), "unchanged spread is a 0% change");
+        }
     }
 
     @Test
-    void openingBoundaryRetentionKeepsBooksForEarlierOpeningsOfLaterBars() {
+    void laterBarsMayOpenBeforeEarlierOnesWithoutLosingTheirBooks() {
         BarSeries series = new BaseBarSeriesBuilder().withNumFactory(FACTORY).build();
-        for (int[] bar : new int[][] { { 10, 20 }, { 0, 30 } }) {
-            series.barBuilder()
-                    .timePeriod(Duration.ofSeconds(bar[1] - bar[0]))
-                    .endTime(START.plusSeconds(bar[1]))
-                    .openPrice(100)
-                    .highPrice(100)
-                    .lowPrice(100)
-                    .closePrice(100)
-                    .volume(1)
-                    .add();
-        }
+        OrderBookIndicator indicator = new OrderBookIndicator(series, Duration.ofDays(1), BarTime.BEGIN);
         BaseOrderBook opening = book(0, OrderBook.State.SYNCHRONIZED);
         BaseOrderBook first = book(10, OrderBook.State.SYNCHRONIZED);
-        OrderBookIndicator indicator = new OrderBookIndicator(series, List.of(opening, first), Duration.ofDays(1),
-                BarTime.BEGIN);
+        addSpan(series, 10, 20);
+        indicator.addObservation(opening);
+        indicator.addObservation(first);
         indicator.addObservation(book(20, OrderBook.State.SYNCHRONIZED));
+        addSpan(series, 0, 30);
         assertSame(first, indicator.getValue(0).orElseThrow());
         assertSame(opening, indicator.getValue(1).orElseThrow());
     }
 
-    @Test
-    void cachedCompositionSeesALaterBookAvailableAtTheSameBoundary() {
-        BarSeries series = series(1, 2);
-        OrderBookIndicator books = new OrderBookIndicator(series, Duration.ofDays(1), BarTime.END);
-        SMAIndicator smoothed = new SMAIndicator(new OrderBookSpreadIndicator(books), 1);
-        books.addObservation(book(1, OrderBook.State.SYNCHRONIZED));
-        assertEquals(FACTORY.two(), smoothed.getValue(0));
-        books.addObservation(book(1, OrderBook.State.UNSYNCHRONIZED));
-        assertTrue(smoothed.getValue(0).isNaN());
-    }
-
-    @Test
-    void lookupRetriesWhenTheBarIsReplacedAndItsOldBooksArePruned() {
-        AtomicReference<Runnable> afterFirstRead = new AtomicReference<>();
-        BaseBarSeries series = new BaseBarSeries("hooked", new ArrayList<>()) {
-            @Override
-            public <T> T withReadLock(Supplier<T> action) {
-                T result = action.get();
-                Runnable hook = afterFirstRead.getAndSet(null);
-                if (hook != null) {
-                    hook.run();
-                }
-                return result;
-            }
-        };
-        series.setMaximumBarCount(1);
-        addBar(series, 1);
-        OrderBookIndicator indicator = new OrderBookIndicator(series,
-                List.of(book(1, OrderBook.State.SYNCHRONIZED), book(2, OrderBook.State.SYNCHRONIZED)),
-                Duration.ofDays(1), BarTime.END);
-        BaseOrderBook latest = book(3, OrderBook.State.SYNCHRONIZED);
-        afterFirstRead.set(() -> {
-            Bar replacement = series.barBuilder()
-                    .timePeriod(Duration.ofSeconds(1))
-                    .endTime(START.plusSeconds(3))
-                    .openPrice(100)
-                    .highPrice(100)
-                    .lowPrice(100)
-                    .closePrice(100)
-                    .volume(1)
-                    .build();
-            series.addBar(replacement, true);
-            indicator.addObservation(latest);
-        });
-        assertSame(latest, indicator.getValue(0).orElseThrow());
+    private static void addSpan(BarSeries series, int begin, int end) {
+        series.barBuilder()
+                .timePeriod(Duration.ofSeconds(end - begin))
+                .endTime(START.plusSeconds(end))
+                .openPrice(100)
+                .highPrice(100)
+                .lowPrice(100)
+                .closePrice(100)
+                .volume(1)
+                .add();
     }
 }
