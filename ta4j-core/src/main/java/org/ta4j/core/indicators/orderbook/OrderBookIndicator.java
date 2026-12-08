@@ -243,7 +243,8 @@ public final class OrderBookIndicator extends AbstractIndicator<Optional<OrderBo
      * retained range and decision boundary are captured in one series read scope,
      * so concurrent eviction cannot substitute a later bar's timestamp. Evicted
      * indices are empty rather than re-anchored, which would read a later bar's
-     * time.
+     * time. An empty search is confirmed against a freshly captured boundary, so a
+     * bar replaced during the lookup is searched again at its new boundary.
      *
      * @throws IndexOutOfBoundsException for a negative index or one beyond the
      *                                   series end
@@ -252,7 +253,52 @@ public final class OrderBookIndicator extends AbstractIndicator<Optional<OrderBo
     @Override
     public Optional<OrderBook> getValue(int index) {
         BarSeries series = getBarSeries();
-        Instant cutoff = series.withReadLock(() -> {
+        Instant cutoff = boundaryAt(series, index);
+        while (cutoff != null) {
+            OrderBook selected;
+            lock.readLock().lock();
+            try {
+                int low = head;
+                int high = observations.size();
+                while (low < high) {
+                    int middle = low + (high - low) / 2;
+                    if (observations.get(middle).getMetadata().availableTime().isAfter(cutoff)) {
+                        high = middle;
+                    } else {
+                        low = middle + 1;
+                    }
+                }
+                if (low == observations.size()) {
+                    // No observation after the boundary yet: a later append available at
+                    // or before it would change this answer, so no cache may keep it.
+                    Transience.mark();
+                }
+                selected = low == head ? null : observations.get(low - 1);
+            } finally {
+                lock.readLock().unlock();
+            }
+            if (selected != null) {
+                return Duration.between(selected.getMetadata().availableTime(), cutoff).compareTo(maximumAge) <= 0
+                        ? Optional.of(selected)
+                        : Optional.empty();
+            }
+            // Empty may come from a replaced bar whose new boundary pruned the books the
+            // captured one needed; only an unchanged boundary makes it a real answer.
+            Instant current = boundaryAt(series, index);
+            if (cutoff.equals(current)) {
+                return Optional.empty();
+            }
+            cutoff = current;
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * Captures the retained range check and decision boundary in one series read
+     * scope.
+     */
+    private Instant boundaryAt(BarSeries series, int index) {
+        return series.withReadLock(() -> {
             if (index < 0 || index > series.getEndIndex()) {
                 throw new IndexOutOfBoundsException("bar index outside series range: " + index);
             }
@@ -261,37 +307,6 @@ public final class OrderBookIndicator extends AbstractIndicator<Optional<OrderBo
             }
             return boundary(series.getBar(index));
         });
-        if (cutoff == null) {
-            return Optional.empty();
-        }
-        OrderBook selected;
-        lock.readLock().lock();
-        try {
-            int low = head;
-            int high = observations.size();
-            while (low < high) {
-                int middle = low + (high - low) / 2;
-                if (observations.get(middle).getMetadata().availableTime().isAfter(cutoff)) {
-                    high = middle;
-                } else {
-                    low = middle + 1;
-                }
-            }
-            if (low == observations.size()) {
-                // No observation after the boundary yet: a later append available at
-                // or before it would change this answer, so no cache may keep it.
-                Transience.mark();
-            }
-            if (low == head) {
-                return Optional.empty();
-            }
-            selected = observations.get(low - 1);
-        } finally {
-            lock.readLock().unlock();
-        }
-        return Duration.between(selected.getMetadata().availableTime(), cutoff).compareTo(maximumAge) <= 0
-                ? Optional.of(selected)
-                : Optional.empty();
     }
 
     /**

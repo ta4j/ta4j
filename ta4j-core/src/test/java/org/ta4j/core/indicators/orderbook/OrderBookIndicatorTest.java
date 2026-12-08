@@ -15,10 +15,13 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 import org.junit.jupiter.api.Test;
+import org.ta4j.core.Bar;
 import org.ta4j.core.BarSeries;
+import org.ta4j.core.BaseBarSeries;
 import org.ta4j.core.BaseBarSeriesBuilder;
 import org.ta4j.core.BaseOrderBook;
 import org.ta4j.core.ConcurrentBarSeries;
@@ -351,5 +354,52 @@ class OrderBookIndicatorTest {
         indicator.addObservation(book(20, OrderBook.State.SYNCHRONIZED));
         assertSame(first, indicator.getValue(0).orElseThrow());
         assertSame(opening, indicator.getValue(1).orElseThrow());
+    }
+
+    @Test
+    void cachedCompositionSeesALaterBookAvailableAtTheSameBoundary() {
+        BarSeries series = series(1, 2);
+        OrderBookIndicator books = new OrderBookIndicator(series, Duration.ofDays(1), BarTime.END);
+        SMAIndicator smoothed = new SMAIndicator(new OrderBookSpreadIndicator(books), 1);
+        books.addObservation(book(1, OrderBook.State.SYNCHRONIZED));
+        assertEquals(FACTORY.two(), smoothed.getValue(0));
+        books.addObservation(book(1, OrderBook.State.UNSYNCHRONIZED));
+        assertTrue(smoothed.getValue(0).isNaN());
+    }
+
+    @Test
+    void lookupRetriesWhenTheBarIsReplacedAndItsOldBooksArePruned() {
+        AtomicReference<Runnable> afterFirstRead = new AtomicReference<>();
+        BaseBarSeries series = new BaseBarSeries("hooked", new ArrayList<>()) {
+            @Override
+            public <T> T withReadLock(Supplier<T> action) {
+                T result = action.get();
+                Runnable hook = afterFirstRead.getAndSet(null);
+                if (hook != null) {
+                    hook.run();
+                }
+                return result;
+            }
+        };
+        series.setMaximumBarCount(1);
+        addBar(series, 1);
+        OrderBookIndicator indicator = new OrderBookIndicator(series,
+                List.of(book(1, OrderBook.State.SYNCHRONIZED), book(2, OrderBook.State.SYNCHRONIZED)),
+                Duration.ofDays(1), BarTime.END);
+        BaseOrderBook latest = book(3, OrderBook.State.SYNCHRONIZED);
+        afterFirstRead.set(() -> {
+            Bar replacement = series.barBuilder()
+                    .timePeriod(Duration.ofSeconds(1))
+                    .endTime(START.plusSeconds(3))
+                    .openPrice(100)
+                    .highPrice(100)
+                    .lowPrice(100)
+                    .closePrice(100)
+                    .volume(1)
+                    .build();
+            series.addBar(replacement, true);
+            indicator.addObservation(latest);
+        });
+        assertSame(latest, indicator.getValue(0).orElseThrow());
     }
 }
