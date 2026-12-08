@@ -347,6 +347,41 @@ public class ChangePointProbabilityIndicatorTest {
         assertSameValue(24, fresh.getValue(24), probability.getValue(24));
     }
 
+    @Test
+    public void reanchoringSourceOnAnUnchangedSeriesKeepsThePosterior() {
+        double[] observations = gaussian(61L, 50, 0, 1);
+        BarSeries dependency = closesOf(observations);
+        ChangePointProbabilityIndicator unbounded = new ChangePointProbabilityIndicator(
+                stochasticOf(closesOf(observations), dependency));
+
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(DoubleNumFactory.getInstance()).build();
+        ChangePointProbabilityIndicator bounded = new ChangePointProbabilityIndicator(stochasticOf(series, dependency));
+        for (int i = 0; i < observations.length; i++) {
+            series.barBuilder().closePrice(100 + observations[i]).add();
+            if (i == 25) {
+                series.setMaximumBarCount(2);
+            }
+            assertSameValue(i, unbounded.getValue(i), bounded.getValue(i));
+        }
+        assertThat(bounded.getValue(observations.length - 1).isNaN()).isFalse();
+    }
+
+    @Test
+    public void readAtACheckpointReusesIt() {
+        double[] observations = gaussian(67L, 600, 0, 1);
+        ChangePointProbabilityIndicator unbounded = new ChangePointProbabilityIndicator(
+                new ClosePriceIndicator(closesOf(observations)));
+        BarSeries series = closesOf(observations);
+        ChangePointProbabilityIndicator bounded = new ChangePointProbabilityIndicator(new ClosePriceIndicator(series));
+
+        bounded.getValue(599);
+        series.setMaximumBarCount(350);
+
+        assertSameValue(256, unbounded.getValue(256), bounded.getValue(256));
+        assertSameValue(257, unbounded.getValue(257), bounded.getValue(257));
+        assertThat(bounded.getValue(257).isNaN()).isFalse();
+    }
+
     /** A stochastic of {@code dependency} closes, indexed on {@code series}. */
     private static Indicator<Num> stochasticOf(BarSeries series, BarSeries dependency) {
         StochasticIndicator stochastic = new StochasticIndicator(new ClosePriceIndicator(dependency), 2);

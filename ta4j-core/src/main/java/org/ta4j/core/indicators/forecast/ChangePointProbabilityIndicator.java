@@ -232,18 +232,20 @@ public class ChangePointProbabilityIndicator extends CachedIndicator<Num> {
      */
     private ChangePointPosterior.Frame advanceTo(int index) {
         BarSeries series = getBarSeries();
-        boolean headAdvanced = false;
+        boolean reanchored = false;
         for (int i = 0; i < sourceSeries.length; i++) {
             // Dependency series share absolute indexes with this one.
             BarSeries.BarSeriesChangeSnapshot change = sourceSeries[i].getBarSeriesChangeSnapshot(sourceRevisions[i]);
             discardChangedState(change.earliestChangedIndex());
             sourceRevisions[i] = change.revision();
             int sourceBeginIndex = sourceSeries[i].getBeginIndex();
-            headAdvanced |= sourceBeginIndexes[i] >= 0 && sourceBeginIndex != sourceBeginIndexes[i];
+            if (sourceBeginIndexes[i] >= 0 && sourceBeginIndex != sourceBeginIndexes[i]) {
+                reanchored |= requiresFullResetAfterHeadAdvanceOf(sourceSeries[i]);
+            }
             sourceBeginIndexes[i] = sourceBeginIndex;
         }
         int beginIndex = series.getBeginIndex();
-        if (headAdvanced && minimumCacheableIndexAfterHeadAdvance(beginIndex) == Integer.MAX_VALUE) {
+        if (reanchored) {
             // A source that reanchors to the retained window breaks the chain.
             checkpoints.clear();
             cursorFrame = null;
@@ -263,7 +265,10 @@ public class ChangePointProbabilityIndicator extends CachedIndicator<Num> {
 
         ChangePointPosterior.Frame frame = ChangePointPosterior.Frame.unavailable();
         int from = beginIndex;
-        Map.Entry<Integer, ChangePointPosterior.Frame> checkpoint = checkpoints.floorEntry(target - 1);
+        Map.Entry<Integer, ChangePointPosterior.Frame> checkpoint = checkpoints.floorEntry(target);
+        if (checkpoint != null && checkpoint.getKey() == target) {
+            return checkpoint.getValue();
+        }
         if (checkpoint != null) {
             frame = checkpoint.getValue();
             from = checkpoint.getKey() + 1;

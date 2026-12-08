@@ -1187,6 +1187,23 @@ public abstract class CachedIndicator<T> extends AbstractIndicator<T> {
     }
 
     /**
+     * Reports whether a head advance on {@code advancedSeries} discards every
+     * cached value of this indicator, for example because its source graph holds an
+     * indicator on that series that reanchors to the retained window. A reanchoring
+     * source on another series does not count. Subclasses that keep their own state
+     * beside the cache use this to apply the same policy.
+     *
+     * @param advancedSeries the series whose head advanced
+     * @return {@code true} when the head advance requires a full reset
+     * @since 0.30.2
+     */
+    protected final boolean requiresFullResetAfterHeadAdvanceOf(BarSeries advancedSeries) {
+        Objects.requireNonNull(advancedSeries, "advancedSeries must not be null");
+        return minimumCacheableIndexAfterHeadAdvanceOf(advancedSeries,
+                advancedSeries.getRemovedBarsCount()) == Integer.MAX_VALUE;
+    }
+
+    /**
      * Selects the head-advance cache floor while {@code advancedSeries} is the
      * series whose head advance is being reconciled.
      */
