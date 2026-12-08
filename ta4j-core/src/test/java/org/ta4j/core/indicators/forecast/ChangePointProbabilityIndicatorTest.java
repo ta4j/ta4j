@@ -18,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.Indicator;
 import org.ta4j.core.indicators.IndicatorSerializationRoundTripTestSupport;
+import org.ta4j.core.indicators.StochasticIndicator;
 import org.ta4j.core.indicators.helpers.ClosePriceIndicator;
 import org.ta4j.core.indicators.helpers.FixedNumIndicator;
 import org.ta4j.core.indicators.regime.StandardizedReturnIndicator;
@@ -290,6 +291,67 @@ public class ChangePointProbabilityIndicatorTest {
             assertSameValue(i, unbounded.getValue(i), bounded.getValue(i));
         }
         assertThat(bounded.getValue(observations.length - 1).isNaN()).isFalse();
+    }
+
+    @Test
+    public void prunedIndexReadsTheFirstRetainedBar() {
+        double[] observations = gaussian(53L, 60, 0, 1);
+        ChangePointProbabilityIndicator unbounded = new ChangePointProbabilityIndicator(
+                new ClosePriceIndicator(closesOf(observations)));
+        BarSeries series = closesOf(observations);
+        ChangePointProbabilityIndicator bounded = new ChangePointProbabilityIndicator(new ClosePriceIndicator(series));
+
+        bounded.getValue(29);
+        series.setMaximumBarCount(30);
+
+        assertThat(bounded.getValue(0).isNaN()).isFalse();
+        assertSameValue(30, unbounded.getValue(30), bounded.getValue(0));
+        assertSameValue(30, unbounded.getValue(30), bounded.getValue(30));
+    }
+
+    @Test
+    public void reanchoringSourceRestartsThePosteriorAfterAHeadAdvance() {
+        double[] closes = new double[26];
+        for (int i = 0; i < closes.length; i++) {
+            closes[i] = i % 2 == 0 ? 1 : 2;
+        }
+        BarSeries series = closesOf(closes);
+        ChangePointProbabilityIndicator probability = new ChangePointProbabilityIndicator(
+                new StochasticIndicator(new ClosePriceIndicator(series), 2));
+
+        assertThat(probability.getValue(23).isNaN()).isFalse();
+        series.setMaximumBarCount(21);
+
+        ChangePointProbabilityIndicator fresh = new ChangePointProbabilityIndicator(
+                new StochasticIndicator(new ClosePriceIndicator(series), 2));
+        assertSameValue(24, fresh.getValue(24), probability.getValue(24));
+        assertThat(probability.getValue(24).isNaN()).isTrue();
+    }
+
+    @Test
+    public void headAdvanceDuringReplayIsTransient() {
+        double[] observations = gaussian(59L, 100, 0, 1);
+        BarSeries series = closesOf(observations);
+        series.setMaximumBarCount(100);
+        boolean[] appended = new boolean[1];
+        ClosePriceIndicator close = new ClosePriceIndicator(series) {
+            @Override
+            public Num getValue(int index) {
+                Num value = super.getValue(index);
+                if (index == 0 && !appended[0]) {
+                    appended[0] = true;
+                    series.barBuilder().closePrice(100).add();
+                    series.barBuilder().closePrice(100).add();
+                }
+                return value;
+            }
+        };
+        ChangePointProbabilityIndicator probability = new ChangePointProbabilityIndicator(close);
+
+        assertThat(probability.getValue(98).isNaN()).isTrue();
+        ChangePointProbabilityIndicator fresh = new ChangePointProbabilityIndicator(new ClosePriceIndicator(series));
+        assertSameValue(98, fresh.getValue(98), probability.getValue(98));
+        assertThat(probability.getValue(98).isNaN()).isFalse();
     }
 
     @Test

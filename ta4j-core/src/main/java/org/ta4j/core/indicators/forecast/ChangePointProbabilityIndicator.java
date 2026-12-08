@@ -93,6 +93,7 @@ public class ChangePointProbabilityIndicator extends CachedIndicator<Num> {
     private transient int cursorIndex = -1;
     private transient ChangePointPosterior.Frame cursorFrame;
     private transient long stateRevision = -1L;
+    private transient int stateBeginIndex = -1;
 
     /**
      * Creates change-point probability of standardized close-price returns with
@@ -196,20 +197,34 @@ public class ChangePointProbabilityIndicator extends CachedIndicator<Num> {
         discardChangedState(snapshot.earliestChangedIndex());
         stateRevision = snapshot.revision();
         int beginIndex = series.getBeginIndex();
+        if (beginIndex != stateBeginIndex) {
+            if (stateBeginIndex >= 0 && minimumCacheableIndexAfterHeadAdvance(beginIndex) == Integer.MAX_VALUE) {
+                // A source that reanchors to the retained window breaks the chain.
+                checkpoints.clear();
+                cursorFrame = null;
+                cursorIndex = -1;
+            }
+            stateBeginIndex = beginIndex;
+        }
+        // A pruned index reads the first retained bar.
+        int target = Math.max(index, beginIndex);
         checkpoints.headMap(beginIndex - 1).clear();
         if (cursorFrame != null && cursorIndex + 1 < beginIndex) {
             cursorFrame = null;
             cursorIndex = -1;
         }
+        if (cursorFrame != null && cursorIndex == target) {
+            return cursorFrame;
+        }
 
         ChangePointPosterior.Frame frame = ChangePointPosterior.Frame.unavailable();
         int from = beginIndex;
-        Map.Entry<Integer, ChangePointPosterior.Frame> checkpoint = checkpoints.floorEntry(index - 1);
+        Map.Entry<Integer, ChangePointPosterior.Frame> checkpoint = checkpoints.floorEntry(target - 1);
         if (checkpoint != null) {
             frame = checkpoint.getValue();
             from = checkpoint.getKey() + 1;
         }
-        if (cursorFrame != null && cursorIndex < index && cursorIndex + 1 >= from) {
+        if (cursorFrame != null && cursorIndex < target && cursorIndex + 1 >= from) {
             frame = cursorFrame;
             from = cursorIndex + 1;
         }
@@ -219,7 +234,7 @@ public class ChangePointProbabilityIndicator extends CachedIndicator<Num> {
         List<Map.Entry<Integer, ChangePointPosterior.Frame>> newCheckpoints = new ArrayList<>();
         int newCursorIndex = -1;
         ChangePointPosterior.Frame newCursorFrame = null;
-        for (int step = from; step <= index; step++) {
+        for (int step = from; step <= target; step++) {
             if (!frame.isAvailable() && step - beginIndex < sourceUnstableBars) {
                 // A new seed waits for the source warm-up without reading it.
                 frame = ChangePointPosterior.Frame.unavailable();
@@ -242,14 +257,19 @@ public class ChangePointProbabilityIndicator extends CachedIndicator<Num> {
                 newCursorIndex = step;
                 newCursorFrame = frame;
             }
-            if (step == index) {
+            if (step == target) {
                 break;
             }
         }
 
+        if (series.getBeginIndex() != beginIndex) {
+            // The head moved during the replay, so a pruned read may have returned a
+            // later bar.
+            return null;
+        }
         if (snapshot.revision() >= 0L) {
             int changed = series.getBarSeriesChangeSnapshot(snapshot.revision()).earliestChangedIndex();
-            if (changed >= 0 && changed <= index) {
+            if (changed >= 0 && changed <= target) {
                 return null;
             }
         }
