@@ -104,18 +104,25 @@ public final class SuperSmootherIndicator extends CachedIndicator<Num> {
         // Advance the filter during warm-up too, so a bounded series keeps the
         // recursion's history before its early bars are removed.
         Num value = filter.getValue(index);
-        return index < getCountOfUnstableBars() ? NaN : value;
+        return index < warmUpBoundary() ? NaN : value;
     }
 
     /**
      * Returns the source warm-up plus {@code period} bars, after which the start-up
-     * transient has largely decayed.
+     * transient has largely decayed. The count saturates at
+     * {@link Integer#MAX_VALUE}; extreme configurations then stay unstable for
+     * every index.
      *
      * @return the first index with a stable value
      */
     @Override
     public int getCountOfUnstableBars() {
-        return indicator.getCountOfUnstableBars() + period;
+        return (int) Math.min(warmUpBoundary(), Integer.MAX_VALUE);
+    }
+
+    /** The exact warm-up boundary, in {@code long} so it cannot wrap. */
+    private long warmUpBoundary() {
+        return (long) indicator.getCountOfUnstableBars() + period;
     }
 
     /**

@@ -137,6 +137,18 @@ public class RoofingFilterIndicatorTest extends AbstractIndicatorTest<Indicator<
     }
 
     @Test
+    public void warmUpBoundaryDoesNotWrapForExtremePeriods() {
+        // Integer.MAX_VALUE + 10 would wrap negative in int arithmetic and
+        // publish a seeded zero at index 0.
+        RoofingFilterIndicator roofing = new RoofingFilterIndicator(series, Integer.MAX_VALUE, 10);
+
+        assertEquals(Integer.MAX_VALUE, roofing.getCountOfUnstableBars());
+        for (int i = 0; i <= series.getEndIndex(); i++) {
+            assertTrue(roofing.getValue(i).isNaN(), "index " + i);
+        }
+    }
+
+    @Test
     public void boundedSeriesContinuesTheUnboundedChain() {
         RoofingFilterIndicator full = new RoofingFilterIndicator(series);
         BarSeries bounded = new MockBarSeriesBuilder().withNumFactory(numFactory).build();

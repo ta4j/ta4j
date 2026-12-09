@@ -184,6 +184,19 @@ public class SuperSmootherIndicatorTest extends AbstractIndicatorTest<Indicator<
     }
 
     @Test
+    public void warmUpBoundaryDoesNotWrapForExtremePeriods() {
+        // One source unstable bar plus Integer.MAX_VALUE would wrap to
+        // Integer.MIN_VALUE in int arithmetic and publish warm-up values.
+        SuperSmootherIndicator smoother = new SuperSmootherIndicator(new MockIndicator(series, 1, closes(series)),
+                Integer.MAX_VALUE);
+
+        assertEquals(Integer.MAX_VALUE, smoother.getCountOfUnstableBars());
+        for (int i = 0; i <= series.getEndIndex(); i++) {
+            assertTrue(smoother.getValue(i).isNaN(), "index " + i);
+        }
+    }
+
+    @Test
     public void boundedSeriesContinuesTheUnboundedChain() {
         SuperSmootherIndicator full = new SuperSmootherIndicator(series, 10);
         BarSeries bounded = new MockBarSeriesBuilder().withNumFactory(numFactory).build();
