@@ -4,16 +4,21 @@
 package org.ta4j.core.serialization;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.time.DayOfWeek;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.List;
+import java.net.URLClassLoader;
+import java.util.Optional;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.ta4j.core.Bar;
 import org.ta4j.core.BarSeries;
@@ -31,6 +36,7 @@ import org.ta4j.core.indicators.helpers.ConstantIndicator;
 import org.ta4j.core.indicators.helpers.CrossIndicator;
 import org.ta4j.core.indicators.helpers.DateTimeIndicator;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
+import org.ta4j.core.mocks.MockPlugins;
 import org.ta4j.core.num.DecimalNumFactory;
 import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.Num;
@@ -1341,5 +1347,165 @@ public class RuleSerializationTest {
     }
 
     private record Fixture(BarSeries series, Rule andRule, Strategy strategy) {
+    }
+
+    @AfterEach
+    void unregisterPlugins() {
+        MockPlugins.unregisterAll();
+    }
+
+    @Test
+    void pluginRulesNeedARegisteredResolverToRestore() throws Exception {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3, 4, 5).build();
+        TypeResolver.register(MockPlugins.FIRST_OWNER, TypeResolver.definedBy(MockPlugins.firstVersion()));
+        String json = RuleSerialization.describe(MockPlugins.newPluginRule(MockPlugins.firstVersion(), series))
+                .toString();
+        TypeResolver.unregisterAll(MockPlugins.FIRST_OWNER);
+
+        assertThrows(IllegalArgumentException.class,
+                () -> RuleSerialization.fromDescriptor(series, ComponentSerialization.parse(json)));
+        assertThrows(IllegalArgumentException.class,
+                () -> RuleSerialization.fromTrustedDescriptor(series, ComponentSerialization.parse(json)));
+    }
+
+    @Test
+    void registeredResolverRoundTripsPluginRules() throws Exception {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3, 4, 5).build();
+        TypeResolver.register(MockPlugins.FIRST_OWNER, TypeResolver.definedBy(MockPlugins.firstVersion()));
+        Class<?> pluginRule = MockPlugins.firstVersion().loadClass(MockPlugins.RULE);
+        Rule rule = MockPlugins.newPluginRule(MockPlugins.firstVersion(), series);
+        ComponentDescriptor descriptor = ComponentSerialization.parse(RuleSerialization.describe(rule).toString());
+
+        assertEquals(MockPlugins.RULE, descriptor.getType());
+        assertSame(pluginRule, descriptor.getTypeClass());
+        for (Rule restored : List.of(RuleSerialization.fromDescriptor(series, descriptor),
+                RuleSerialization.fromTrustedDescriptor(series, descriptor))) {
+            assertSame(pluginRule, restored.getClass());
+            assertEquals(rule.isSatisfied(4), restored.isSatisfied(4));
+        }
+    }
+
+    @Test
+    void registeredNamedRuleWinsOverAResolverForTheSameName() throws Exception {
+        @SuppressWarnings("unchecked")
+        Class<? extends NamedRule> registered = (Class<? extends NamedRule>) MockPlugins.firstVersion()
+                .loadClass(MockPlugins.PACKAGE + ".PluginNamedRule");
+        NamedRule.registerImplementation(MockPlugins.FIRST_OWNER, registered);
+        TypeResolver.register(MockPlugins.SECOND_OWNER, TypeResolver.definedBy(MockPlugins.secondVersion()));
+
+        assertSame(registered, RuleSerialization.resolveRuleType(MockPlugins.PACKAGE + ".PluginNamedRule"));
+    }
+
+    @Test
+    void resolversDoNotOverrideBuiltInChildTypes() throws Exception {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3, 4, 5).build();
+        TypeResolver.register(MockPlugins.FIRST_OWNER, name -> {
+            throw new AssertionError("resolver consulted for " + name);
+        });
+        Rule rule = new OverIndicatorRule(new ClosePriceIndicator(series), new ClosePriceIndicator(series));
+        ComponentDescriptor descriptor = ComponentSerialization.parse(RuleSerialization.describe(rule).toString());
+
+        assertSame(OverIndicatorRule.class, RuleSerialization.fromDescriptor(series, descriptor).getClass());
+    }
+
+    @Test
+    void ruleChildrenMatchResolvedIndicatorsWhateverTheirName() throws Exception {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3, 4, 5).build();
+        TypeResolver.register(MockPlugins.FIRST_OWNER, TypeResolver.definedBy(MockPlugins.firstVersion()));
+        for (String type : List.of("Signal", "RuleSignal")) {
+            @SuppressWarnings("unchecked")
+            Indicator<Num> plugin = (Indicator<Num>) MockPlugins.firstVersion()
+                    .loadClass(MockPlugins.PACKAGE + "." + type)
+                    .getConstructor(Indicator.class)
+                    .newInstance(new ClosePriceIndicator(series));
+            Rule rule = new OverIndicatorRule(plugin, new ClosePriceIndicator(series));
+            ComponentDescriptor descriptor = ComponentSerialization.parse(RuleSerialization.describe(rule).toString());
+
+            Rule restored = RuleSerialization.fromDescriptor(series, descriptor);
+
+            assertEquals(rule.isSatisfied(3), restored.isSatisfied(3), type);
+        }
+    }
+
+    @Test
+    void registeredNamedRuleChildrenMatchByClassWhateverTheirName() throws Exception {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3, 4, 5).build();
+        TypeResolver.register(MockPlugins.FIRST_OWNER, TypeResolver.definedBy(MockPlugins.firstVersion()));
+        Class<? extends NamedRule> toggleType = MockPlugins.firstVersion()
+                .loadClass(MockPlugins.PACKAGE + ".Toggle")
+                .asSubclass(NamedRule.class);
+        NamedRule.registerImplementation(MockPlugins.FIRST_OWNER, toggleType);
+        ComponentDescriptor descriptor = ComponentDescriptor.builder()
+                .withType("AndRule")
+                .addComponent(ComponentDescriptor.builder().withType(toggleType.getName()).build())
+                .addComponent(RuleSerialization.describe(BooleanRule.TRUE))
+                .build();
+
+        Rule restored = RuleSerialization.fromDescriptor(series, descriptor);
+
+        assertSame(AndRule.class, restored.getClass());
+        assertThat(restored.isSatisfied(3)).isTrue();
+    }
+
+    @Test
+    void ruleChildrenSkipNewerResolversOfTheWrongKind() throws Exception {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3, 4, 5).build();
+        String signal = MockPlugins.PACKAGE + ".Signal";
+        TypeResolver.register(MockPlugins.FIRST_OWNER, TypeResolver.definedBy(MockPlugins.firstVersion()));
+        TypeResolver.register(MockPlugins.SECOND_OWNER,
+                name -> signal.equals(name) ? Optional.of(BooleanRule.class) : Optional.empty());
+        @SuppressWarnings("unchecked")
+        Indicator<Num> plugin = (Indicator<Num>) MockPlugins.firstVersion()
+                .loadClass(signal)
+                .getConstructor(Indicator.class)
+                .newInstance(new ClosePriceIndicator(series));
+        Rule rule = new OverIndicatorRule(plugin, new ClosePriceIndicator(series));
+        ComponentDescriptor descriptor = ComponentSerialization.parse(RuleSerialization.describe(rule).toString());
+
+        Rule restored = RuleSerialization.fromDescriptor(series, descriptor);
+
+        assertEquals(rule.isSatisfied(3), restored.isSatisfied(3));
+    }
+
+    @Test
+    void namedRulesDoNotShadowBuiltInChildTypes() throws Exception {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3, 4, 5).build();
+        try (URLClassLoader loader = MockPlugins.compile(MockPlugins.newRoot("shadow"),
+                Map.of("acme.shadow.ClosePriceIndicator", """
+                        package acme.shadow;
+
+                        import org.ta4j.core.BarSeries;
+                        import org.ta4j.core.TradingRecord;
+                        import org.ta4j.core.rules.named.NamedRule;
+
+                        public class ClosePriceIndicator extends NamedRule {
+                            public ClosePriceIndicator(BarSeries series, String... parameters) {
+                                super(ClosePriceIndicator.class, parameters);
+                            }
+
+                            @Override
+                            public boolean isSatisfied(int index, TradingRecord tradingRecord) {
+                                return true;
+                            }
+                        }
+                        """), "", getClass().getClassLoader(), "")) {
+            NamedRule.registerImplementation(MockPlugins.FIRST_OWNER,
+                    loader.loadClass("acme.shadow.ClosePriceIndicator").asSubclass(NamedRule.class));
+            Rule rule = new OverIndicatorRule(new ClosePriceIndicator(series), new ClosePriceIndicator(series));
+            ComponentDescriptor descriptor = ComponentSerialization.parse(RuleSerialization.describe(rule).toString());
+
+            assertSame(OverIndicatorRule.class, RuleSerialization.fromDescriptor(series, descriptor).getClass());
+        }
+    }
+
+    @Test
+    void trustedNestedRulesMatchCustomChildrenWhateverTheirName() {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3, 4, 5).build();
+        ComponentDescriptor descriptor = RuleSerialization.describe(new NotRule(new ta4jtest.external.Gate()));
+
+        Rule restored = RuleSerialization.fromTrustedDescriptor(series, descriptor);
+
+        assertSame(NotRule.class, restored.getClass());
+        assertThat(restored.isSatisfied(3)).isFalse();
     }
 }

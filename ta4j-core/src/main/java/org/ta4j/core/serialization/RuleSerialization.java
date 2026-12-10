@@ -363,6 +363,9 @@ public final class RuleSerialization {
             ruleType = registeredNamedRule(type);
         }
         if (ruleType == null) {
+            ruleType = RegisteredTypeResolvers.resolve(type, Rule.class);
+        }
+        if (ruleType == null) {
             throw new IllegalArgumentException("Unknown rule type: " + type);
         }
         return ruleType;
@@ -398,7 +401,7 @@ public final class RuleSerialization {
         }
     }
 
-    private static boolean isRegisteredNamedRule(Class<? extends Rule> ruleType) {
+    static boolean isRegisteredNamedRule(Class<? extends Rule> ruleType) {
         return NamedRule.lookup(ruleType.getSimpleName()).orElse(null) == ruleType;
     }
 
@@ -915,6 +918,31 @@ public final class RuleSerialization {
         String childType = child.getType();
         if (childType == null) {
             return false;
+        }
+        Class<? extends Rule> loadable = DescriptorTrust.resolve(childType, Rule.class, RULE_PACKAGE);
+        boolean builtIn = IndicatorSerialization.isBuiltInIndicator(childType)
+                || (loadable != null && loadable.getName().startsWith(DescriptorTrust.CORE_PACKAGE_PREFIX));
+        Class<? extends Rule> namedRule = builtIn ? null : registeredNamedRule(childType);
+        if (namedRule != null) {
+            return paramType.isAssignableFrom(namedRule);
+        }
+        if (!builtIn) {
+            if (loadable != null && paramType.isAssignableFrom(loadable)) {
+                return true;
+            }
+            boolean resolved = loadable != null;
+            for (Class<?> kind : List.of(Indicator.class, Rule.class)) {
+                Class<?> plugin = RegisteredTypeResolvers.resolve(childType, kind);
+                if (plugin != null && !plugin.getName().startsWith(DescriptorTrust.CORE_PACKAGE_PREFIX)) {
+                    if (paramType.isAssignableFrom(plugin)) {
+                        return true;
+                    }
+                    resolved = true;
+                }
+            }
+            if (resolved) {
+                return false;
+            }
         }
 
         // Check if child is an Indicator and paramType is Indicator

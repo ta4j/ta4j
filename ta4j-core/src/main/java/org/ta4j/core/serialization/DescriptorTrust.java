@@ -16,7 +16,9 @@ import java.util.function.Supplier;
  * infers public constructors so a descriptor cannot bypass the validation of a
  * public constructor through a private one. Trusted reconstruction, entered
  * through the {@code fromTrusted*} methods, keeps the historical behavior for
- * custom types and non-public constructors.
+ * custom types and non-public constructors. Callers consult registered
+ * {@link TypeResolver}s, an explicit application opt-in, at either trust level
+ * after this lookup and any registry lookup find nothing.
  * <p>
  * The trust decision is scoped to the current call, so it covers every nested
  * rule and strategy component that call reconstructs and ends when it returns.

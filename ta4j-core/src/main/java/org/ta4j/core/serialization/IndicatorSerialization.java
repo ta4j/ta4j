@@ -33,6 +33,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.function.Predicate;
 import java.util.jar.JarFile;
 import java.util.stream.Stream;
 
@@ -59,7 +60,7 @@ import org.ta4j.core.num.Num;
  * <li>Uses reflection extensively; may require appropriate security permissions
  * or module opens directives</li>
  * <li>Only instantiates classes from the {@code org.ta4j.core.indicators}
- * package</li>
+ * package, plus classes resolved by a registered {@link TypeResolver}</li>
  * <li>Deserialization from untrusted sources should be validated at the
  * application level</li>
  * </ul>
@@ -259,21 +260,7 @@ public final class IndicatorSerialization {
         }
 
         // Extract type and parameters first
-        String type = indicator.getClass().getSimpleName();
-        // Symmetric gate: fail on write if the read side could never resolve this
-        // type (first-party indicators outside org.ta4j.core.indicators, third-party
-        // or anonymous indicator classes)
-        Class<?> resolvedType = resolveIndicatorClass(type);
-        if (resolvedType == null) {
-            throw new IndicatorSerializationException("Unknown indicator type: " + type);
-        }
-        // A third-party class whose simple name collides with a built-in type
-        // would be written under the built-in name and deserialized as the wrong
-        // indicator: fail on write instead.
-        if (!resolvedType.equals(indicator.getClass())) {
-            throw new IndicatorSerializationException("Indicator type " + indicator.getClass().getName()
-                    + " collides with the built-in simple name: " + type);
-        }
+        String type = describedType(indicator.getClass());
         Map<String, Object> parameters = extractNumericParameters(indicator);
 
         // Create a placeholder descriptor with type and parameters (no children yet)
@@ -306,10 +293,38 @@ public final class IndicatorSerialization {
         return descriptor;
     }
 
+    /**
+     * Symmetric gate: fails on write when the read side could never resolve the
+     * type back to the same class. Built-ins are written by simple name; other
+     * indicators by binary name when a registered {@link TypeResolver} resolves it.
+     */
+    private static String describedType(Class<?> indicatorClass) {
+        String simpleName = indicatorClass.getSimpleName();
+        Class<?> builtIn = resolveIndicatorClass(simpleName);
+        if (indicatorClass.equals(builtIn)) {
+            return simpleName;
+        }
+        String binaryName = indicatorClass.getName();
+        if (resolveIndicatorClass(binaryName) == null
+                && indicatorClass.equals(RegisteredTypeResolvers.resolve(binaryName, Indicator.class))) {
+            return binaryName;
+        }
+        if (builtIn != null) {
+            throw new IndicatorSerializationException("Indicator type " + indicatorClass.getName()
+                    + " collides with the built-in simple name: " + simpleName);
+        }
+        throw new IndicatorSerializationException("Unknown indicator type: " + simpleName);
+    }
+
     private static Indicator<?> instantiate(BarSeries series, ComponentDescriptor descriptor) {
         Class<?> type;
+        boolean builtIn;
         try {
             type = resolveIndicatorClass(descriptor.getType());
+            builtIn = type != null;
+            if (!builtIn) {
+                type = RegisteredTypeResolvers.resolve(descriptor.getType(), Indicator.class);
+            }
         } catch (RuntimeException e) {
             if (e instanceof IndicatorSerializationException) {
                 throw e;
@@ -331,7 +346,7 @@ public final class IndicatorSerialization {
         Map<String, Object> parameters = descriptor.getParameters();
         Object instance;
         try {
-            instance = tryInstantiate(type, series, components, parameters);
+            instance = tryInstantiate(type, series, components, parameters, builtIn);
         } catch (RuntimeException e) {
             if (e instanceof IndicatorSerializationException) {
                 throw e;
@@ -346,17 +361,19 @@ public final class IndicatorSerialization {
     }
 
     private static Object tryInstantiate(Class<?> type, BarSeries series, List<Indicator<?>> components,
-            Map<String, Object> parameters) {
+            Map<String, Object> parameters, boolean builtIn) {
+        Predicate<Constructor<?>> eligible = constructor -> !Modifier.isPrivate(constructor.getModifiers())
+                && (builtIn || DescriptorTrust.mayInvoke(constructor));
         Constructor<?>[] constructors = type.getDeclaredConstructors();
         Arrays.sort(constructors,
                 (left, right) -> Integer.compare(right.getParameterCount(), left.getParameterCount()));
         Map<String, Object> parameterValues = parameters == null ? Map.of() : new LinkedHashMap<>(parameters);
         boolean hasIndicatorConstructor = Arrays.stream(constructors)
-                .filter(constructor -> !Modifier.isPrivate(constructor.getModifiers()))
+                .filter(eligible)
                 .anyMatch(IndicatorSerialization::constructorConsumesIndicators);
         InvocationPlan bestPlan = null;
         for (Constructor<?> constructor : constructors) {
-            if (Modifier.isPrivate(constructor.getModifiers())) {
+            if (!eligible.test(constructor)) {
                 continue;
             }
             Optional<InvocationPlan> plan = tryInvoke(constructor, series, components, parameterValues,
@@ -940,6 +957,14 @@ public final class IndicatorSerialization {
             type = type.getSuperclass();
         }
         return fields;
+    }
+
+    static boolean isBuiltInIndicator(String type) {
+        try {
+            return resolveIndicatorClass(type) != null;
+        } catch (IndicatorSerializationException ambiguous) {
+            return true;
+        }
     }
 
     private static Class<?> resolveIndicatorClass(String simpleName) {

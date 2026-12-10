@@ -71,7 +71,8 @@ public final class ComponentDescriptor {
     /**
      * Attempts to resolve the type string to a {@link Class}. The type may be a
      * simple class name (for classes in standard packages) or a fully qualified
-     * class name.
+     * class name; names ta4j cannot load are passed to the registered
+     * {@link TypeResolver}s.
      *
      * @return the resolved class, or {@code null} if the type is not set or cannot
      *         be resolved
@@ -80,7 +81,9 @@ public final class ComponentDescriptor {
         if (type == null || type.isBlank()) {
             return null;
         }
-        return resolveSubtype(type, Object.class, "org.ta4j.core.rules", "org.ta4j.core.indicators", "org.ta4j.core");
+        Class<?> resolved = resolveSubtype(type, Object.class, "org.ta4j.core.rules", "org.ta4j.core.indicators",
+                "org.ta4j.core");
+        return resolved != null ? resolved : RegisteredTypeResolvers.resolve(type, Object.class);
     }
 
     /**
