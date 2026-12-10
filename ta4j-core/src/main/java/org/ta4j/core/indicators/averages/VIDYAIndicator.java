@@ -6,7 +6,9 @@ package org.ta4j.core.indicators.averages;
 import org.ta4j.core.Indicator;
 import org.ta4j.core.indicators.CMOIndicator;
 import org.ta4j.core.indicators.RecursiveCachedIndicator;
+import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.Num;
+import org.ta4j.core.num.NumFactory;
 
 /**
  * Chande's Variable Index Dynamic Moving Average (VIDYA) Indicator
@@ -53,7 +55,15 @@ public class VIDYAIndicator extends RecursiveCachedIndicator<Num> {
         this.cmoPeriod = cmoPeriod;
         this.vidyaPeriod = vidyaPeriod;
         this.cmoIndicator = new CMOIndicator(indicator, cmoPeriod);
-        this.alpha = getBarSeries().numFactory().numOf(2.0 / (vidyaPeriod + 1));
+        NumFactory numFactory = getBarSeries().numFactory();
+        Num factor;
+        try {
+            factor = numFactory.two().dividedBy(numFactory.numOf(vidyaPeriod).plus(numFactory.one()));
+        } catch (ArithmeticException exception) {
+            // The number context cannot represent 2 / (vidyaPeriod + 1) without rounding
+            factor = NaN.NaN;
+        }
+        this.alpha = factor;
     }
 
     @Override
@@ -66,15 +76,21 @@ public class VIDYAIndicator extends RecursiveCachedIndicator<Num> {
         // Calculate the Chande Momentum Oscillator (CMO)
         Num cmo = cmoIndicator.getValue(index);
 
-        // Scale the EMA factor of the VIDYA period by the normalized |CMO|
-        Num smoothingConstant = cmo.abs()
-                .dividedBy(indicator.getBarSeries().numFactory().hundred())
-                .multipliedBy(alpha);
-
-        // Calculate VIDYA using the smoothing constant
         Num previousVIDYA = getValue(index - 1);
         Num currentPrice = indicator.getValue(index);
-        return previousVIDYA.plus(smoothingConstant.multipliedBy(currentPrice.minus(previousVIDYA)));
+        try {
+            // Scale the EMA factor of the VIDYA period by the normalized |CMO|
+            Num smoothingConstant = cmo.abs()
+                    .dividedBy(indicator.getBarSeries().numFactory().hundred())
+                    .multipliedBy(alpha);
+
+            // Calculate VIDYA using the smoothing constant
+            Num vidya = previousVIDYA.plus(smoothingConstant.multipliedBy(currentPrice.minus(previousVIDYA)));
+            return Num.isFinite(vidya) ? vidya : NaN.NaN;
+        } catch (ArithmeticException exception) {
+            // The number context cannot represent the result without rounding
+            return NaN.NaN;
+        }
     }
 
     @Override
