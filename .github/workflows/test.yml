@@ -42,10 +42,18 @@ jobs:
           echo "merge=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
   maven:
-    name: Maven verification
+    name: Maven verification (${{ matrix.lane }})
     needs: scope
     if: needs.scope.outputs.maven == 'true'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: core
+            modules: .,ta4j-core
+          - lane: downstream
+            modules: ta4j-examples,ta4j-acceleration
     steps:
       - uses: actions/checkout@v6
         with:
@@ -55,8 +63,14 @@ jobs:
           distribution: temurin
           java-version: 25
           cache: maven
+      # The core lane owns core's tests and checks; downstream only needs its artifacts.
+      - name: Install core artifacts for the downstream modules
+        if: matrix.lane == 'downstream'
+        run: scripts/run-full-build-quiet.sh --goals "clean package install:install" -- -pl .,ta4j-core -DskipTests -Djacoco.skip=true
       - name: Run the canonical Maven gate without modifying the checkout
-        run: xvfb-run scripts/run-full-build-quiet.sh --validate-only
+        env:
+          MODULES: ${{ matrix.modules }}
+        run: xvfb-run scripts/run-full-build-quiet.sh --validate-only -- -pl "$MODULES"
 
   scripts:
     name: Script and action verification
