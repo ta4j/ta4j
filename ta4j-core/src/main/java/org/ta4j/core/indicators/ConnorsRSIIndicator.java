@@ -5,7 +5,7 @@ package org.ta4j.core.indicators;
 
 import org.ta4j.core.Indicator;
 import org.ta4j.core.indicators.helpers.PercentRankIndicator;
-import org.ta4j.core.indicators.helpers.DifferenceIndicator;
+import org.ta4j.core.indicators.helpers.PercentageChangeIndicator;
 import org.ta4j.core.indicators.helpers.StreakIndicator;
 import org.ta4j.core.num.Num;
 
@@ -16,7 +16,8 @@ import static org.ta4j.core.num.NaN.NaN;
  *
  * <p>
  * Combines a short-term RSI, RSI of streak length, and the percentile rank of
- * daily price changes.
+ * one-bar returns. As in Connors Research's definition, each price change is
+ * measured as a percentage of the previous price, not in price units.
  *
  * @see <a href=
  *      "https://chartschool.stockcharts.com/table-of-contents/technical-indicators-and-overlays/technical-indicators/connorsrsi">
@@ -75,7 +76,7 @@ public class ConnorsRSIIndicator extends CachedIndicator<Num> {
             throw new IllegalArgumentException("Connors RSI periods must be positive integers");
         }
 
-        DifferenceIndicator priceChangeIndicator = new DifferenceIndicator(indicator);
+        PercentageChangeIndicator priceChangeIndicator = new PercentageChangeIndicator(indicator);
         RSIIndicator priceRsi = new RSIIndicator(indicator, rsiPeriod);
         RSIIndicator streakRsi = new RSIIndicator(new StreakIndicator(indicator), streakRsiPeriod);
         PercentRankIndicator percentRankIndicator = new PercentRankIndicator(priceChangeIndicator, percentRankPeriod);
