@@ -18,6 +18,14 @@ import org.ta4j.core.num.Num;
  * results in a highly responsive yet stable moving average that is particularly
  * useful in dynamic market conditions.
  *
+ * <pre>
+ * VIDYA = VIDYA(prev) + alpha * |CMO| / 100 * (price - VIDYA(prev))
+ * alpha = 2 / (vidyaPeriod + 1)
+ * </pre>
+ *
+ * @see <a href=
+ *      "https://www.metatrader5.com/en/terminal/help/indicators/trend_indicators/vida">
+ *      MetaTrader 5: Variable Index Dynamic Average</a>
  */
 public class VIDYAIndicator extends RecursiveCachedIndicator<Num> {
 
@@ -25,6 +33,7 @@ public class VIDYAIndicator extends RecursiveCachedIndicator<Num> {
     private final int cmoPeriod; // Lookback period for cmoPeriod
     private final int vidyaPeriod; // Lookback period for VIDYA
     private final transient CMOIndicator cmoIndicator;
+    private final transient Num alpha;
 
     /**
      * Constructor.
@@ -32,15 +41,19 @@ public class VIDYAIndicator extends RecursiveCachedIndicator<Num> {
      * @param indicator   Input price indicator (e.g., ClosePriceIndicator).
      * @param cmoPeriod   Lookback period for the Chande Momentum Oscillator.
      * @param vidyaPeriod Lookback period for VIDYA.
+     * @throws IllegalArgumentException if {@code vidyaPeriod < 1}
      */
     public VIDYAIndicator(Indicator<Num> indicator, int cmoPeriod, int vidyaPeriod) {
         super(indicator);
+        if (vidyaPeriod < 1) {
+            throw new IllegalArgumentException("vidyaPeriod must be >= 1");
+        }
 
         this.indicator = indicator;
         this.cmoPeriod = cmoPeriod;
         this.vidyaPeriod = vidyaPeriod;
         this.cmoIndicator = new CMOIndicator(indicator, cmoPeriod);
-
+        this.alpha = getBarSeries().numFactory().numOf(2.0 / (vidyaPeriod + 1));
     }
 
     @Override
@@ -53,8 +66,10 @@ public class VIDYAIndicator extends RecursiveCachedIndicator<Num> {
         // Calculate the Chande Momentum Oscillator (CMO)
         Num cmo = cmoIndicator.getValue(index);
 
-        // Normalize the CMO to derive the smoothing constant
-        Num smoothingConstant = cmo.abs().dividedBy(indicator.getBarSeries().numFactory().hundred());
+        // Scale the EMA factor of the VIDYA period by the normalized |CMO|
+        Num smoothingConstant = cmo.abs()
+                .dividedBy(indicator.getBarSeries().numFactory().hundred())
+                .multipliedBy(alpha);
 
         // Calculate VIDYA using the smoothing constant
         Num previousVIDYA = getValue(index - 1);

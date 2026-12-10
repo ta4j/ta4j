@@ -8,6 +8,7 @@ import static org.ta4j.core.indicators.IndicatorSerializationRoundTripTestSuppor
 
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.ta4j.core.TestUtils.*;
 
 import org.junit.jupiter.api.Test;
@@ -16,6 +17,7 @@ import org.ta4j.core.CsvTestUtils;
 import org.ta4j.core.Indicator;
 import org.ta4j.core.indicators.AbstractIndicatorTest;
 import org.ta4j.core.indicators.helpers.ClosePriceIndicator;
+import org.ta4j.core.mocks.MockBarSeriesBuilder;
 import org.ta4j.core.mocks.MockIndicator;
 import org.ta4j.core.num.Num;
 import org.ta4j.core.num.NumFactory;
@@ -41,6 +43,30 @@ public class VIDYAIndicatorTest extends AbstractIndicatorTest<Indicator<Num>, Nu
 
             assertNumEquals(expected.doubleValue(), value);
         }
+    }
+
+    @Test
+    public void scalesCmoByVidyaPeriodSmoothingFactor() {
+        // A rising series keeps |CMO| at 100, so VIDYA reduces to an EMA with
+        // alpha = 2 / (vidyaPeriod + 1) = 0.5, seeded at the first close
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory)
+                .withData(10, 11, 12, 13, 14, 15, 16, 17)
+                .build();
+        VIDYAIndicator vidya = new VIDYAIndicator(new ClosePriceIndicator(series), 3, 3);
+
+        double[] expected = { 10, 10.5, 11.25, 12.125, 13.0625, 14.03125, 15.015625, 16.0078125 };
+        for (int i = 0; i < expected.length; i++) {
+            assertNumEquals(expected[i], vidya.getValue(i));
+        }
+    }
+
+    @Test
+    public void rejectsVidyaPeriodBelowOne() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(10, 11, 12).build();
+        ClosePriceIndicator close = new ClosePriceIndicator(series);
+
+        assertThrows(IllegalArgumentException.class, () -> new VIDYAIndicator(close, 3, 0));
+        assertThrows(IllegalArgumentException.class, () -> new VIDYAIndicator(close, 3, -1));
     }
 
     @Override
