@@ -7,11 +7,17 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.ta4j.core.TestUtils.assertNumEquals;
 
+import java.math.MathContext;
+import java.math.RoundingMode;
+
 import org.junit.jupiter.api.Test;
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.Indicator;
 import org.ta4j.core.indicators.AbstractIndicatorTest;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
+import org.ta4j.core.num.DecimalNumFactory;
+import org.ta4j.core.num.DoubleNumFactory;
+import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.Num;
 import org.ta4j.core.num.NumFactory;
 
@@ -81,6 +87,42 @@ public class VolumeIndicatorTest extends AbstractIndicatorTest<Indicator<Num>, N
 
         var volumeIndicator = new VolumeIndicator(series, 1);
         assertNumEquals(42, volumeIndicator.getValue(0));
+    }
+
+    @Test
+    public void overflowAndCancellationRecoverFromRetainedVolumes() {
+        assertWindows(DoubleNumFactory.getInstance(), 2, new double[] { 1e308, 1e308, 1, 1 },
+                new double[] { 1e308, Double.NaN, 1e308, 2 });
+    }
+
+    @Test
+    public void oneBarWindowPreservesSmallVolumes() {
+        assertWindows(numFactory, 1, new double[] { 1e16, 1, 2 }, new double[] { 1e16, 1, 2 });
+    }
+
+    @Test
+    public void strictDecimalWindowRecoversAfterRoundingIsRequired() {
+        assertWindows(DecimalNumFactory.getInstance(new MathContext(1, RoundingMode.UNNECESSARY)), 2,
+                new double[] { 9, 2, 1 }, new double[] { 9, Double.NaN, 3 });
+    }
+
+    @Test
+    public void strictDecimalWindowCanRepresentTotalAfterUnrepresentablePartialSum() {
+        assertWindows(DecimalNumFactory.getInstance(new MathContext(1, RoundingMode.UNNECESSARY)), 3,
+                new double[] { 8, 9, 2, 9 }, new double[] { 8, Double.NaN, Double.NaN, 20 });
+    }
+
+    private static void assertWindows(NumFactory factory, int window, double[] volumes, double[] expected) {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(factory).build();
+        for (double volume : volumes) {
+            series.barBuilder().closePrice(0).volume(volume).amount(0).add();
+        }
+        VolumeIndicator sequential = new VolumeIndicator(series, window);
+        for (int i = 0; i < expected.length; i++) {
+            Num value = Double.isNaN(expected[i]) ? NaN.NaN : factory.numOf(expected[i]);
+            assertEquals(value, sequential.getValue(i));
+            assertEquals(value, new VolumeIndicator(series, window).getValue(i));
+        }
     }
 
     @Test
