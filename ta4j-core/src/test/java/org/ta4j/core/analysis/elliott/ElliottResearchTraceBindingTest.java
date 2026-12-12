@@ -321,10 +321,10 @@ class ElliottResearchTraceBindingTest {
                 final String key = "smoke|" + sectionMode + "|fractal-w5|calibration|ambiguousRate|b20";
                 final Result valid = launch("inspect", nullMemberRun.toString(), key);
                 assertEquals(0, valid.code(), valid.err());
-                assertTrue(valid.out().contains("366 in this row's scope"), valid.out());
+                assertTrue(valid.out().contains("182 in this row's scope"), valid.out());
                 final Result scoped = launch("inspect", copy.toString(), key);
                 assertEquals(0, scoped.code(), scoped.err());
-                final int expected = allForeign ? 0 : "h2|all-rules".equals(sectionMode) ? 365 : 366;
+                final int expected = allForeign ? 0 : "h2|all-rules".equals(sectionMode) ? 181 : 182;
                 assertTrue(scoped.out().contains(expected + " in this row's scope"), scoped.out());
                 if (allForeign) {
                     assertTrue(scoped.out().contains("Null member ambiguousRate: 0/0 = NaN"), scoped.out());

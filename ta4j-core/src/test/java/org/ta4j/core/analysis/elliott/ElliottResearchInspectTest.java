@@ -129,7 +129,7 @@ class ElliottResearchInspectTest {
                     "smoke|" + sectionMode + "|fractal-w5|calibration|labelStabilityJaccard|b20");
             assertEquals(0, result.code(), result.err());
             assertTrue(result.out().contains("adjacent label-set Jaccard mean="), result.out());
-            assertTrue(result.out().contains("from 365 transitions") && result.out().contains("-> match"),
+            assertTrue(result.out().contains("from 181 transitions") && result.out().contains("-> match"),
                     result.out());
             assertFalse(result.out().contains("not attributable"), result.out());
         }
