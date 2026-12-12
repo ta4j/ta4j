@@ -25,12 +25,21 @@ public class ROCIndicator extends CachedIndicator<Num> {
      * Constructor.
      *
      * @param indicator the indicator
-     * @param barCount  the time frame
+     * @param barCount  the time frame (must not be negative)
+     * @throws IllegalArgumentException if {@code barCount} is negative
      */
     public ROCIndicator(Indicator<Num> indicator, int barCount) {
-        super(indicator);
+        super(validatedSource(indicator, barCount));
         this.indicator = indicator;
         this.barCount = barCount;
+    }
+
+    private static Indicator<Num> validatedSource(Indicator<Num> indicator, int barCount) {
+        // a negative lookback would compare each bar with a later one
+        if (barCount < 0) {
+            throw new IllegalArgumentException("barCount must not be negative");
+        }
+        return indicator;
     }
 
     @Override
