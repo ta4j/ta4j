@@ -88,7 +88,7 @@ final class TopologyAnalyzer {
         Objects.requireNonNull(grammar, "grammar");
         Objects.requireNonNull(confirmed, "confirmed");
         final int windowStart = Math.max(0, confirmed.size() - maxHistoryPivots);
-        final List<ConfirmedPivot> window = confirmed.subList(windowStart, confirmed.size());
+        final List<ConfirmedPivot> window = List.copyOf(confirmed.subList(windowStart, confirmed.size()));
         if (window.size() < 2) {
             return TopologyAnalysis.insufficientHistory("need at least two confirmed pivots, got " + window.size());
         }

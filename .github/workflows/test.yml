@@ -42,10 +42,20 @@ jobs:
           echo "merge=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
   maven:
-    name: Maven verification
+    name: Maven verification (${{ matrix.lane }})
     needs: scope
     if: needs.scope.outputs.maven == 'true'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: core-tests
+            args: -pl .,ta4j-core -Dspotbugs.skip=true -Dspotless.check.skip=true -Dlicense.skip=true
+          - lane: core-static
+            args: -pl .,ta4j-core -DskipTests -Djacoco.skip=true
+          - lane: downstream
+            args: -pl ta4j-examples,ta4j-acceleration
     steps:
       - uses: actions/checkout@v6
         with:
@@ -55,8 +65,17 @@ jobs:
           distribution: temurin
           java-version: 25
           cache: maven
+      # Each check runs in exactly one lane: core-tests owns core's tests and coverage,
+      # core-static its license, format and SpotBugs checks; downstream only needs core's artifacts.
+      - name: Install core artifacts for the downstream modules
+        if: matrix.lane == 'downstream'
+        run: scripts/run-full-build-quiet.sh --goals "clean package install:install" -- -pl .,ta4j-core -DskipTests -Djacoco.skip=true
       - name: Run the canonical Maven gate without modifying the checkout
-        run: xvfb-run scripts/run-full-build-quiet.sh --validate-only
+        env:
+          LANE_ARGS: ${{ matrix.args }}
+        run: |
+          read -r -a lane_args <<< "$LANE_ARGS"
+          xvfb-run scripts/run-full-build-quiet.sh --validate-only -- "${lane_args[@]}"
 
   scripts:
     name: Script and action verification
