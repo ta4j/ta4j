@@ -4,7 +4,10 @@
 package org.ta4j.core.criteria.drawdown;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.math.MathContext;
+import java.math.RoundingMode;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.IntFunction;
 
@@ -27,6 +30,7 @@ import org.ta4j.core.analysis.cost.ZeroCostModel;
 import org.ta4j.core.indicators.AbstractIndicatorTest;
 import org.ta4j.core.indicators.helpers.ClosePriceIndicator;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
+import org.ta4j.core.num.DecimalNumFactory;
 import org.ta4j.core.num.Num;
 import org.ta4j.core.num.NumFactory;
 
@@ -215,6 +219,45 @@ public class DrawdownTest extends AbstractIndicatorTest<org.ta4j.core.Indicator<
 
         assertNumEquals(50, Drawdown.amount(series, record, pnl, false));
         assertNumEquals(2, Drawdown.length(series, record, pnl, false));
+    }
+
+    @Test
+    void absolutePnLScanRejectsUndefinedEnteringBaseline() {
+        BarSeries series = exactSeries(23, 10);
+        Num price = series.numFactory().numOf(10);
+        Num amount = series.numFactory().numOf(9);
+        BaseTradingRecord fullRecord = new BaseTradingRecord(Trade.buyAt(0, price, amount),
+                Trade.sellAt(1, price, amount));
+        CumulativePnL pnl = new CumulativePnL(series, fullRecord);
+        BaseTradingRecord lastBarOnly = new BaseTradingRecord(TradeType.BUY, 1, 1, new ZeroCostModel(),
+                new ZeroCostModel());
+
+        assertTrue(pnl.getValue(0).isNaN());
+        assertNumEquals(0, pnl.getValue(1));
+        assertTrue(Drawdown.amount(series, lastBarOnly, pnl, false).isNaN());
+        assertNumEquals(0, Drawdown.length(series, lastBarOnly, pnl, false));
+    }
+
+    @Test
+    void absolutePnLScanRejectsUnrepresentableDropBetweenFiniteValues() {
+        BarSeries series = exactSeries(190, 1);
+        Num price = series.numFactory().numOf(100);
+        Num amount = series.numFactory().one();
+        BaseTradingRecord record = new BaseTradingRecord(Trade.buyAt(0, price, amount),
+                Trade.sellAt(1, series.numFactory().one(), amount));
+        CumulativePnL pnl = new CumulativePnL(series, record);
+
+        assertNumEquals(90, pnl.getValue(0));
+        assertNumEquals(-99, pnl.getValue(1));
+        assertTrue(Drawdown.amount(series, record, pnl, false).isNaN());
+        assertNumEquals(0, Drawdown.length(series, record, pnl, false));
+    }
+
+    private static BarSeries exactSeries(double... closes) {
+        return new MockBarSeriesBuilder()
+                .withNumFactory(DecimalNumFactory.getInstance(new MathContext(2, RoundingMode.UNNECESSARY)))
+                .withData(closes)
+                .build();
     }
 
     @Test

@@ -7,8 +7,10 @@ import org.ta4j.core.BarSeries;
 import org.ta4j.core.Indicator;
 import org.ta4j.core.TradingRecord;
 import org.ta4j.core.analysis.CashFlow;
-import org.ta4j.core.analysis.PerformanceIndicator;
+import org.ta4j.core.analysis.CommittedCapitalEquity;
 import org.ta4j.core.analysis.CumulativePnL;
+import org.ta4j.core.analysis.PerformanceIndicator;
+import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.Num;
 
 /**
@@ -28,7 +30,8 @@ public final class Drawdown {
 
     /**
      * Returns the maximum <i>relative</i> drawdown amount for the given equity
-     * curve.
+     * curve. For committed capital equity, a nonempty window without a positive
+     * peak has no relative drawdown and returns NaN.
      *
      * @param series        the bar series
      * @param tradingRecord the trading record (optional, may be {@code null})
@@ -64,7 +67,8 @@ public final class Drawdown {
      * @param curve         the equity curve to scan
      * @param relative      {@code true} to express drawdown relative to the peak,
      *                      {@code false} for absolute terms
-     * @return the maximum drawdown amount
+     * @return the maximum drawdown amount, or NaN for undefined committed-capital
+     *         drawdown or undefined absolute cumulative P&L drawdown
      *
      * @since 0.19
      */
@@ -81,7 +85,8 @@ public final class Drawdown {
      * @param curve         the equity curve to scan
      * @param relative      {@code true} to express drawdown relative to the peak,
      *                      {@code false} for absolute terms
-     * @return the number of bars of the maximum drawdown
+     * @return the number of bars of the maximum drawdown, or zero if the scan
+     *         returns an undefined drawdown amount
      *
      * @since 0.19
      */
@@ -100,6 +105,9 @@ public final class Drawdown {
         var peak = zero;
         var maxDrawdown = zero;
         var maxLength = 0;
+        boolean committedCapital = curve instanceof CommittedCapitalEquity;
+        boolean requiresPositivePeak = relative && committedCapital;
+        boolean guardArithmetic = committedCapital || (!relative && curve instanceof CumulativePnL);
 
         int begin;
         int end;
@@ -138,19 +146,42 @@ public final class Drawdown {
                         : curve.getValue(begin - 1);
                 peakIndex = begin - 1;
             }
+            if (guardArithmetic && !Num.isFinite(peak)) {
+                return new Scan(NaN.NaN, 0);
+            }
             for (long i = begin; i <= end; i++) {
                 int index = (int) i;
                 Num value = curve.getValue(index);
+                if (guardArithmetic && !Num.isFinite(value)) {
+                    return new Scan(NaN.NaN, 0);
+                }
                 // A first slot level with the baseline is the peak itself: no move preceded it.
                 if (value.isGreaterThan(peak) || (index == begin && value.isEqual(peak))) {
                     peak = value;
                     peakIndex = index;
                 }
-                var drop = relative ? peak.minus(value).dividedBy(peak) : peak.minus(value);
+                if (requiresPositivePeak && !peak.isPositive()) {
+                    continue;
+                }
+                Num drop;
+                try {
+                    drop = relative ? peak.minus(value).dividedBy(peak) : peak.minus(value);
+                } catch (ArithmeticException ex) {
+                    if (!guardArithmetic) {
+                        throw ex;
+                    }
+                    return new Scan(NaN.NaN, 0);
+                }
+                if (guardArithmetic && !Num.isFinite(drop)) {
+                    return new Scan(NaN.NaN, 0);
+                }
                 if (drop.isGreaterThan(maxDrawdown)) {
                     maxDrawdown = drop;
                     maxLength = index - peakIndex;
                 }
+            }
+            if (requiresPositivePeak && !peak.isPositive()) {
+                return new Scan(NaN.NaN, 0);
             }
         }
 
