@@ -392,6 +392,10 @@ public class CovarianceIndicatorTest extends AbstractIndicatorTest<Indicator<Num
         Indicator<Num> beyondScale = new FixedIndicator<>(series, unlimited.zero(), unlimited.numOf("1E-2000000000"),
                 unlimited.zero());
         assertThat(new CovarianceIndicator(beyondScale, beyondScale, 2).getValue(1).isNaN()).isTrue();
+
+        Num tiny = unlimited.numOf("1E-2147483647");
+        Indicator<Num> constant = new FixedIndicator<>(series, tiny, tiny, tiny);
+        assertThat(new CovarianceIndicator(constant, constant, 3).getValue(2)).isEqualByComparingTo(unlimited.zero());
     }
 
     @Test

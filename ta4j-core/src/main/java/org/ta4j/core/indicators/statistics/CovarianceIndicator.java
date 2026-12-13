@@ -170,6 +170,8 @@ public class CovarianceIndicator extends CachedIndicator<Num> {
         BigDecimal firstSum = BigDecimal.ZERO;
         BigDecimal secondSum = BigDecimal.ZERO;
         BigDecimal productSum = BigDecimal.ZERO;
+        BigDecimal firstAnchor = null;
+        BigDecimal secondAnchor = null;
         for (long i = startIndex; i <= index; i++) {
             Num firstValue = indicator1.getValue((int) i);
             Num secondValue = indicator2.getValue((int) i);
@@ -212,14 +214,20 @@ public class CovarianceIndicator extends CachedIndicator<Num> {
         BigDecimal firstSum = BigDecimal.ZERO;
         BigDecimal secondSum = BigDecimal.ZERO;
         BigDecimal productSum = BigDecimal.ZERO;
+        BigDecimal firstAnchor = null;
+        BigDecimal secondAnchor = null;
         for (long i = startIndex; i <= index; i++) {
             Num firstValue = indicator1.getValue((int) i);
             Num secondValue = indicator2.getValue((int) i);
             if (!Num.isFinite(firstValue) || !Num.isFinite(secondValue)) {
                 return NaN.NaN;
             }
-            BigDecimal first = firstValue.bigDecimalValue();
-            BigDecimal second = secondValue.bigDecimalValue();
+            if (firstAnchor == null) {
+                firstAnchor = firstValue.bigDecimalValue();
+                secondAnchor = secondValue.bigDecimalValue();
+            }
+            BigDecimal first = offset(firstValue.bigDecimalValue(), firstAnchor);
+            BigDecimal second = offset(secondValue.bigDecimalValue(), secondAnchor);
             firstSum = firstSum.add(first);
             secondSum = secondSum.add(second);
             productSum = productSum.add(first.multiply(second));
@@ -230,6 +238,13 @@ public class CovarianceIndicator extends CachedIndicator<Num> {
                 : MathContext.DECIMAL64;
         return getBarSeries().numFactory()
                 .numOf(n.multiply(productSum).subtract(firstSum.multiply(secondSum)).divide(n.multiply(n), context));
+    }
+
+    // Anchoring keeps constant windows at zero even when squaring raw values would
+    // overflow the scale.
+    private static BigDecimal offset(BigDecimal value, BigDecimal anchor) {
+        BigDecimal offset = value.subtract(anchor);
+        return offset.signum() == 0 ? BigDecimal.ZERO : offset;
     }
 
     private Num calculateFromRunningSums(int index, int numberOfObservations) {
