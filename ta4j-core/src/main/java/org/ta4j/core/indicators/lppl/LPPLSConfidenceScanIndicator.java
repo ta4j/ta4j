@@ -150,7 +150,7 @@ public final class LPPLSConfidenceScanIndicator extends CachedIndicator<LPPLSCon
     @Override
     protected LPPLSConfidence calculate(int index) {
         int startIndex = index - maxWindow + 1;
-        if (index < getCountOfUnstableBars()) {
+        if (startIndex < priceIndicator.getCountOfUnstableBars()) {
             return LPPLSConfidence.undefined();
         }
         double[] logPrices = readLogPrices(startIndex, index);
@@ -279,12 +279,13 @@ public final class LPPLSConfidenceScanIndicator extends CachedIndicator<LPPLSCon
     }
 
     /**
-     * @return source unstable bars plus the bars before the largest window fills
+     * @return source unstable bars plus the bars before the largest window fills,
+     *         capped at {@link Integer#MAX_VALUE}
      * @since 0.30.2
      */
     @Override
     public int getCountOfUnstableBars() {
-        return priceIndicator.getCountOfUnstableBars() + maxWindow - 1;
+        return (int) Math.min(Integer.MAX_VALUE, (long) priceIndicator.getCountOfUnstableBars() + maxWindow - 1);
     }
 
     /**

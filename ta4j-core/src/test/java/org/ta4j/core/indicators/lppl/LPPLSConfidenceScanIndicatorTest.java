@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.Indicator;
+import org.ta4j.core.indicators.averages.SMAIndicator;
 import org.ta4j.core.indicators.helpers.ClosePriceIndicator;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
 import org.ta4j.core.num.DecimalNumFactory;
@@ -73,6 +74,16 @@ class LPPLSConfidenceScanIndicatorTest {
 
         prices[LAST - 50] = 0.0;
         assertThat(scan(prices).getValue(LAST).isDefined()).isFalse();
+    }
+
+    @Test
+    public void sourceWarmUpBeyondTheIndexRangeStaysUndefined() {
+        BarSeries series = LPPLSTestFixtures.series(LPPLSTestFixtures.bubblePrices(10, 2.0, 1));
+        SMAIndicator source = new SMAIndicator(new ClosePriceIndicator(series), Integer.MAX_VALUE);
+        LPPLSConfidenceScanIndicator scan = new LPPLSConfidenceScanIndicator(source, 10, 10, 1);
+
+        assertThat(scan.getCountOfUnstableBars()).isEqualTo(Integer.MAX_VALUE);
+        assertThat(scan.getValue(9)).isEqualTo(LPPLSConfidence.undefined());
     }
 
     @Test
