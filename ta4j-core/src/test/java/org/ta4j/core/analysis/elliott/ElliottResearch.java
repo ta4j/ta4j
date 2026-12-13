@@ -159,7 +159,7 @@ final class ElliottResearch {
             - nullTraceName("", Integer.MAX_VALUE, Integer.MAX_VALUE).length() + TRACES_DIR.length() + 1;
     private static final String LOCK_FILE = ".run.lock";
     private static final int DEFAULT_LIMIT = 10;
-    private static final int SMOKE_BARS = 912;
+    private static final int SMOKE_BARS = 366;
     private static final String SMOKE_DATASET = "smoke";
     private static final String SMOKE_ASSET = "SMOKE-SYN";
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting()
@@ -565,9 +565,9 @@ final class ElliottResearch {
 
     private static Setup smokeSetup() {
         final StudyRunner.Partitions partitions = new StudyRunner.Partitions(
-                List.of(new StudyRunner.Partition("calibration", LocalDate.of(2020, 1, 1), LocalDate.of(2020, 12, 31)),
-                        new StudyRunner.Partition("validation", LocalDate.of(2021, 1, 1), LocalDate.of(2021, 9, 30)),
-                        new StudyRunner.Partition("holdout", LocalDate.of(2021, 10, 1), LocalDate.of(2022, 6, 30))),
+                List.of(new StudyRunner.Partition("calibration", LocalDate.of(2020, 1, 1), LocalDate.of(2020, 6, 30)),
+                        new StudyRunner.Partition("validation", LocalDate.of(2020, 7, 1), LocalDate.of(2020, 9, 30)),
+                        new StudyRunner.Partition("holdout", LocalDate.of(2020, 10, 1), LocalDate.of(2020, 12, 31))),
                 LocalDate.of(2024, 1, 1));
         final DetectorRecipe w3 = new DetectorRecipe("fractal-w3", "fractal", List.of(3));
         final DetectorRecipe w5 = new DetectorRecipe("fractal-w5", "fractal", List.of(5));
