@@ -333,6 +333,12 @@ class IndicatorRedundancyTest {
     }
 
     @Test
+    void logChangesSurviveQuotientsBeyondTheDecimalExponentRange() {
+        assertLogChanges(MathContext.UNLIMITED, new String[] { "1E-17", "1E+2147483647" },
+                new double[] { -17 * Math.log(10), 2147483647 * Math.log(10) });
+    }
+
+    @Test
     void logChangesTellLargeLossesApartUnderCoarseContexts() {
         assertLogChanges(new MathContext(2, RoundingMode.DOWN), new String[] { "1", "1E-4", "1", "1E-40" },
                 new double[] { 0d, -4 * Math.log(10), 0d, -40 * Math.log(10) });
@@ -839,6 +845,7 @@ class IndicatorRedundancyTest {
         assertThat(sweep.sharedVariance("flat", "varying")).isNaN();
         assertThat(sweep.sharedVariance("flat", "flat")).isNaN();
         assertThat(sweep.sharedVariance("varying", "varying")).isEqualTo(1d);
+        assertThat(sweep.groups().get(0).minimumShare()).isNaN();
         assertThat(sweep.representatives()).containsExactly("flat", "varying");
     }
 

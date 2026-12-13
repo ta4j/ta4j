@@ -201,6 +201,14 @@ public class CovarianceIndicator extends CachedIndicator<Num> {
     // Only the final division applies the series context: strict contexts reject
     // intermediates of results they can represent.
     private Num exactCovariance(int startIndex, int index) {
+        try {
+            return exactCovarianceOrThrow(startIndex, index);
+        } catch (ArithmeticException notRepresentable) {
+            return NaN.NaN;
+        }
+    }
+
+    private Num exactCovarianceOrThrow(int startIndex, int index) {
         BigDecimal firstSum = BigDecimal.ZERO;
         BigDecimal secondSum = BigDecimal.ZERO;
         BigDecimal productSum = BigDecimal.ZERO;
@@ -220,14 +228,8 @@ public class CovarianceIndicator extends CachedIndicator<Num> {
         MathContext context = getBarSeries().numFactory().zero() instanceof DecimalNum decimal
                 ? decimal.getMathContext()
                 : MathContext.DECIMAL64;
-        try {
-            return getBarSeries().numFactory()
-                    .numOf(n.multiply(productSum)
-                            .subtract(firstSum.multiply(secondSum))
-                            .divide(n.multiply(n), context));
-        } catch (ArithmeticException notRepresentable) {
-            return NaN.NaN;
-        }
+        return getBarSeries().numFactory()
+                .numOf(n.multiply(productSum).subtract(firstSum.multiply(secondSum)).divide(n.multiply(n), context));
     }
 
     private Num calculateFromRunningSums(int index, int numberOfObservations) {

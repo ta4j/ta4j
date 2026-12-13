@@ -356,7 +356,11 @@ public final class IndicatorRedundancy {
         try {
             return current.minus(previous).doubleValue();
         } catch (ArithmeticException | ClassCastException notRepresentable) {
-            return current.bigDecimalValue().subtract(previous.bigDecimalValue()).doubleValue();
+            try {
+                return current.bigDecimalValue().subtract(previous.bigDecimalValue()).doubleValue();
+            } catch (ArithmeticException scaleOverflow) {
+                return Double.NaN;
+            }
         }
     }
 
@@ -368,10 +372,14 @@ public final class IndicatorRedundancy {
         if (current instanceof DecimalNum || previous instanceof DecimalNum) {
             // The series context may round too coarsely to tell large moves apart.
             BigDecimal base = previous.bigDecimalValue();
-            relative = current.bigDecimalValue()
-                    .subtract(base, MathContext.DECIMAL128)
-                    .divide(base, MathContext.DECIMAL64)
-                    .doubleValue();
+            try {
+                relative = current.bigDecimalValue()
+                        .subtract(base, MathContext.DECIMAL128)
+                        .divide(base, MathContext.DECIMAL64)
+                        .doubleValue();
+            } catch (ArithmeticException scaleOverflow) {
+                return logRatio(current, previous);
+            }
         } else {
             double base = previous.doubleValue();
             relative = (current.doubleValue() - base) / base;
@@ -899,7 +907,7 @@ public final class IndicatorRedundancy {
                 for (int index = 0; index < count; index++) {
                     if (owner[index] == representative) {
                         members.add(values.get(index));
-                        weakest = Math.min(weakest, share[representative][index]);
+                        weakest = Math.min(weakest, reported[representative][index]);
                         total += share[representative][index];
                     }
                 }
