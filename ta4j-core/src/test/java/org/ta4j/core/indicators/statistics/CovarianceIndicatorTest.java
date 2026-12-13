@@ -228,6 +228,18 @@ public class CovarianceIndicatorTest extends AbstractIndicatorTest<Indicator<Num
         assertThat(metric.getCountOfUnstableBars()).isEqualTo(2);
         assertThat(metric.getValue(3).isNaN()).isTrue();
         assertNumEquals(2.0 / 3, metric.getValue(4));
+        assertThat(metric.isStable()).isTrue();
+        assertThat(new CorrelationCoefficientIndicator(source, source, 3).isStable()).isTrue();
+    }
+
+    @Test
+    public void retainedHistoryShorterThanTheWindowIsNotStable() {
+        BarSeries retained = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2, 3, 4, 5, 6).build();
+        retained.setMaximumBarCount(2);
+        ClosePriceIndicator source = new ClosePriceIndicator(retained);
+
+        assertThat(new CovarianceIndicator(source, source, 3).isStable()).isFalse();
+        assertThat(new CorrelationCoefficientIndicator(source, source, 3).isStable()).isFalse();
     }
 
     @Test
@@ -288,6 +300,66 @@ public class CovarianceIndicatorTest extends AbstractIndicatorTest<Indicator<Num
     }
 
     @Test
+    public void strictDecimalWindowEndingAtTheLastIndexStaysInsideIt() {
+        NumFactory strict = DecimalNumFactory.getInstance(new MathContext(10, RoundingMode.UNNECESSARY));
+        int first = Integer.MAX_VALUE - 3;
+        BarSeries fixture = new MockBarSeriesBuilder().withNumFactory(strict).withData(1).build();
+        BarSeries terminalSeries = new BaseBarSeries("terminal", List.of()) {
+            @Override
+            public org.ta4j.core.Bar getBar(int index) {
+                assertThat(index).isGreaterThanOrEqualTo(first);
+                return fixture.getBar(0);
+            }
+
+            @Override
+            public NumFactory numFactory() {
+                return strict;
+            }
+
+            @Override
+            public int getBeginIndex() {
+                return first;
+            }
+
+            @Override
+            public int getEndIndex() {
+                return Integer.MAX_VALUE;
+            }
+
+            @Override
+            public int getBarCount() {
+                return 4;
+            }
+
+            @Override
+            public boolean isEmpty() {
+                return false;
+            }
+
+            @Override
+            public int getMaximumBarCount() {
+                return 4;
+            }
+
+            @Override
+            public synchronized BarSeriesChangeSnapshot getBarSeriesChangeSnapshot(long revision) {
+                return new BarSeriesChangeSnapshot(0, Integer.MAX_VALUE, first - 1, 4, Integer.MAX_VALUE);
+            }
+        };
+        Num[] values = { strict.zero(), strict.zero(), strict.one(), strict.numOf(3) };
+        Indicator<Num> source = new org.ta4j.core.indicators.helpers.ConstantIndicator<>(terminalSeries,
+                strict.zero()) {
+            @Override
+            public Num getValue(int index) {
+                assertThat(index).isGreaterThanOrEqualTo(first);
+                return values[index - first];
+            }
+        };
+        assertThat(new CovarianceIndicator(source, source, 4).calculate(Integer.MAX_VALUE))
+                .isEqualByComparingTo(strict.numOf("1.5"));
+    }
+
+    @Test
     public void retainedBoundaryAlsoHonorsSourceWarmup() {
         BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory)
                 .withData(1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
@@ -328,6 +400,12 @@ public class CovarianceIndicatorTest extends AbstractIndicatorTest<Indicator<Num
 
         assertThat(new CovarianceIndicator(values, values, 4).getValue(3)).isEqualByComparingTo(strict.numOf("1.5"));
         assertThat(new CovarianceIndicator(thirds, thirds, 3).getValue(3).isNaN()).isTrue();
+
+        NumFactory twoDigits = DecimalNumFactory.getInstance(new MathContext(2, RoundingMode.UNNECESSARY));
+        BarSeries coarse = new MockBarSeriesBuilder().withNumFactory(twoDigits).withData(1, 2, 3, 4).build();
+        Indicator<Num> jump = new FixedIndicator<>(coarse, twoDigits.zero(), twoDigits.zero(), twoDigits.zero(),
+                twoDigits.numOf(20));
+        assertThat(new CovarianceIndicator(jump, jump, 4).getValue(3)).isEqualByComparingTo(twoDigits.numOf(75));
     }
 
     @Test
@@ -392,5 +470,18 @@ public class CovarianceIndicatorTest extends AbstractIndicatorTest<Indicator<Num
         Indicator<Num> smaller = new FixedIndicator<>(secondSeries, doubles.zero(), doubles.numOf(1e-123),
                 doubles.zero());
         assertThat(new CovarianceIndicator(small, smaller, 2).getValue(1).doubleValue()).isEqualTo(Double.MIN_VALUE);
+
+        Indicator<Num> thirteen = new FixedIndicator<>(firstSeries, doubles.zero(), doubles.numOf(13 * 0x1.0p-537),
+                doubles.zero());
+        Indicator<Num> power = new FixedIndicator<>(secondSeries, doubles.zero(), doubles.numOf(0x1.0p-536),
+                doubles.zero());
+        assertThat(new CovarianceIndicator(thirteen, power, 2).getValue(1).doubleValue()).isEqualTo(6 * m);
+
+        Indicator<Num> opposite = new FixedIndicator<>(firstSeries, doubles.numOf(-1.7e308), doubles.numOf(1.7e308),
+                doubles.zero());
+        Indicator<Num> onceMinimal = new FixedIndicator<>(secondSeries, doubles.zero(), doubles.numOf(m),
+                doubles.zero());
+        assertThat(new CovarianceIndicator(opposite, onceMinimal, 3).getValue(2).doubleValue())
+                .isCloseTo(1.7e308 * m / 3, within(1e-28));
     }
 }

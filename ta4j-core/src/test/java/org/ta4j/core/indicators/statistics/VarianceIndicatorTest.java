@@ -300,6 +300,66 @@ public class VarianceIndicatorTest extends AbstractIndicatorTest<Indicator<Num>,
     }
 
     @Test
+    public void strictDecimalWindowEndingAtTheLastIndexStaysInsideIt() {
+        NumFactory strict = DecimalNumFactory.getInstance(new MathContext(10, RoundingMode.UNNECESSARY));
+        int first = Integer.MAX_VALUE - 3;
+        BarSeries fixture = new MockBarSeriesBuilder().withNumFactory(strict).withData(1).build();
+        BarSeries terminalSeries = new BaseBarSeries("terminal", List.of()) {
+            @Override
+            public org.ta4j.core.Bar getBar(int index) {
+                assertThat(index).isGreaterThanOrEqualTo(first);
+                return fixture.getBar(0);
+            }
+
+            @Override
+            public NumFactory numFactory() {
+                return strict;
+            }
+
+            @Override
+            public int getBeginIndex() {
+                return first;
+            }
+
+            @Override
+            public int getEndIndex() {
+                return Integer.MAX_VALUE;
+            }
+
+            @Override
+            public int getBarCount() {
+                return 4;
+            }
+
+            @Override
+            public boolean isEmpty() {
+                return false;
+            }
+
+            @Override
+            public int getMaximumBarCount() {
+                return 4;
+            }
+
+            @Override
+            public synchronized BarSeriesChangeSnapshot getBarSeriesChangeSnapshot(long revision) {
+                return new BarSeriesChangeSnapshot(0, Integer.MAX_VALUE, first - 1, 4, Integer.MAX_VALUE);
+            }
+        };
+        Num[] values = { strict.zero(), strict.zero(), strict.one(), strict.numOf(3) };
+        Indicator<Num> source = new org.ta4j.core.indicators.helpers.ConstantIndicator<>(terminalSeries,
+                strict.zero()) {
+            @Override
+            public Num getValue(int index) {
+                assertThat(index).isGreaterThanOrEqualTo(first);
+                return values[index - first];
+            }
+        };
+        assertThat(VarianceIndicator.ofPopulation(source, 4).calculate(Integer.MAX_VALUE))
+                .isEqualByComparingTo(strict.numOf("1.5"));
+    }
+
+    @Test
     public void retainedBoundaryAlsoHonorsSourceWarmup() {
         BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory)
                 .withData(1, 2, 3, 4, 5, 6, 7, 8)

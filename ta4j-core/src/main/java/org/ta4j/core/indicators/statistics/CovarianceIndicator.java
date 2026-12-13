@@ -5,6 +5,7 @@ package org.ta4j.core.indicators.statistics;
 
 import java.math.BigDecimal;
 import java.math.MathContext;
+import java.math.RoundingMode;
 
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.Indicator;
@@ -25,6 +26,8 @@ import org.ta4j.core.num.Num;
  * </p>
  */
 public class CovarianceIndicator extends CachedIndicator<Num> {
+
+    private static final MathContext MIDPOINT_DIGITS = new MathContext(800, RoundingMode.DOWN);
 
     private final Indicator<Num> indicator1;
     private final Indicator<Num> indicator2;
@@ -75,8 +78,7 @@ public class CovarianceIndicator extends CachedIndicator<Num> {
 
     @Override
     protected Num calculate(int index) {
-        int retainedBegin = Math.max(getBarSeries().getBeginIndex(),
-                Math.max(indicator1.getBarSeries().getBeginIndex(), indicator2.getBarSeries().getBeginIndex()));
+        int retainedBegin = retainedBegin();
         if (retainedBegin > 0 && index < stableBoundary()) {
             return NaN.NaN;
         }
@@ -93,14 +95,14 @@ public class CovarianceIndicator extends CachedIndicator<Num> {
         }
         if (getBarSeries().numFactory().zero() instanceof DecimalNum decimal
                 && decimal.getMathContext().getPrecision() == 0) {
-            return exactCovariance(startIndex, index, firstAnchor, secondAnchor);
+            return exactCovariance(startIndex, index);
         }
         try {
             return onlineCovariance(startIndex, index, firstAnchor, secondAnchor, numberOfObservations);
         } catch (ArithmeticException roundingNecessary) {
             // Contexts such as RoundingMode.UNNECESSARY reject intermediate means
             // whose final result is still exact.
-            return exactCovariance(startIndex, index, firstAnchor, secondAnchor);
+            return exactCovariance(startIndex, index);
         }
     }
 
@@ -181,40 +183,51 @@ public class CovarianceIndicator extends CachedIndicator<Num> {
             productSum = productSum.add(first.multiply(second));
         }
         BigDecimal n = BigDecimal.valueOf((long) index - startIndex + 1L);
-        double covariance = n.multiply(productSum)
-                .subtract(firstSum.multiply(secondSum))
-                .divide(n.multiply(n), MathContext.DECIMAL128)
-                .doubleValue();
+        double covariance = nearestDouble(n.multiply(productSum).subtract(firstSum.multiply(secondSum)), n.multiply(n));
         return Double.isFinite(covariance) ? getBarSeries().numFactory().numOf(covariance) : NaN.NaN;
     }
 
-    private Num exactCovariance(int startIndex, int index, Num firstAnchor, Num secondAnchor) {
-        try {
-            return exactCovarianceOrThrow(startIndex, index, firstAnchor, secondAnchor);
-        } catch (ArithmeticException notRepresentable) {
-            return NaN.NaN;
+    // A decimal quotient rounded first could land on a binary midpoint. Enough
+    // digits to hold any double midpoint, plus a sticky digit for an inexact
+    // remainder, keep the final binary rounding exact.
+    private static double nearestDouble(BigDecimal numerator, BigDecimal denominator) {
+        BigDecimal quotient = numerator.divide(denominator, MIDPOINT_DIGITS);
+        if (quotient.multiply(denominator).compareTo(numerator) != 0) {
+            quotient = quotient.add(quotient.ulp().movePointLeft(1).multiply(BigDecimal.valueOf(numerator.signum())));
         }
+        return quotient.doubleValue();
     }
 
-    private Num exactCovarianceOrThrow(int startIndex, int index, Num firstAnchor, Num secondAnchor) {
-        Num zero = getBarSeries().numFactory().zero();
-        Num firstSum = zero;
-        Num secondSum = zero;
-        Num productSum = zero;
+    // Only the final division applies the series context: strict contexts reject
+    // intermediates of results they can represent.
+    private Num exactCovariance(int startIndex, int index) {
+        BigDecimal firstSum = BigDecimal.ZERO;
+        BigDecimal secondSum = BigDecimal.ZERO;
+        BigDecimal productSum = BigDecimal.ZERO;
         for (long i = startIndex; i <= index; i++) {
             Num firstValue = indicator1.getValue((int) i);
             Num secondValue = indicator2.getValue((int) i);
             if (!Num.isFinite(firstValue) || !Num.isFinite(secondValue)) {
                 return NaN.NaN;
             }
-            Num firstOffset = firstValue.minus(firstAnchor);
-            Num secondOffset = secondValue.minus(secondAnchor);
-            firstSum = firstSum.plus(firstOffset);
-            secondSum = secondSum.plus(secondOffset);
-            productSum = productSum.plus(firstOffset.multipliedBy(secondOffset));
+            BigDecimal first = firstValue.bigDecimalValue();
+            BigDecimal second = secondValue.bigDecimalValue();
+            firstSum = firstSum.add(first);
+            secondSum = secondSum.add(second);
+            productSum = productSum.add(first.multiply(second));
         }
-        Num n = getBarSeries().numFactory().numOf(index - startIndex + 1);
-        return n.multipliedBy(productSum).minus(firstSum.multipliedBy(secondSum)).dividedBy(n.multipliedBy(n));
+        BigDecimal n = BigDecimal.valueOf((long) index - startIndex + 1L);
+        MathContext context = getBarSeries().numFactory().zero() instanceof DecimalNum decimal
+                ? decimal.getMathContext()
+                : MathContext.DECIMAL64;
+        try {
+            return getBarSeries().numFactory()
+                    .numOf(n.multiply(productSum)
+                            .subtract(firstSum.multiply(secondSum))
+                            .divide(n.multiply(n), context));
+        } catch (ArithmeticException notRepresentable) {
+            return NaN.NaN;
+        }
     }
 
     private Num calculateFromRunningSums(int index, int numberOfObservations) {
@@ -264,7 +277,7 @@ public class CovarianceIndicator extends CachedIndicator<Num> {
             // A lost mean change only matters once a later observation reuses that mean.
             if (i < index && (lostPrecision(firstMeanChange, firstDifference, count)
                     || lostPrecision(secondMeanChange, secondDifference, count))) {
-                return NaN.NaN;
+                return firstMeanChange instanceof DoubleNum ? exactBinaryCovariance(startIndex, index) : NaN.NaN;
             }
             Num previousWeight = getBarSeries().numFactory().numOf(observations - 1).dividedBy(count);
             Num contribution;
@@ -282,6 +295,16 @@ public class CovarianceIndicator extends CachedIndicator<Num> {
             covariance = covariance.multipliedBy(previousWeight).plus(contribution);
         }
         return Num.isFinite(covariance) ? covariance : NaN.NaN;
+    }
+
+    @Override
+    public boolean isStable() {
+        return super.isStable() && (retainedBegin() <= 0 || getBarSeries().getEndIndex() >= stableBoundary());
+    }
+
+    private int retainedBegin() {
+        return Math.max(getBarSeries().getBeginIndex(),
+                Math.max(indicator1.getBarSeries().getBeginIndex(), indicator2.getBarSeries().getBeginIndex()));
     }
 
     @Override

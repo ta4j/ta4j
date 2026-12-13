@@ -1770,7 +1770,7 @@ public abstract class CachedIndicator<T> extends AbstractIndicator<T> {
      * @param <V>   the value type
      * @return the value read
      * @throws TransientValueException when the value read was transient
-     * @since 0.29.1
+     * @since 0.29.1 (public since 0.30.2)
      */
     public static <V> V readNonTransient(IntFunction<V> read, int index) {
         TransientScope scope = enterTransientScope();

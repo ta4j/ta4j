@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.function.Function;
 import java.util.function.ToDoubleFunction;
 
@@ -88,6 +89,12 @@ public final class IndicatorRedundancy {
 
     /** Default number of contiguous periods every verdict must hold in. */
     public static final int DEFAULT_BLOCKS = 4;
+
+    /**
+     * Largest number of periods; each keeps a correlation matrix of every pair of
+     * indicators.
+     */
+    public static final int MAX_BLOCKS = 64;
 
     /** Default share of a sweep's information its representatives must cover. */
     public static final double DEFAULT_COVERAGE = 0.90;
@@ -194,14 +201,14 @@ public final class IndicatorRedundancy {
      * redundant only if the threshold holds in every one. Defaults to
      * {@value #DEFAULT_BLOCKS}.
      *
-     * @param blocks number of periods, at least 1
+     * @param blocks number of periods, from 1 to {@value #MAX_BLOCKS}
      * @return this builder
-     * @throws IllegalArgumentException if {@code blocks} is less than 1
+     * @throws IllegalArgumentException if {@code blocks} is outside that range
      * @since 0.30.2
      */
     public IndicatorRedundancy blocks(int blocks) {
-        if (blocks < 1) {
-            throw new IllegalArgumentException("blocks must be at least 1");
+        if (blocks < 1 || blocks > MAX_BLOCKS) {
+            throw new IllegalArgumentException("blocks must be between 1 and " + MAX_BLOCKS);
         }
         this.blocks = blocks;
         return this;
@@ -233,8 +240,8 @@ public final class IndicatorRedundancy {
         Map<String, Verdict> verdicts = new LinkedHashMap<>();
         List<Integer> kept = new ArrayList<>();
         for (int candidate = 0; candidate < count; candidate++) {
-            double shared = kept.isEmpty() ? 0d : jointShare(whole, candidate, kept);
-            double worst = kept.isEmpty() ? 0d : worstJointShare(periods, periodSizes, candidate, kept);
+            double shared = jointShare(whole, candidate, kept);
+            double worst = worstJointShare(periods, periodSizes, candidate, kept);
             int target = candidate;
             ToDoubleFunction<List<Integer>> periodShare = chosen -> worstJointShare(periods, periodSizes, target,
                     chosen);
@@ -348,8 +355,8 @@ public final class IndicatorRedundancy {
         }
         try {
             return current.minus(previous).doubleValue();
-        } catch (ArithmeticException notRepresentable) {
-            return current.doubleValue() - previous.doubleValue();
+        } catch (ArithmeticException | ClassCastException notRepresentable) {
+            return current.bigDecimalValue().subtract(previous.bigDecimalValue()).doubleValue();
         }
     }
 
@@ -358,19 +365,18 @@ public final class IndicatorRedundancy {
             return Double.NaN;
         }
         double relative;
-        try {
-            Num difference = current.minus(previous);
-            try {
-                relative = difference.dividedBy(previous).doubleValue();
-            } catch (ArithmeticException nonterminating) {
-                relative = difference.bigDecimalValue()
-                        .divide(previous.bigDecimalValue(), MathContext.DECIMAL64)
-                        .doubleValue();
-            }
-        } catch (ArithmeticException notRepresentable) {
-            return logRatio(current, previous);
+        if (current instanceof DecimalNum || previous instanceof DecimalNum) {
+            // The series context may round too coarsely to tell large moves apart.
+            BigDecimal base = previous.bigDecimalValue();
+            relative = current.bigDecimalValue()
+                    .subtract(base, MathContext.DECIMAL128)
+                    .divide(base, MathContext.DECIMAL64)
+                    .doubleValue();
+        } else {
+            double base = previous.doubleValue();
+            relative = (current.doubleValue() - base) / base;
         }
-        if (Double.isFinite(relative) && relative > -1d) {
+        if (Double.isFinite(relative) && relative > -0.5d && relative < 1d) {
             return Math.log1p(relative);
         }
         return logRatio(current, previous);
@@ -854,9 +860,9 @@ public final class IndicatorRedundancy {
                 double[][] correlation = samples.correlation(0, samples.size());
                 for (int first = 0; first < count; first++) {
                     for (int second = 0; second < count; second++) {
-                        double value = first == second ? 1d : square(correlation[first][second]);
+                        double value = square(correlation[first][second]);
                         reported[first][second] = value;
-                        share[first][second] = Double.isNaN(value) ? 0d : value;
+                        share[first][second] = first == second ? 1d : Double.isNaN(value) ? 0d : value;
                     }
                 }
             } else {
@@ -1174,8 +1180,8 @@ public final class IndicatorRedundancy {
             return bounds;
         }
 
-        // An eviction re-anchors windowed sources at the new head, so values read
-        // before and after it are not comparable; a plain append keeps them.
+        // An eviction re-anchors windowed sources at the new head, so it can cause a
+        // read failure; a plain append cannot.
         static boolean extended(List<Bounds> before, List<Bounds> after) {
             for (int i = 0; i < before.size(); i++) {
                 Bounds was = before.get(i);
@@ -1195,12 +1201,16 @@ public final class IndicatorRedundancy {
         }
 
         static Samples read(BarSeries series, List<Source> sources) {
-            List<BarSeries> observed = observedSeries(series, sources);
+            List<BarSeries> observed = new ArrayList<>(List.of(series));
+            int[][] sourceSeries = new int[sources.size()][];
+            for (int source = 0; source < sources.size(); source++) {
+                sourceSeries[source] = observeSeries(sources.get(source).indicator(), observed);
+            }
             for (int attempt = 0; attempt < MAX_READ_ATTEMPTS; attempt++) {
                 List<Bounds> before = Bounds.capture(observed);
                 Samples samples;
                 try {
-                    samples = readWithin(before, sources);
+                    samples = readWithin(before, sources, sourceSeries);
                 } catch (TransientValueException transientRead) {
                     continue;
                 } catch (RuntimeException failure) {
@@ -1209,7 +1219,8 @@ public final class IndicatorRedundancy {
                     }
                     continue;
                 }
-                if (Bounds.extended(before, Bounds.capture(observed))) {
+                // Even a plain append moves end-anchored windows, such as trend lines.
+                if (before.equals(Bounds.capture(observed))) {
                     return samples;
                 }
             }
@@ -1217,41 +1228,52 @@ public final class IndicatorRedundancy {
                     + MAX_READ_ATTEMPTS + " attempts to read a consistent history");
         }
 
-        private static List<BarSeries> observedSeries(BarSeries series, List<Source> sources) {
-            List<BarSeries> observed = new ArrayList<>();
-            observed.add(series);
+        // Adds the series in the indicator's graph to observed and returns their
+        // positions there.
+        private static int[] observeSeries(Indicator<Num> root, List<BarSeries> observed) {
+            Set<Integer> positions = new TreeSet<>();
             Set<Indicator<?>> visited = Collections.newSetFromMap(new IdentityHashMap<>());
-            Deque<Indicator<?>> pending = new ArrayDeque<>();
-            sources.forEach(source -> pending.add(source.indicator()));
+            Deque<Indicator<?>> pending = new ArrayDeque<>(List.of(root));
             while (!pending.isEmpty()) {
                 Indicator<?> indicator = pending.removeLast();
                 if (!visited.add(indicator)) {
                     continue;
                 }
                 BarSeries dependencySeries = indicator.getBarSeries();
-                if (dependencySeries != null
-                        && observed.stream().noneMatch(known -> IndicatorUtils.isSameSeries(known, dependencySeries))) {
-                    observed.add(dependencySeries);
+                if (dependencySeries != null) {
+                    int position = 0;
+                    while (position < observed.size()
+                            && !IndicatorUtils.isSameSeries(observed.get(position), dependencySeries)) {
+                        position++;
+                    }
+                    if (position == observed.size()) {
+                        observed.add(dependencySeries);
+                    }
+                    positions.add(position);
                 }
                 pending.addAll(indicator.getDependencies());
             }
-            return observed;
+            return positions.stream().mapToInt(Integer::intValue).toArray();
         }
 
-        private static Samples readWithin(List<Bounds> bounds, List<Source> sources) {
+        private static Samples readWithin(List<Bounds> bounds, List<Source> sources, int[][] sourceSeries) {
             int count = sources.size();
-            int begin = 0;
             int end = Integer.MAX_VALUE;
+            long first = 0L;
             for (Bounds each : bounds) {
-                begin = Math.max(begin, each.begin());
                 end = Math.min(end, each.end());
+                first = Math.max(first, each.begin());
             }
-            long warmUp = 0L;
-            for (Source source : sources) {
+            // Each source warms up from the latest head in its own graph.
+            for (int column = 0; column < count; column++) {
+                Source source = sources.get(column);
+                long begin = 0L;
+                for (int position : sourceSeries[column]) {
+                    begin = Math.max(begin, bounds.get(position).begin());
+                }
                 long lag = source.view() == View.LEVEL ? 0L : 1L;
-                warmUp = Math.max(warmUp, source.indicator().getCountOfUnstableBars() + lag);
+                first = Math.max(first, begin + source.indicator().getCountOfUnstableBars() + lag);
             }
-            long first = (long) begin + warmUp;
             if (end < 0 || first > end) {
                 return new Samples(-1, -1, new double[count][0]);
             }
@@ -1280,8 +1302,10 @@ public final class IndicatorRedundancy {
                 }
             }
             int kept = 0;
-            for (boolean ok : valid) {
-                if (ok) {
+            int firstValid = -1;
+            for (int row = 0; row < length; row++) {
+                if (valid[row]) {
+                    firstValid = firstValid < 0 ? start + row : firstValid;
                     kept++;
                 }
             }
@@ -1297,7 +1321,7 @@ public final class IndicatorRedundancy {
                     }
                 }
             }
-            return new Samples(start, end, columns);
+            return new Samples(firstValid, end, columns);
         }
 
         int[] periodSizes(int blocks) {
@@ -1377,6 +1401,8 @@ public final class IndicatorRedundancy {
                         value = Double.NaN;
                     } else if (first == second || Arrays.equals(centered[first], centered[second])) {
                         value = 1d;
+                    } else if (opposite(centered[first], centered[second])) {
+                        value = -1d;
                     } else {
                         double products = 0d;
                         double[] left = centered[first];
@@ -1391,6 +1417,15 @@ public final class IndicatorRedundancy {
                 }
             }
             return result;
+        }
+
+        private static boolean opposite(double[] left, double[] right) {
+            for (int row = 0; row < left.length; row++) {
+                if (left[row] != -right[row]) {
+                    return false;
+                }
+            }
+            return true;
         }
     }
 }

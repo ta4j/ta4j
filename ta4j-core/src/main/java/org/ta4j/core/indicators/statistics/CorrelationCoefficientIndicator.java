@@ -123,6 +123,11 @@ public class CorrelationCoefficientIndicator extends CachedIndicator<Num> {
     }
 
     @Override
+    public boolean isStable() {
+        return super.isStable() && covariance.isStable();
+    }
+
+    @Override
     public int getCountOfUnstableBars() {
         int unstableBars = Math.max(variance1.getCountOfUnstableBars(), variance2.getCountOfUnstableBars());
         return Math.max(unstableBars, covariance.getCountOfUnstableBars());

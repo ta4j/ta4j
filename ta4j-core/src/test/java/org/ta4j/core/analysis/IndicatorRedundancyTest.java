@@ -325,16 +325,23 @@ class IndicatorRedundancyTest {
 
     @Test
     void logChangesKeepBothDirectionsAcrossExtremeDecimalMagnitudes() {
-        assertExtremeLogChanges(MathContext.UNLIMITED);
-        assertExtremeLogChanges(new MathContext(2, RoundingMode.UNNECESSARY));
-    }
-
-    private static void assertExtremeLogChanges(MathContext context) {
-        NumFactory decimals = DecimalNumFactory.getInstance(context);
-        BarSeries series = new MockBarSeriesBuilder().withNumFactory(decimals).build();
-        Num[] levels = { decimals.numOf("2E+410"), decimals.numOf("5E+310"), decimals.numOf("1E-410") };
+        String[] levels = { "2E+410", "5E+310", "1E-410" };
         double[] logarithms = { Math.log(2) + 410 * Math.log(10), Math.log(5) + 310 * Math.log(10),
                 -410 * Math.log(10) };
+        assertLogChanges(MathContext.UNLIMITED, levels, logarithms);
+        assertLogChanges(new MathContext(2, RoundingMode.UNNECESSARY), levels, logarithms);
+    }
+
+    @Test
+    void logChangesTellLargeLossesApartUnderCoarseContexts() {
+        assertLogChanges(new MathContext(2, RoundingMode.DOWN), new String[] { "1", "1E-4", "1", "1E-40" },
+                new double[] { 0d, -4 * Math.log(10), 0d, -40 * Math.log(10) });
+    }
+
+    private static void assertLogChanges(MathContext context, String[] levelText, double[] logarithms) {
+        NumFactory decimals = DecimalNumFactory.getInstance(context);
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(decimals).build();
+        Num[] levels = Arrays.stream(levelText).map(decimals::numOf).toArray(Num[]::new);
         int bars = 121;
         Num[] values = new Num[bars];
         double[] expected = new double[bars];
@@ -566,6 +573,117 @@ class IndicatorRedundancyTest {
 
         assertThat(report.dropped()).isEmpty();
         assertThat(report.pair("tenths", "fifths").correlation()).isNaN();
+        assertThat(report.explain("tenths").sharedVariance()).isNaN();
+        assertThat(report.explain("tenths").worstPeriodSharedVariance()).isNaN();
+    }
+
+    @Test
+    void exactSignInversionsShareAllVariance() {
+        BarSeries series = randomWalk(43);
+        double[] alternating = new double[BARS];
+        double[] inverted = new double[BARS];
+        for (int i = 0; i < BARS; i++) {
+            alternating[i] = i % 2 == 0 ? 1d : -1d;
+            inverted[i] = -alternating[i];
+        }
+
+        IndicatorRedundancy.Report report = IndicatorRedundancy.of(series)
+                .add("alternating", fixed(series, alternating), IndicatorRedundancy.View.LEVEL)
+                .add("inverted", fixed(series, inverted), IndicatorRedundancy.View.LEVEL)
+                .analyze();
+
+        assertThat(report.pair("alternating", "inverted").correlation()).isEqualTo(-1d);
+        assertThat(report.dropped()).containsExactly("inverted");
+    }
+
+    @Test
+    void startIndexIsTheFirstComparedBar() {
+        BarSeries series = randomWalk(47);
+        double[] values = noise(49, BARS);
+        Arrays.fill(values, 0, 5, Double.NaN);
+
+        IndicatorRedundancy.Report report = IndicatorRedundancy.of(series)
+                .add("late", fixed(series, values), IndicatorRedundancy.View.LEVEL)
+                .analyze();
+
+        assertThat(report.startIndex()).isEqualTo(5);
+        assertThat(report.sampleCount()).isEqualTo(BARS - 5);
+    }
+
+    @Test
+    void changesAcceptMixedNumTypes() {
+        BarSeries series = randomWalk(37);
+        NumFactory decimals = DecimalNumFactory.getInstance();
+        double[] levels = noise(39, BARS);
+        Num[] mixed = new Num[BARS];
+        double[] expected = new double[BARS];
+        for (int i = 0; i < BARS; i++) {
+            mixed[i] = i % 2 == 0 ? NUM.numOf(levels[i]) : decimals.numOf(levels[i]);
+            expected[i] = i == 0 ? 0d : levels[i] - levels[i - 1];
+        }
+
+        IndicatorRedundancy.Report report = IndicatorRedundancy.of(series)
+                .add("mixed", new FixedIndicator<>(series, mixed), IndicatorRedundancy.View.CHANGE)
+                .add("reference", fixed(series, expected), IndicatorRedundancy.View.LEVEL)
+                .analyze();
+
+        assertThat(report.pair("mixed", "reference").correlation()).isCloseTo(1d, within(1e-9));
+    }
+
+    @Test
+    void warmUpStartsAtEachSourcesOwnHistory() {
+        BarSeries series = randomWalk(71);
+        BarSeries other = randomWalk(73);
+        other.setMaximumBarCount(BARS - 40);
+        ClosePriceIndicator otherClose = new ClosePriceIndicator(other);
+        Indicator<Num> borrowed = new AbstractIndicator<>(series) {
+            @Override
+            public Num getValue(int index) {
+                return otherClose.getValue(index);
+            }
+
+            @Override
+            public int getCountOfUnstableBars() {
+                return 0;
+            }
+
+            @Override
+            public List<Indicator<?>> getDependencies() {
+                return List.of(otherClose);
+            }
+        };
+
+        IndicatorRedundancy.Report report = IndicatorRedundancy.of(series)
+                .add("sma", new SMAIndicator(new ClosePriceIndicator(series), 11), IndicatorRedundancy.View.LEVEL)
+                .add("borrowed", borrowed, IndicatorRedundancy.View.LEVEL)
+                .analyze();
+
+        assertThat(report.startIndex()).isEqualTo(40);
+    }
+
+    @Test
+    void retriesWhenABarIsAppendedDuringTheRead() {
+        BarSeries series = randomWalk(79);
+        ClosePriceIndicator close = new ClosePriceIndicator(series);
+        AtomicBoolean appended = new AtomicBoolean();
+        Indicator<Num> appendingOnce = new AbstractIndicator<>(series) {
+            @Override
+            public Num getValue(int index) {
+                if (appended.compareAndSet(false, true)) {
+                    series.barBuilder().openPrice(100).highPrice(101).lowPrice(99).closePrice(100).add();
+                }
+                return close.getValue(index);
+            }
+
+            @Override
+            public int getCountOfUnstableBars() {
+                return 0;
+            }
+        };
+
+        IndicatorRedundancy.Report report = IndicatorRedundancy.of(series).add("a", appendingOnce).analyze();
+
+        assertThat(report.endIndex()).isEqualTo(BARS);
     }
 
     @Test
@@ -719,6 +837,8 @@ class IndicatorRedundancyTest {
                 .analyze();
 
         assertThat(sweep.sharedVariance("flat", "varying")).isNaN();
+        assertThat(sweep.sharedVariance("flat", "flat")).isNaN();
+        assertThat(sweep.sharedVariance("varying", "varying")).isEqualTo(1d);
         assertThat(sweep.representatives()).containsExactly("flat", "varying");
     }
 
@@ -805,12 +925,12 @@ class IndicatorRedundancyTest {
         IndicatorRedundancy.Report report = IndicatorRedundancy.of(series)
                 .add("stochK14", new StochasticOscillatorKIndicator(series, 14))
                 .add("willR14", new WilliamsRIndicator(series, 14))
-                .blocks(Integer.MAX_VALUE)
+                .blocks(IndicatorRedundancy.MAX_BLOCKS)
                 .analyze();
 
         assertThat(report.dropped()).isEmpty();
         assertThat(report.pair("stochK14", "willR14").worstPeriodSharedVariance()).isNaN();
-        assertThat(report.blocks()).isEqualTo(Integer.MAX_VALUE);
+        assertThat(report.blocks()).isEqualTo(IndicatorRedundancy.MAX_BLOCKS);
     }
 
     @Test
@@ -826,6 +946,7 @@ class IndicatorRedundancyTest {
         assertThrows(IllegalArgumentException.class, () -> analysis.threshold(0d));
         assertThrows(IllegalArgumentException.class, () -> analysis.threshold(1.01));
         assertThrows(IllegalArgumentException.class, () -> analysis.blocks(0));
+        assertThrows(IllegalArgumentException.class, () -> analysis.blocks(IndicatorRedundancy.MAX_BLOCKS + 1));
         assertThrows(IllegalStateException.class, () -> IndicatorRedundancy.of(series).analyze());
         IndicatorRedundancy.Report report = analysis.analyze();
         assertThrows(IllegalArgumentException.class, () -> report.explain("unknown"));
