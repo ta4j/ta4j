@@ -15,6 +15,7 @@
 
 ### Changed
 
+- **Diagnosable SpotBugs failures**: `scripts/run-full-build-quiet.sh` prints each SpotBugs finding with its bug type, source location and message when the build fails, instead of only the bug count the Maven plugin reports.
 - **Faster CI verification**: the hosted Maven gate runs as three parallel lanes (core tests, core static checks, and examples plus acceleration), each check running exactly once, and the Elliott research smoke recipe now covers 366 synthetic bars instead of 912. `TopologyAnalyzer` copies its pivot window once per analysis instead of walking the replay history on every read.
 - **Depleted and sub-lot accounts keep backtesting**: A dynamic `PositionSizer` result of zero now skips the entry and continues instead of aborting the run. Fixed-amount overloads and exit sizing are unchanged.
 - **Pull request correctness watch**: GitHub PR activity can start fresh Codex reviews with durable per-PR coverage and scoped corrective actions. Maintainers can preview the workflow before activating it.
