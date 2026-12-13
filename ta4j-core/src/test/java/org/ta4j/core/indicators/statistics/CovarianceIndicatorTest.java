@@ -387,5 +387,10 @@ public class CovarianceIndicatorTest extends AbstractIndicatorTest<Indicator<Num
                 doubles.numOf(8 * m), doubles.numOf(6 * m));
         assertThat(new CovarianceIndicator(ulps, roundedAway, 4).getValue(3).doubleValue())
                 .isCloseTo(1.4693679385278594e-39, within(1e-52));
+
+        Indicator<Num> small = new FixedIndicator<>(firstSeries, doubles.zero(), doubles.numOf(1e-200), doubles.zero());
+        Indicator<Num> smaller = new FixedIndicator<>(secondSeries, doubles.zero(), doubles.numOf(1e-123),
+                doubles.zero());
+        assertThat(new CovarianceIndicator(small, smaller, 2).getValue(1).doubleValue()).isEqualTo(Double.MIN_VALUE);
     }
 }

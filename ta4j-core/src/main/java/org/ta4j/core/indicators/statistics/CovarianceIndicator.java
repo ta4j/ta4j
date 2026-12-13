@@ -144,6 +144,11 @@ public class CovarianceIndicator extends CachedIndicator<Num> {
                     .plus(firstDifference.multipliedBy(secondOffset.minus(secondAverageOffset)));
         }
         Num covariance = coDeviationTotal.dividedBy(getBarSeries().numFactory().numOf(numberOfObservations));
+        if (covariance instanceof DoubleNum && Math.abs(covariance.doubleValue()) < Double.MIN_NORMAL) {
+            // Products and the final division can underflow into the subnormal range or to
+            // zero.
+            return exactBinaryCovariance(startIndex, index);
+        }
         return Num.isFinite(covariance) ? covariance : calculateWithoutAnchors(startIndex, index);
     }
 
