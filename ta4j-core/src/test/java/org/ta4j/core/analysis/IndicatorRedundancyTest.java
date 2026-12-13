@@ -323,6 +323,39 @@ class IndicatorRedundancyTest {
         assertChangesAnalyzed(DecimalNumFactory.getInstance(MathContext.UNLIMITED), "1E+310", "1.0000000001E+310");
     }
 
+    @Test
+    void logChangesKeepBothDirectionsAcrossExtremeDecimalMagnitudes() {
+        assertExtremeLogChanges(MathContext.UNLIMITED);
+        assertExtremeLogChanges(new MathContext(2, RoundingMode.UNNECESSARY));
+    }
+
+    private static void assertExtremeLogChanges(MathContext context) {
+        NumFactory decimals = DecimalNumFactory.getInstance(context);
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(decimals).build();
+        Num[] levels = { decimals.numOf("2E+410"), decimals.numOf("5E+310"), decimals.numOf("1E-410") };
+        double[] logarithms = { Math.log(2) + 410 * Math.log(10), Math.log(5) + 310 * Math.log(10),
+                -410 * Math.log(10) };
+        int bars = 121;
+        Num[] values = new Num[bars];
+        double[] expected = new double[bars];
+        for (int i = 0; i < bars; i++) {
+            series.barBuilder().openPrice(1).highPrice(1).lowPrice(1).closePrice(1).add();
+            int level = i % levels.length;
+            values[i] = levels[level];
+            if (i > 0) {
+                expected[i] = logarithms[level] - logarithms[(i - 1) % levels.length];
+            }
+        }
+
+        IndicatorRedundancy.Report report = IndicatorRedundancy.of(series)
+                .add("decimalLogChange", new FixedIndicator<>(series, values), IndicatorRedundancy.View.LOG_CHANGE)
+                .add("reference", fixed(series, expected), IndicatorRedundancy.View.LEVEL)
+                .analyze();
+
+        assertThat(report.sampleCount()).isEqualTo(bars - 1);
+        assertThat(report.pair("decimalLogChange", "reference").correlation()).isCloseTo(1d, within(1e-12));
+    }
+
     private static void assertChangesAnalyzed(NumFactory decimals, String low, String high) {
         BarSeries series = new MockBarSeriesBuilder().withNumFactory(decimals).build();
         Random random = new Random(83);

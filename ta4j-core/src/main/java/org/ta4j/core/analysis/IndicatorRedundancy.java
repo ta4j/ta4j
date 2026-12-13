@@ -3,6 +3,7 @@
  */
 package org.ta4j.core.analysis;
 
+import java.math.BigDecimal;
 import java.math.MathContext;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -26,6 +27,7 @@ import org.ta4j.core.Indicator;
 import org.ta4j.core.indicators.CachedIndicator;
 import org.ta4j.core.indicators.CachedIndicator.TransientValueException;
 import org.ta4j.core.indicators.IndicatorUtils;
+import org.ta4j.core.num.DecimalNum;
 import org.ta4j.core.num.Num;
 
 /**
@@ -366,20 +368,32 @@ public final class IndicatorRedundancy {
                         .doubleValue();
             }
         } catch (ArithmeticException notRepresentable) {
-            return logChange(current.doubleValue(), previous.doubleValue());
+            return logRatio(current, previous);
         }
         if (Double.isFinite(relative) && relative > -1d) {
             return Math.log1p(relative);
         }
-        return logChange(current.doubleValue(), previous.doubleValue());
+        return logRatio(current, previous);
     }
 
-    private static double logChange(double current, double previous) {
-        if (!(current > 0d && previous > 0d)) {
-            return Double.NaN;
+    private static double logRatio(Num current, Num previous) {
+        if (current instanceof DecimalNum || previous instanceof DecimalNum) {
+            BigDecimal numerator = current.bigDecimalValue();
+            BigDecimal denominator = previous.bigDecimalValue();
+            int numeratorPrecision = numerator.precision();
+            int denominatorPrecision = denominator.precision();
+            long numeratorExponent = (long) numeratorPrecision - numerator.scale();
+            long denominatorExponent = (long) denominatorPrecision - denominator.scale();
+            double numeratorMantissa = new BigDecimal(numerator.unscaledValue(), numeratorPrecision).doubleValue();
+            double denominatorMantissa = new BigDecimal(denominator.unscaledValue(), denominatorPrecision)
+                    .doubleValue();
+            return Math.log(numeratorMantissa / denominatorMantissa)
+                    + (numeratorExponent - denominatorExponent) * Math.log(10d);
         }
-        double ratio = current / previous;
-        return Double.isFinite(ratio) && ratio > 0d ? Math.log(ratio) : Math.log(current) - Math.log(previous);
+        double numerator = current.doubleValue();
+        double denominator = previous.doubleValue();
+        double ratio = numerator / denominator;
+        return Double.isFinite(ratio) && ratio > 0d ? Math.log(ratio) : Math.log(numerator) - Math.log(denominator);
     }
 
     private static double square(double value) {
@@ -513,7 +527,10 @@ public final class IndicatorRedundancy {
     public enum View {
         /** Bar-to-bar difference; the default, suited to any indicator. */
         CHANGE,
-        /** Natural log of the bar-to-bar ratio; undefined for non-positive values. */
+        /**
+         * Natural log of the bar-to-bar ratio, including finite positive decimal values
+         * outside the {@code double} range. Undefined for non-positive values.
+         */
         LOG_CHANGE,
         /** The values themselves; only meaningful for indicators without a trend. */
         LEVEL
