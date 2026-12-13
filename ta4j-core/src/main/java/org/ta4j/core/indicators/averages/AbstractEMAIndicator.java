@@ -137,7 +137,15 @@ public abstract class AbstractEMAIndicator extends RecursiveCachedIndicator<Num>
         }
 
         // Standard EMA calculation
-        return prevValue.plus(current.minus(prevValue).multipliedBy(multiplier));
+        try {
+            Num value = prevValue.plus(current.minus(prevValue).multipliedBy(multiplier));
+            // A NaN result lets the next finite input restart the chain
+            return Num.isFinite(value) ? value : NaN;
+        } catch (ArithmeticException unrepresentable) {
+            // the active MathContext cannot represent an intermediate or the result,
+            // e.g. a difference that RoundingMode.UNNECESSARY would have to round
+            return NaN;
+        }
     }
 
     @Override
