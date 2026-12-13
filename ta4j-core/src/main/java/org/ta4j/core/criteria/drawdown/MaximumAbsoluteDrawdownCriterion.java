@@ -19,7 +19,8 @@ import org.ta4j.core.num.Num;
  * The maximum absolute drawdown is the largest observed decline from a
  * cumulative profit peak to a subsequent trough, expressed in absolute terms
  * rather than relative percentage. It is a measure of downside risk and capital
- * exposure during a trading period.
+ * exposure during a trading period. If the scanned cumulative profit or the
+ * drawdown calculation is undefined, the criterion returns NaN.
  *
  * @since 0.19
  */

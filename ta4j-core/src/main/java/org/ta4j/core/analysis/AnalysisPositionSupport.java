@@ -325,7 +325,8 @@ final class AnalysisPositionSupport {
             return new PricedPosition(holdingCostThrough(position, endIndex), 0, null, costBars);
         }
         int entryIndex = position.getEntry().getIndex();
-        long first = entryIndex < window.beginIndex() ? window.beginIndex() : (long) entryIndex + 1;
+        long first = curve instanceof CumulativePnL ? Math.max(entryIndex, window.beginIndex())
+                : entryIndex < window.beginIndex() ? window.beginIndex() : (long) entryIndex + 1;
         if (first > endIndex) {
             return new PricedPosition(holdingCostThrough(position, endIndex), 0, null, costBars);
         }

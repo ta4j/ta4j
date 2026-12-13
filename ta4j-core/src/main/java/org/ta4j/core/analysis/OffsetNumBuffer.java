@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.stream.Stream;
 import org.ta4j.core.BarSeries;
+import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.Num;
 
 /**
@@ -108,11 +109,12 @@ final class OffsetNumBuffer {
 
     /**
      * Adds to the baseline, carrying a realized delta in from before the window.
+     * Unrepresentable sums are undefined.
      *
      * @param delta the carried delta
      */
     void addBaseline(Num delta) {
-        baseline = baseline.plus(delta);
+        baseline = sumOrNaN(baseline, delta);
     }
 
     /**
@@ -200,7 +202,7 @@ final class OffsetNumBuffer {
         if (position < 0 || position >= values.size()) {
             return;
         }
-        values.set((int) position, values.get((int) position).plus(delta));
+        values.set((int) position, sumOrNaN(values.get((int) position), delta));
     }
 
     /**
@@ -220,7 +222,19 @@ final class OffsetNumBuffer {
         int firstPosition = (int) (from - startIndex);
         int lastPosition = (int) Math.min(to - startIndex, values.size() - 1L);
         for (int position = firstPosition; position <= lastPosition; position++) {
-            values.set(position, values.get(position).plus(delta));
+            values.set(position, sumOrNaN(values.get(position), delta));
+        }
+    }
+
+    private static Num sumOrNaN(Num value, Num delta) {
+        if (!Num.isFinite(value) || !Num.isFinite(delta)) {
+            return NaN.NaN;
+        }
+        try {
+            Num sum = value.plus(delta);
+            return Num.isFinite(sum) ? sum : NaN.NaN;
+        } catch (ArithmeticException e) {
+            return NaN.NaN;
         }
     }
 

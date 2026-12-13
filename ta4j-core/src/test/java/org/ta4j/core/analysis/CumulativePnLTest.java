@@ -5,9 +5,12 @@ package org.ta4j.core.analysis;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.ta4j.core.TestUtils.assertNumEquals;
 import java.util.ConcurrentModificationException;
 import java.util.List;
+import java.math.MathContext;
+import java.math.RoundingMode;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -41,6 +44,87 @@ public class CumulativePnLTest extends AbstractIndicatorTest<org.ta4j.core.Indic
 
     public CumulativePnLTest(NumFactory numFactory) {
         super(numFactory);
+    }
+
+    @Test
+    void anUnrepresentableEntryMarkDoesNotPoisonTheNextMarkOrRealizedExit() {
+        NumFactory exact = DecimalNumFactory.getInstance(new MathContext(2, RoundingMode.UNNECESSARY));
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(exact).withData(23, 200, 11, 10).build();
+        Num fillPrice = exact.numOf(10);
+        Num amount = exact.numOf(9);
+        BaseTradingRecord record = new BaseTradingRecord(Trade.buyAt(0, fillPrice, amount),
+                Trade.sellAt(3, fillPrice, amount));
+        CumulativePnL marked = new CumulativePnL(series, record, EquityCurveMode.MARK_TO_MARKET);
+
+        assertTrue(marked.getValue(0).isNaN()); // 23 * 9 cannot be represented.
+        assertTrue(marked.getValue(1).isNaN()); // 200 * 9 is exact, but subtracting the basis is not.
+        assertNumEquals(9, marked.getValue(2));
+        assertNumEquals(0, marked.getValue(3));
+
+        CumulativePnL realized = new CumulativePnL(series, record, EquityCurveMode.REALIZED);
+        assertNumEquals(0, realized.getValue(0));
+        assertNumEquals(0, realized.getValue(1));
+        assertNumEquals(0, realized.getValue(2));
+        assertNumEquals(0, realized.getValue(3));
+    }
+
+    @Test
+    void undefinedRealizedPnlRemainsUndefinedWhenCarriedAcrossPruning() {
+        NumFactory exact = DecimalNumFactory.getInstance(new MathContext(2, RoundingMode.UNNECESSARY));
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(exact).withData(10, 23, 11).build();
+        BaseTradingRecord record = new BaseTradingRecord(Trade.buyAt(0, series, exact.numOf(9)),
+                Trade.sellAt(1, series, exact.numOf(9)));
+
+        CumulativePnL realized = new CumulativePnL(series, record, EquityCurveMode.REALIZED);
+        assertNumEquals(0, realized.getValue(0));
+        assertTrue(realized.getValue(1).isNaN());
+        assertTrue(realized.getValue(2).isNaN());
+
+        series.setMaximumBarCount(1);
+        CumulativePnL pruned = new CumulativePnL(series, record);
+        assertTrue(pruned.getBaselineValue().isNaN());
+        assertTrue(pruned.getValue(2).isNaN());
+    }
+
+    @Test
+    void realizedSumsAreGuardedInTheRetainedSlotsAndCarriedBaseline() {
+        NumFactory exact = DecimalNumFactory.getInstance(new MathContext(2, RoundingMode.UNNECESSARY));
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(exact).withData(10, 90, 10, 37, 11).build();
+        BaseTradingRecord record = new BaseTradingRecord(Trade.buyAt(0, series), Trade.sellAt(1, series),
+                Trade.buyAt(2, series), Trade.sellAt(3, series));
+
+        CumulativePnL realized = new CumulativePnL(series, record, EquityCurveMode.REALIZED);
+        assertNumEquals(80, realized.getValue(1));
+        assertNumEquals(80, realized.getValue(2));
+        assertTrue(realized.getValue(3).isNaN());
+        assertTrue(realized.getValue(4).isNaN());
+
+        series.setMaximumBarCount(3);
+        CumulativePnL prunedOnce = new CumulativePnL(series, record, EquityCurveMode.REALIZED);
+        assertNumEquals(80, prunedOnce.getBaselineValue());
+        assertNumEquals(80, prunedOnce.getValue(2));
+        assertTrue(prunedOnce.getValue(3).isNaN());
+
+        series.setMaximumBarCount(1);
+        CumulativePnL prunedTwice = new CumulativePnL(series, record, EquityCurveMode.REALIZED);
+        assertTrue(prunedTwice.getBaselineValue().isNaN());
+        assertTrue(prunedTwice.getValue(4).isNaN());
+    }
+
+    @Test
+    void anUnrepresentableRebasingValueDoesNotThrowOrCreateRealizedPnl() {
+        NumFactory exact = DecimalNumFactory.getInstance(new MathContext(2, RoundingMode.UNNECESSARY));
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(exact).withData(10, 23, 11).build();
+        BaseTradingRecord record = new BaseTradingRecord(Trade.buyAt(0, series, exact.numOf(9)));
+        series.setMaximumBarCount(2);
+
+        CumulativePnL marked = new CumulativePnL(series, record);
+        assertNumEquals(0, marked.getBaselineValue());
+        assertNumEquals(0, marked.getValue(1));
+        assertTrue(marked.getValue(2).isNaN());
+
+        CumulativePnL realized = new CumulativePnL(series, record, EquityCurveMode.REALIZED);
+        assertNumEquals(0, realized.getValue(2));
     }
 
     @Test
@@ -200,6 +284,25 @@ public class CumulativePnLTest extends AbstractIndicatorTest<org.ta4j.core.Indic
             assertNumEquals(marked.getValue(4), realized.getValue(4));
             assertNumEquals(record.getPositions().get(0).getProfit(), marked.getValue(4), 1e-12);
         }
+    }
+
+    @Test
+    public void marksEntryBarAtCloseAndChargesEntryFeeOnce() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(95d, 95d, 95d).build();
+        BaseTradingRecord record = new BaseTradingRecord(TradeType.BUY, new FixedTransactionCostModel(2d),
+                new ZeroCostModel());
+        record.enter(0, numFactory.hundred(), numFactory.one());
+        record.recordHoldingCost(0, numFactory.one());
+        record.exit(2, numFactory.numOf(95d), numFactory.one());
+
+        CumulativePnL marked = new CumulativePnL(series, record, EquityCurveMode.MARK_TO_MARKET);
+        assertNumEquals(-8, marked.getValue(0));
+        assertNumEquals(-8, marked.getValue(1));
+        assertNumEquals(-10, marked.getValue(2));
+
+        CumulativePnL realized = new CumulativePnL(series, record, EquityCurveMode.REALIZED);
+        assertNumEquals(0, realized.getValue(0));
+        assertNumEquals(-10, realized.getValue(2));
     }
 
     @Test

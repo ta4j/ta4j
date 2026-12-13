@@ -7,7 +7,11 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.ta4j.core.TestUtils.assertNumEquals;
 
+import java.math.MathContext;
+import java.math.RoundingMode;
+
 import org.junit.jupiter.api.Test;
+import org.ta4j.core.BarSeries;
 import org.ta4j.core.BaseTradingRecord;
 import org.ta4j.core.ConstrainedSeriesSupport;
 import org.ta4j.core.Position;
@@ -16,6 +20,8 @@ import org.ta4j.core.analysis.EquityCurveMode;
 import org.ta4j.core.analysis.OpenPositionHandling;
 import org.ta4j.core.criteria.AbstractCriterionTest;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
+import org.ta4j.core.num.DecimalNumFactory;
+import org.ta4j.core.num.Num;
 import org.ta4j.core.num.NumFactory;
 
 public class MaximumAbsoluteDrawdownCriterionTest extends AbstractCriterionTest {
@@ -111,6 +117,27 @@ public class MaximumAbsoluteDrawdownCriterionTest extends AbstractCriterionTest 
 
         assertNumEquals(0d, realizedMarkToMarket.calculate(series, record));
         assertNumEquals(0d, realizedIgnore.calculate(series, record));
+    }
+
+    @Test
+    void undefinedMarkMakesAbsoluteDrawdownUndefined() {
+        BarSeries series = new MockBarSeriesBuilder()
+                .withNumFactory(DecimalNumFactory.getInstance(new MathContext(2, RoundingMode.UNNECESSARY)))
+                .withData(23, 10)
+                .build();
+        Num price = series.numFactory().numOf(10);
+        Num amount = series.numFactory().numOf(9);
+        Trade entry = Trade.buyAt(0, price, amount);
+        Trade exit = Trade.sellAt(1, price, amount);
+        BaseTradingRecord record = new BaseTradingRecord(entry, exit);
+        Position position = new Position(entry, exit);
+        MaximumAbsoluteDrawdownCriterion markToMarket = new MaximumAbsoluteDrawdownCriterion();
+        MaximumAbsoluteDrawdownCriterion realized = new MaximumAbsoluteDrawdownCriterion(EquityCurveMode.REALIZED);
+
+        assertTrue(markToMarket.calculate(series, record).isNaN());
+        assertTrue(markToMarket.calculate(series, position).isNaN());
+        assertNumEquals(0, realized.calculate(series, record));
+        assertNumEquals(0, realized.calculate(series, position));
     }
 
     @Test
