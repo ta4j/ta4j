@@ -6,6 +6,9 @@ package org.ta4j.core.indicators.averages;
 import static org.ta4j.core.TestUtils.*;
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.math.MathContext;
+import java.math.RoundingMode;
+
 import org.junit.jupiter.api.Test;
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.CsvTestUtils;
@@ -15,6 +18,9 @@ import org.ta4j.core.indicators.StochasticIndicator;
 import org.ta4j.core.indicators.helpers.ClosePriceIndicator;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
 import org.ta4j.core.mocks.MockIndicator;
+import org.ta4j.core.num.DecimalNumFactory;
+import org.ta4j.core.num.DoubleNumFactory;
+import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.Num;
 import org.ta4j.core.num.NumFactory;
 
@@ -40,6 +46,70 @@ public class McGinleysMAIndicatorTest extends AbstractIndicatorTest<Indicator<Nu
 
             assertNumEquals(expected.doubleValue(), value);
         }
+    }
+
+    @Test
+    public void speedRatioUsesFourthPowerOfPriceRatio() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(10, 20).build();
+        MCGinleyMAIndicator mcg = new MCGinleyMAIndicator(new ClosePriceIndicator(series), 2);
+
+        assertNumEquals(10, mcg.getValue(0));
+        // 10 + (20 - 10) / (2 * (20 / 10)^4) = 10 + 10 / 32
+        assertNumEquals(10.3125, mcg.getValue(1));
+    }
+
+    @Test
+    public void returnsNaNWhenTheSpeedRatioNeedsRounding() {
+        BarSeries strict = new MockBarSeriesBuilder()
+                .withNumFactory(DecimalNumFactory.getInstance(new MathContext(3, RoundingMode.UNNECESSARY)))
+                .withData(396, 792)
+                .build();
+        MCGinleyMAIndicator mcg = new MCGinleyMAIndicator(new ClosePriceIndicator(strict), 99);
+
+        assertNumEquals(396, mcg.getValue(0));
+        // 99 * (792 / 396)^4 = 1584 needs a fourth digit
+        assertSame(NaN.NaN, mcg.getValue(1));
+    }
+
+    @Test
+    public void returnsNaNWhenTheValueOverflows() {
+        BarSeries doubles = new MockBarSeriesBuilder().withNumFactory(DoubleNumFactory.getInstance())
+                .withData(Double.MAX_VALUE, -Double.MAX_VALUE)
+                .build();
+        MCGinleyMAIndicator mcg = new MCGinleyMAIndicator(new ClosePriceIndicator(doubles), 1);
+
+        // The price change -2 * Double.MAX_VALUE overflows to negative infinity as a
+        // double
+        assertSame(NaN.NaN, mcg.getValue(1));
+    }
+
+    @Test
+    public void returnsNaNWhenTheSpeedRatioOverflows() {
+        BarSeries doubles = new MockBarSeriesBuilder().withNumFactory(DoubleNumFactory.getInstance())
+                .withData(1, 1e80)
+                .build();
+        MCGinleyMAIndicator mcg = new MCGinleyMAIndicator(new ClosePriceIndicator(doubles), 2);
+
+        // (1e80 / 1)^4 overflows, and dividing by it would leave the average at 1
+        assertSame(NaN.NaN, mcg.getValue(1));
+
+        BarSeries finite = new MockBarSeriesBuilder().withNumFactory(DoubleNumFactory.getInstance())
+                .withData(10, 20)
+                .build();
+        assertNumEquals(10.3125, new MCGinleyMAIndicator(new ClosePriceIndicator(finite), 2).getValue(1));
+    }
+
+    @Test
+    public void returnsNaNWhenTheBarCountNeedsRounding() {
+        BarSeries strict = new MockBarSeriesBuilder()
+                .withNumFactory(DecimalNumFactory.getInstance(new MathContext(3, RoundingMode.UNNECESSARY)))
+                .withData(10, 10)
+                .build();
+        MCGinleyMAIndicator mcg = new MCGinleyMAIndicator(new ClosePriceIndicator(strict), 1234);
+
+        assertNumEquals(10, mcg.getValue(0));
+        // 1234 needs a fourth digit
+        assertSame(NaN.NaN, mcg.getValue(1));
     }
 
     @Test
