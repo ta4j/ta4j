@@ -5,6 +5,7 @@ package org.ta4j.core.indicators.averages;
 
 import org.ta4j.core.Indicator;
 import org.ta4j.core.indicators.RecursiveCachedIndicator;
+import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.Num;
 
 /**
@@ -48,7 +49,7 @@ public class MCGinleyMAIndicator extends RecursiveCachedIndicator<Num> {
         }
 
         // McGinley_t = McGinley_(t-1) + (Price_t - McGinley_(t-1)) / (barCount *
-        // (Price_t / McGinley_(t-1))^2)
+        // (Price_t / McGinley_(t-1))^4)
 
         // Get the previous McGinley value
         Num previousMcGinley = getValue(index - 1);
@@ -56,12 +57,22 @@ public class MCGinleyMAIndicator extends RecursiveCachedIndicator<Num> {
         // Current price
         Num currentPrice = indicator.getValue(index);
 
-        // Speed ratio (smoothing factor)
-        Num numBars = indicator.getBarSeries().numFactory().numOf(barCount);
-        Num speedRatio = numBars.multipliedBy(currentPrice.dividedBy(previousMcGinley).pow(2));
+        try {
+            // Speed ratio (smoothing factor)
+            Num numBars = indicator.getBarSeries().numFactory().numOf(barCount);
+            Num speedRatio = numBars.multipliedBy(currentPrice.dividedBy(previousMcGinley).pow(4));
+            if (!Num.isFinite(speedRatio)) {
+                // Dividing by an overflowed speed ratio would hide the overflow as no change
+                return NaN.NaN;
+            }
 
-        // McGinley formula
-        return previousMcGinley.plus(currentPrice.minus(previousMcGinley).dividedBy(speedRatio));
+            // McGinley formula
+            Num mcGinley = previousMcGinley.plus(currentPrice.minus(previousMcGinley).dividedBy(speedRatio));
+            return Num.isFinite(mcGinley) ? mcGinley : NaN.NaN;
+        } catch (ArithmeticException exception) {
+            // The number context cannot represent the result without rounding
+            return NaN.NaN;
+        }
 
     }
 
