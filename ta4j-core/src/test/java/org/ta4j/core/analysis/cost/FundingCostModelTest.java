@@ -6,6 +6,7 @@ package org.ta4j.core.analysis.cost;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.ta4j.core.TestUtils.assertNumEquals;
@@ -499,6 +500,52 @@ class FundingCostModelTest {
 
         assertTrue(model.calculate(position, 2).isNaN());
         assertTrue(model.calculate(position, 1, 2)[1].isNaN());
+    }
+
+    @Test
+    void overflowingCumulativeFundingIsUndefined() {
+        NumFactory factory = DoubleNumFactory.getInstance();
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(factory).withData(1, 1, 1, 1).build();
+        // each settlement is 5e307 * 1 * 2 = 1e308; their sum overflows a double
+        FundingCostModel model = new FundingCostModel(new FixedNumIndicator(series, 0, 5e307, 5e307, 0),
+                new ClosePriceIndicator(series));
+        for (boolean shortSide : new boolean[] { false, true }) {
+            Position position = position(factory, model, 0, 2, shortSide);
+            double settled = shortSide ? -1e308 : 1e308;
+
+            assertNumEquals(0, model.calculate(position, 0));
+            assertNumEquals(settled, model.calculate(position, 1));
+            assertSame(NaN.NaN, model.calculate(position, 2));
+            assertSame(NaN.NaN, model.calculate(position));
+
+            Num[] costs = model.calculate(position, 0, 2);
+            assertNumEquals(0, costs[0]);
+            assertNumEquals(settled, costs[1]);
+            assertSame(NaN.NaN, costs[2]);
+
+            // a window that starts at the overflowed prefix keeps it undefined after the
+            // exit
+            Num[] tail = model.calculate(position, 2, 3);
+            assertSame(NaN.NaN, tail[0]);
+            assertSame(NaN.NaN, tail[1]);
+        }
+    }
+
+    @Test
+    void largeDecimalCumulativeFundingStaysFinite() {
+        NumFactory factory = DecimalNumFactory.getInstance();
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(factory).withData(1, 1, 1, 1).build();
+        FundingCostModel model = new FundingCostModel(new FixedNumIndicator(series, "0", "5e307", "5e307", "0"),
+                new ClosePriceIndicator(series));
+        for (boolean shortSide : new boolean[] { false, true }) {
+            Position position = position(factory, model, 0, 2, shortSide);
+            Num total = factory.numOf(shortSide ? "-2e308" : "2e308");
+
+            assertNumEquals(total, model.calculate(position, 2));
+            Num[] costs = model.calculate(position, 0, 3);
+            assertNumEquals(total, costs[2]);
+            assertNumEquals(total, costs[3]);
+        }
     }
 
     @ParameterizedTest

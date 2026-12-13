@@ -162,7 +162,7 @@ public final class FundingCostModel implements CostModel {
         for (long index = start; index <= end; index++) {
             Num settlement = settlement(entry, (int) index);
             if (settlement != null) {
-                total = total.plus(settlement);
+                total = accumulate(total, settlement);
             }
         }
         if (start <= end) {
@@ -218,7 +218,7 @@ public final class FundingCostModel implements CostModel {
         for (long index = start; index < firstIndex && index <= end; index++) {
             Num settlement = settlement(entry, (int) index);
             if (settlement != null) {
-                total = total.plus(settlement);
+                total = accumulate(total, settlement);
             }
         }
         Num cost = total;
@@ -227,7 +227,7 @@ public final class FundingCostModel implements CostModel {
             if (index >= start && index <= end) {
                 Num settlement = settlement(entry, index);
                 if (settlement != null) {
-                    total = total.plus(settlement);
+                    total = accumulate(total, settlement);
                     cost = total;
                 }
             }
@@ -240,6 +240,12 @@ public final class FundingCostModel implements CostModel {
             }
         }
         return costs;
+    }
+
+    private static Num accumulate(Num total, Num settlement) {
+        // two finite settlements can still overflow the running total
+        Num sum = total.plus(settlement);
+        return Num.isFinite(sum) ? sum : NaN.NaN;
     }
 
     private Num settlement(Trade entry, int index) {
