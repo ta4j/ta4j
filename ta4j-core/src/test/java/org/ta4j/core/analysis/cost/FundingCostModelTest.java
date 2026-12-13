@@ -35,6 +35,7 @@ import org.ta4j.core.analysis.CumulativePnL;
 import org.ta4j.core.backtest.BarSeriesManager;
 import org.ta4j.core.backtest.TradeOnCurrentCloseModel;
 import org.ta4j.core.indicators.AbstractIndicator;
+import org.ta4j.core.indicators.CachedIndicator;
 import org.ta4j.core.indicators.helpers.ClosePriceIndicator;
 import org.ta4j.core.indicators.helpers.FixedIndicator;
 import org.ta4j.core.indicators.helpers.FixedNumIndicator;
@@ -205,6 +206,100 @@ class FundingCostModelTest {
         FundingCostModel invalid = new FundingCostModel(new FixedNumIndicator(series, 0, 0.001, 0, 0),
                 new FixedIndicator<>(series, factory.numOf(100), NaN.NaN, factory.numOf(120), factory.numOf(130)));
         assertTrue(invalid.calculate(position(factory, invalid, 0, 3, false)).isNaN());
+    }
+
+    @Test
+    void markedTransientRateAndMarkRestartTheEntireCalculation() {
+        for (boolean ranged : new boolean[] { false, true }) {
+            for (boolean transientRate : new boolean[] { false, true }) {
+                NumFactory factory = DecimalNumFactory.getInstance();
+                BarSeries series = new MockBarSeriesBuilder().withNumFactory(factory).withData(100, 110, 120).build();
+                long revision = series.getBarHistoryRevision();
+                AtomicInteger failures = new AtomicInteger(1);
+                AtomicInteger rateReads = new AtomicInteger();
+                Indicator<Num> rates = new FixedNumIndicator(series, 0, 0.001, 0.002);
+                Indicator<Num> marks = new ClosePriceIndicator(series);
+                if (transientRate) {
+                    rates = missingAtLastBar(rates, failures, true);
+                } else {
+                    marks = missingAtLastBar(marks, failures, true);
+                }
+                FundingCostModel model = new FundingCostModel(countedIndicator(rates, rateReads, 4), marks);
+                Position position = position(factory, model, 0, 2, false);
+                if (ranged) {
+                    Num[] costs = model.calculate(position, 1, 2);
+                    assertNumEquals(0.22, costs[0]);
+                    assertNumEquals(0.70, costs[1]);
+                } else {
+                    assertNumEquals(0.70, position.getHoldingCost(2));
+                }
+                assertEquals(4, rateReads.get(), "both bars must be read on each attempt");
+                assertEquals(revision, series.getBarHistoryRevision());
+                assertEquals(0, series.getBeginIndex());
+                assertEquals(2, series.getEndIndex());
+            }
+        }
+    }
+
+    @Test
+    void markedTransientRateAndMarkExhaustTheCalculationRetries() {
+        for (boolean ranged : new boolean[] { false, true }) {
+            for (boolean transientRate : new boolean[] { false, true }) {
+                NumFactory factory = DecimalNumFactory.getInstance();
+                BarSeries series = new MockBarSeriesBuilder().withNumFactory(factory).withData(100, 110, 120).build();
+                AtomicInteger failures = new AtomicInteger(3);
+                AtomicInteger reads = new AtomicInteger();
+                Indicator<Num> rates = new FixedNumIndicator(series, 0, 0.001, 0.002);
+                Indicator<Num> marks = new ClosePriceIndicator(series);
+                if (transientRate) {
+                    rates = missingAtLastBar(rates, failures, true);
+                } else {
+                    marks = missingAtLastBar(marks, failures, true);
+                }
+                FundingCostModel model = new FundingCostModel(countedIndicator(rates, reads, 6), marks);
+                Position position = position(factory, model, 0, 2, false);
+                if (ranged) {
+                    assertThrows(ConcurrentModificationException.class, () -> model.calculate(position, 1, 2));
+                } else {
+                    assertThrows(ConcurrentModificationException.class, () -> position.getHoldingCost(2));
+                }
+                assertEquals(0, failures.get());
+                assertEquals(6, reads.get());
+            }
+        }
+    }
+
+    @Test
+    void deterministicCachedNaNRateSkipsSettlementAndNaNMarkLeavesCostUndefined() {
+        NumFactory factory = DecimalNumFactory.getInstance();
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(factory).withData(100, 110, 120).build();
+        Indicator<Num> rates = new FixedNumIndicator(series, 0, 0.001, 0.002);
+        Indicator<Num> marks = new ClosePriceIndicator(series);
+        FundingCostModel missingRate = new FundingCostModel(missingAtLastBar(rates, new AtomicInteger(0), false),
+                marks);
+        Position ratePosition = position(factory, missingRate, 0, 2, false);
+        assertNumEquals(0.22, ratePosition.getHoldingCost(2));
+        assertNumEquals(0.22, missingRate.calculate(ratePosition, 1, 2)[1]);
+
+        FundingCostModel missingMark = new FundingCostModel(rates,
+                missingAtLastBar(marks, new AtomicInteger(0), false));
+        Position markPosition = position(factory, missingMark, 0, 2, false);
+        assertTrue(markPosition.getHoldingCost(2).isNaN());
+        Num[] costs = missingMark.calculate(markPosition, 1, 2);
+        assertNumEquals(0.22, costs[0]);
+        assertTrue(costs[1].isNaN());
+    }
+
+    @Test
+    void materializedPnlRecoversFromTransientFundingMark() {
+        NumFactory factory = DecimalNumFactory.getInstance();
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(factory).withData(100, 110, 120).build();
+        Indicator<Num> rates = new FixedNumIndicator(series, 0, 0.001, 0.002);
+        Indicator<Num> marks = missingAtLastBar(new ClosePriceIndicator(series), new AtomicInteger(1), true);
+        FundingCostModel model = new FundingCostModel(rates, marks);
+        CumulativePnL curve = new CumulativePnL(series, position(factory, model, 0, 2, false));
+        assertNumEquals(19.78, curve.getValue(1));
+        assertNumEquals(79.30, curve.getValue(2));
     }
 
     @ParameterizedTest
@@ -440,6 +535,26 @@ class FundingCostModelTest {
             @Override
             public int getCountOfUnstableBars() {
                 return delegate.getCountOfUnstableBars();
+            }
+        };
+    }
+
+    private static Indicator<Num> missingAtLastBar(Indicator<Num> delegate, AtomicInteger failures, boolean marked) {
+        return new CachedIndicator<>(delegate) {
+            @Override
+            protected Num calculate(int index) {
+                if (index == 2 && (!marked || failures.getAndDecrement() > 0)) {
+                    if (marked) {
+                        markResultTransient();
+                    }
+                    return NaN.NaN;
+                }
+                return delegate.getValue(index);
+            }
+
+            @Override
+            public int getCountOfUnstableBars() {
+                return 0;
             }
         };
     }
