@@ -388,6 +388,25 @@ public class ChangePointProbabilityIndicatorTest {
     }
 
     @Test
+    public void coldReplayStartsAtRetainedDependencyHead() {
+        double[] observations = gaussian(69L, 120, 0, 1);
+        BarSeries series = closesOf(observations);
+        BarSeries dependency = closesOf(Arrays.copyOf(observations, 100));
+        dependency.setMaximumBarCount(10);
+        ChangePointProbabilityIndicator probability = new ChangePointProbabilityIndicator(
+                closesIndexedOn(series, dependency));
+
+        assertThat(probability.getValue(99).isNaN()).isTrue();
+        for (int i = 100; i < 109; i++) {
+            dependency.barBuilder().closePrice(100 + observations[i]).add();
+            assertThat(probability.getValue(i).isNaN()).isTrue();
+        }
+        dependency.barBuilder().closePrice(100 + observations[109]).add();
+        assertThat(probability.getValue(108).isNaN()).isTrue();
+        assertThat(probability.getValue(109).isNaN()).isFalse();
+    }
+
+    @Test
     public void mutatedDependencyTerminalBarIsReplayed() {
         double[] observations = gaussian(71L, 22, 0, 1);
         BarSeries series = closesOf(observations);

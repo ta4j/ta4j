@@ -249,6 +249,10 @@ public class ChangePointProbabilityIndicator extends CachedIndicator<Num> {
             sourceBeginIndexes[i] = sourceBeginIndex;
         }
         int beginIndex = series.getBeginIndex();
+        int replayBeginIndex = beginIndex;
+        for (int sourceBeginIndex : sourceBeginIndexes) {
+            replayBeginIndex = Math.max(replayBeginIndex, sourceBeginIndex);
+        }
         if (reanchored) {
             // A source that reanchors to the retained window breaks the chain.
             checkpoints.clear();
@@ -268,16 +272,17 @@ public class ChangePointProbabilityIndicator extends CachedIndicator<Num> {
         }
 
         ChangePointPosterior.Frame frame = ChangePointPosterior.Frame.unavailable();
-        int from = beginIndex;
+        int from = replayBeginIndex;
         Map.Entry<Integer, ChangePointPosterior.Frame> checkpoint = checkpoints.floorEntry(target);
         if (checkpoint != null && checkpoint.getKey() == target) {
             return checkpoint.getValue();
         }
-        if (checkpoint != null) {
+        if (checkpoint != null && checkpoint.getKey() + 1 >= replayBeginIndex) {
             frame = checkpoint.getValue();
             from = checkpoint.getKey() + 1;
         }
-        if (cursorFrame != null && cursorIndex < target && cursorIndex + 1 >= from) {
+        if (cursorFrame != null && cursorIndex < target && cursorIndex + 1 >= replayBeginIndex
+                && cursorIndex + 1 >= from) {
             frame = cursorFrame;
             from = cursorIndex + 1;
         }
@@ -293,7 +298,7 @@ public class ChangePointProbabilityIndicator extends CachedIndicator<Num> {
         int newCursorIndex = -1;
         ChangePointPosterior.Frame newCursorFrame = null;
         for (int step = from; step <= target; step++) {
-            if (!frame.isAvailable() && step - beginIndex < sourceUnstableBars) {
+            if (!frame.isAvailable() && step - replayBeginIndex < sourceUnstableBars) {
                 // A new seed waits for the source warm-up without reading it.
                 frame = ChangePointPosterior.Frame.unavailable();
             } else {
