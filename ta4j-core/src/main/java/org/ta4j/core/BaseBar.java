@@ -11,7 +11,10 @@ import java.lang.ref.WeakReference;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.NavigableMap;
@@ -28,6 +31,9 @@ public class BaseBar implements Bar {
     private static final long serialVersionUID = 8038383777467488147L;
 
     private static final ThreadLocal<MutationState> MUTATION_STATE = new ThreadLocal<>();
+    private static final ConcurrentBarSeries[] NO_WRITE_LEASES = new ConcurrentBarSeries[0];
+    private static final Comparator<ConcurrentBarSeries> LEASE_ORDER = Comparator
+            .comparingLong(ConcurrentBarSeries::retainedMutationLockOrder);
 
     /**
      * Weak retaining-series registrations. The common single-owner case keeps only
@@ -121,10 +127,16 @@ public class BaseBar implements Bar {
         }
     }
 
-    private static final class MutationState {
+    /**
+     * Thread-local scope of a bar mutation. A scope that defers nested publication
+     * collects the publications of every other bar the mutation changes, so they
+     * run only after the mutating thread has released the write leases it holds.
+     */
+    static final class MutationState {
 
         private final BaseBar bar;
         private final MutationState nestedPublicationSink;
+        private final ConcurrentBarSeries[] leases;
         private List<RetainedBarMutationPublication> nestedPublications;
         private int suppressionDepth;
         private int publicationCount;
@@ -132,15 +144,31 @@ public class BaseBar implements Bar {
         private MutationState(final BaseBar bar, final boolean defersNestedPublication) {
             this.bar = bar;
             this.nestedPublicationSink = defersNestedPublication ? this : null;
+            this.leases = NO_WRITE_LEASES;
+        }
+
+        private MutationState(final BaseBar bar, final ConcurrentBarSeries[] leases) {
+            this.bar = bar;
+            this.nestedPublicationSink = this;
+            this.leases = leases;
         }
 
         private MutationState(final BaseBar bar, final MutationState enclosingState) {
             this.bar = bar;
             this.nestedPublicationSink = enclosingState == null ? null : enclosingState.nestedPublicationSink;
+            this.leases = NO_WRITE_LEASES;
         }
 
         private boolean defersNestedPublication() {
             return nestedPublicationSink != null;
+        }
+
+        /**
+         * @return the series whose write locks the mutation collecting nested
+         *         publications holds; they may publish while it runs
+         */
+        private ConcurrentBarSeries[] nestedPublicationLeases() {
+            return nestedPublicationSink.leases;
         }
 
         private void deferNestedPublication(final RetainedBarMutationPublication publication) {
@@ -559,10 +587,27 @@ public class BaseBar implements Bar {
         return trades;
     }
 
+    /**
+     * {@inheritDoc}
+     *
+     * <p>
+     * Called directly on a bar retained by {@link ConcurrentBarSeries} instances,
+     * this takes their write locks before any field changes; see
+     * {@link #addPrice(Num)}.
+     */
     @Override
     public void addTrade(Num tradeVolume, Num tradePrice) {
-        applyTrade(tradeVolume, tradePrice);
-        publishRetainedBarMutation();
+        final MutationState scope = beginDirectMutation();
+        Throwable failure = null;
+        try {
+            applyTrade(tradeVolume, tradePrice);
+            publishRetainedBarMutation();
+        } catch (RuntimeException | Error cause) {
+            failure = cause;
+            throw cause;
+        } finally {
+            endDirectMutation(scope, failure);
+        }
     }
 
     final synchronized RetainedBarMutationPublication deferAddTrade(final BaseBarSeries origin, final Num tradeVolume,
@@ -611,7 +656,7 @@ public class BaseBar implements Bar {
         // Match the originating series' fallback for every retaining series.
         final int publicationCount = Math.max(1, deferredState.publicationCount);
         final RetainedBarMutationPublication primaryPublication = captureRetainedBarMutation(publicationCount, origin,
-                failure);
+                deferredState.leases, failure);
         final RetainedBarMutationPublication publication = RetainedBarMutationPublication.combine(primaryPublication,
                 deferredState.nestedPublications());
         if (nestedMutation) {
@@ -691,18 +736,46 @@ public class BaseBar implements Bar {
      * Adds a price to the bar, folding the existing open and close prices into
      * freshly initialized extrema so the OHLC invariant survives every mutation
      * path.
+     *
+     * <p>
+     * Called directly on a bar retained by {@link ConcurrentBarSeries} instances,
+     * this takes each series' write lock before any field changes and publishes the
+     * mutation to those series before releasing the locks. A reader holding a
+     * series read lock therefore never sees the new values under the previous
+     * history revision, and the call waits for such readers to finish. The locks
+     * are taken in series creation order and the call never waits for one while
+     * holding another, so concurrent mutations of a bar shared by several series
+     * cannot deadlock each other. Calls made through a series, inside
+     * {@link ConcurrentBarSeries#withWriteLock(Runnable)} or from another bar
+     * mutation take no further locks: the enclosing operation already serializes
+     * its series and publishes the others after the outermost lease is released.
+     * Bars retained only by {@link BaseBarSeries} instances, or by no series, take
+     * no locks.
+     *
+     * <p>
+     * The guarantee covers the series retaining the bar when the locks are taken. A
+     * series that starts retaining it afterwards, and the series of a companion bar
+     * that a subclass also changes, are published only after the locks are
+     * released: waiting for their locks meanwhile could deadlock with a mutation
+     * that holds them. Their readers can therefore see the bar mid-update. A
+     * companion bar is not locked or changed atomically with this one.
      */
     @Override
     public void addPrice(Num price) {
+        final MutationState scope = beginDirectMutation();
+        Throwable failure = null;
         try {
             applyTradePrice(price);
             final MutationState state = currentMutationState();
             if (state == null || state.suppressionDepth == 0) {
                 publishRetainedBarMutation();
             }
-        } catch (RuntimeException | Error failure) {
-            publishRetainedBarMutationAfterFailure(failure);
-            throw failure;
+        } catch (RuntimeException | Error cause) {
+            failure = cause;
+            publishRetainedBarMutationAfterFailure(cause);
+            throw cause;
+        } finally {
+            endDirectMutation(scope, failure);
         }
     }
 
@@ -779,6 +852,157 @@ public class BaseBar implements Bar {
         }
     }
 
+    /**
+     * Starts a direct mutation of this bar by taking the write lock of every
+     * {@link ConcurrentBarSeries} retaining it before any field changes, so the
+     * mutation and its history revisions become visible to readers of those series
+     * together. Takes nothing when a series operation, an enclosing
+     * {@link ConcurrentBarSeries#withWriteLock(Runnable)} lease or another bar
+     * mutation on this thread already scopes the mutation, and for bars retained
+     * only by {@link BaseBarSeries} instances or by no series.
+     *
+     * <p>
+     * A series that starts retaining the bar before the locks are held is locked
+     * too. One that starts afterwards is published only after the locks are
+     * released, like the series of any other bar the mutation changes.
+     *
+     * @return the scope to pass to {@link #endDirectMutation}, or {@code null} if
+     *         no lock was taken
+     */
+    final MutationState beginDirectMutation() {
+        if (MUTATION_STATE.get() != null || ConcurrentBarSeries.isDeferringRetainedMutationCallbacks()) {
+            return null;
+        }
+        ConcurrentBarSeries[] leases = concurrentRetainingSeries();
+        while (leases.length > 0) {
+            acquireWriteLeases(leases);
+            if (!isRetainedByUnleasedConcurrentSeries(leases)) {
+                final MutationState scope = new MutationState(this, leases);
+                MUTATION_STATE.set(scope);
+                return scope;
+            }
+            releaseWriteLeases(leases, leases.length);
+            leases = concurrentRetainingSeries();
+        }
+        return null;
+    }
+
+    /**
+     * Ends a direct mutation. Publishes to the series whose locks the mutation
+     * holds before releasing them, and to every other series after: waiting for
+     * another series' lock while holding these could deadlock with a mutation that
+     * holds it.
+     *
+     * @param scope   the scope returned by {@link #beginDirectMutation()}
+     * @param failure the failure the mutation ended with, or {@code null}; it is
+     *                thrown after publication, with publication failures suppressed
+     *                into it
+     */
+    final void endDirectMutation(final MutationState scope, final Throwable failure) {
+        if (scope == null) {
+            return;
+        }
+        MUTATION_STATE.remove();
+        final RetainedBarMutationPublication publication;
+        try {
+            publication = completeDeferredMutation(null, scope, null, failure);
+        } finally {
+            releaseWriteLeases(scope.leases, scope.leases.length);
+        }
+        publication.publish();
+    }
+
+    /**
+     * Takes every lock without awaiting one while holding another, so concurrent
+     * mutations of a bar shared by several series cannot wait on each other in a
+     * cycle. On contention all locks are released, the contended one is awaited and
+     * acquisition starts over. Beginning with the first lock in creation order
+     * makes competing mutations queue on the same lock, so one of them always
+     * proceeds.
+     */
+    private static void acquireWriteLeases(final ConcurrentBarSeries[] series) {
+        while (true) {
+            series[0].lockForRetainedMutation();
+            int acquired = 1;
+            while (acquired < series.length && series[acquired].tryLockForRetainedMutation()) {
+                acquired++;
+            }
+            if (acquired == series.length) {
+                return;
+            }
+            releaseWriteLeases(series, acquired);
+            final ConcurrentBarSeries contended = series[acquired];
+            contended.lockForRetainedMutation();
+            contended.unlockAfterRetainedMutation();
+        }
+    }
+
+    private static void releaseWriteLeases(final ConcurrentBarSeries[] series, final int count) {
+        for (int index = count - 1; index >= 0; index--) {
+            series[index].unlockAfterRetainedMutation();
+        }
+    }
+
+    private static boolean isLeased(final BaseBarSeries series, final ConcurrentBarSeries[] leases) {
+        for (final ConcurrentBarSeries lease : leases) {
+            if (lease == series) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * @return whether a concurrent series that is not in {@code leases} retains
+     *         this bar
+     */
+    private boolean isRetainedByUnleasedConcurrentSeries(final ConcurrentBarSeries[] leases) {
+        synchronized (this) {
+            if (retainingSeries == null) {
+                return retainingSeriesOwner != null && retainingSeriesOwner.get() instanceof ConcurrentBarSeries owner
+                        && !isLeased(owner, leases);
+            }
+            for (final RetainingSeriesRegistration registration : retainingSeries.keySet()) {
+                if (registration.get() instanceof ConcurrentBarSeries concurrent && !isLeased(concurrent, leases)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
+    /**
+     * Snapshots the concurrent series retaining this bar in lock order. The bar
+     * monitor is held only for the snapshot: series operations take their write
+     * lock before this monitor, so locking a series while holding it would invert
+     * that order.
+     */
+    private ConcurrentBarSeries[] concurrentRetainingSeries() {
+        synchronized (this) {
+            purgeClearedRetainingSeries();
+            if (retainingSeries == null) {
+                final BaseBarSeries owner = retainingSeriesOwner == null ? null : retainingSeriesOwner.get();
+                return owner instanceof ConcurrentBarSeries concurrentOwner
+                        ? new ConcurrentBarSeries[] { concurrentOwner }
+                        : NO_WRITE_LEASES;
+            }
+            final ConcurrentBarSeries[] concurrentSeries = new ConcurrentBarSeries[retainingSeries.size()];
+            int count = 0;
+            for (final RetainingSeriesRegistration registration : retainingSeries.keySet()) {
+                if (registration.get() instanceof ConcurrentBarSeries concurrent) {
+                    concurrentSeries[count++] = concurrent;
+                }
+            }
+            if (count == 0) {
+                return NO_WRITE_LEASES;
+            }
+            if (count > 1) {
+                Arrays.sort(concurrentSeries, 0, count, LEASE_ORDER);
+            }
+            return count == concurrentSeries.length ? concurrentSeries : Arrays.copyOf(concurrentSeries, count);
+        }
+    }
+
     final void publishRetainedBarMutation() {
         final MutationState state = currentMutationState();
         if (state != null) {
@@ -787,14 +1011,15 @@ public class BaseBar implements Bar {
         }
         final MutationState deferredState = MUTATION_STATE.get();
         if (deferredState != null && deferredState.defersNestedPublication()) {
-            deferredState.deferNestedPublication(captureRetainedBarMutation(1, null, null));
+            deferredState.deferNestedPublication(
+                    captureRetainedBarMutation(1, null, deferredState.nestedPublicationLeases(), null));
             return;
         }
-        captureRetainedBarMutation(1, null, null).publish();
+        captureRetainedBarMutation(1, null, NO_WRITE_LEASES, null).publish();
     }
 
     private RetainedBarMutationPublication captureRetainedBarMutation(final int publicationCount,
-            final BaseBarSeries origin, final Throwable failure) {
+            final BaseBarSeries origin, final ConcurrentBarSeries[] leases, final Throwable failure) {
         final List<RetainedSeriesMutation> mutations;
         synchronized (this) {
             purgeClearedRetainingSeries();
@@ -818,23 +1043,27 @@ public class BaseBar implements Bar {
                 }
             }
         }
-        // The originating series holds its write lock for the full mutation.
-        // Publish its revision before unlock; nested peer callbacks remain deferred.
+        // The originating series and the leased series hold their write locks for
+        // the full mutation: publish their revisions before unlock. Waiting for any
+        // other series' lock here could deadlock with a mutation that holds it, so
+        // those callbacks stay with the publication for the caller to run after
+        // release.
         Throwable publicationFailure = failure;
-        if (origin != null) {
-            for (int index = mutations.size() - 1; index >= 0; index--) {
-                final RetainedSeriesMutation mutation = mutations.get(index);
-                if (mutation.series() == origin) {
-                    for (int publication = 0; publication < publicationCount; publication++) {
-                        try {
-                            origin.retainedBarMutated(this, mutation.index());
-                        } catch (RuntimeException | Error cause) {
-                            publicationFailure = RetainedBarMutationPublication.mergeFailures(publicationFailure,
-                                    cause);
-                        }
+        if (origin != null || leases.length > 0) {
+            final Iterator<RetainedSeriesMutation> iterator = mutations.iterator();
+            while (iterator.hasNext()) {
+                final RetainedSeriesMutation mutation = iterator.next();
+                final BaseBarSeries series = mutation.series();
+                if (series != origin && !isLeased(series, leases)) {
+                    continue;
+                }
+                iterator.remove();
+                for (int publication = 0; publication < publicationCount; publication++) {
+                    try {
+                        series.retainedBarMutated(this, mutation.index());
+                    } catch (RuntimeException | Error cause) {
+                        publicationFailure = RetainedBarMutationPublication.mergeFailures(publicationFailure, cause);
                     }
-                    mutations.remove(index);
-                    break;
                 }
             }
         }
