@@ -12,6 +12,7 @@ import java.math.RoundingMode;
 
 import org.junit.jupiter.api.Test;
 import org.ta4j.core.BarSeries;
+import org.ta4j.core.BaseBarSeriesBuilder;
 import org.ta4j.core.Indicator;
 import org.ta4j.core.indicators.AbstractIndicatorTest;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
@@ -110,6 +111,25 @@ public class VolumeIndicatorTest extends AbstractIndicatorTest<Indicator<Num>, N
     public void strictDecimalWindowCanRepresentTotalAfterUnrepresentablePartialSum() {
         assertWindows(DecimalNumFactory.getInstance(new MathContext(1, RoundingMode.UNNECESSARY)), 3,
                 new double[] { 8, 9, 2, 9 }, new double[] { 8, Double.NaN, Double.NaN, 20 });
+    }
+
+    @Test
+    public void rescansAtMaximumIndex() {
+        assertMaximumIndexWindow(DecimalNumFactory.getInstance(new MathContext(1)), 2, new double[] { 1, 1, 1 }, 2);
+        assertMaximumIndexWindow(DecimalNumFactory.getInstance(new MathContext(1, RoundingMode.UNNECESSARY)), 3,
+                new double[] { 9, 2, 9 }, 20);
+    }
+
+    private static void assertMaximumIndexWindow(NumFactory factory, int window, double[] volumes, int expected) {
+        BarSeries source = new MockBarSeriesBuilder().withNumFactory(factory).build();
+        for (double volume : volumes) {
+            source.barBuilder().closePrice(0).volume(volume).amount(0).add();
+        }
+        BarSeries series = new BaseBarSeriesBuilder().withNumFactory(factory)
+                .withBars(source.getBarData())
+                .withBeginIndex(Integer.MAX_VALUE - volumes.length + 1)
+                .build();
+        assertEquals(factory.numOf(expected), new VolumeIndicator(series, window).getValue(Integer.MAX_VALUE));
     }
 
     private static void assertWindows(NumFactory factory, int window, double[] volumes, double[] expected) {

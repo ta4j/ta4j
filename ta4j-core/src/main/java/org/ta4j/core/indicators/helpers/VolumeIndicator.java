@@ -109,6 +109,9 @@ public class VolumeIndicator extends RecursiveCachedIndicator<Num> {
             Num sum = series.numFactory().zero();
             for (int i = start; i <= index; i++) {
                 sum = sum.plus(series.getBar(i).getVolume());
+                if (i == index) {
+                    break;
+                }
             }
             return Num.isFinite(sum) ? sum : NaN.NaN;
         } catch (ArithmeticException e) {
@@ -130,6 +133,9 @@ public class VolumeIndicator extends RecursiveCachedIndicator<Num> {
                     return NaN.NaN;
                 }
                 total = total.add(decimal.bigDecimalValue(), EXACT_RESCAN_CONTEXT);
+                if (i == end) {
+                    break;
+                }
             }
             return DecimalNum.valueOf(total.round(context), context);
         } catch (ArithmeticException e) {

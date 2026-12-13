@@ -104,6 +104,9 @@ public class RunningTotalIndicator extends CachedIndicator<Num> {
         Num sum = series.numFactory().zero();
         for (int i = start; i <= index; i++) {
             sum = sum.plus(indicator.getValue(i));
+            if (i == index) {
+                break;
+            }
         }
         if (!terminal && snapshot.revision() >= 0 && Num.isFinite(sum) && !isResultTransient()
                 && rollingLock.tryLock()) {
@@ -187,6 +190,9 @@ public class RunningTotalIndicator extends CachedIndicator<Num> {
                 : Math.max(Math.max(0, beginIndex), index - barCount + 1);
         for (int i = firstInWindow; i <= index; i++) {
             sum = sum.plus(indicator.getValue(i));
+            if (i == index) {
+                break;
+            }
         }
 
         updatePartialSum(index, sum, snapshot);
