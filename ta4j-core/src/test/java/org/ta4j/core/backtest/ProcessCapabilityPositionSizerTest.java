@@ -778,6 +778,11 @@ public class ProcessCapabilityPositionSizerTest {
             assertExactAmount(unlimited.epsilon().bigDecimalValue().toString(), underflow);
             assertExactAmount("0.1", new ProcessCapabilityPositionSizer(statistic, huge, new BigDecimal("0.1"))
                     .amount(context(series, 1, 1)));
+            BigDecimal hugeBase = new BigDecimal(new BigInteger("10000000000000000000000000000000000001"),
+                    Integer.MIN_VALUE);
+            FixedIndicator<Num> two = new FixedIndicator<>(series, unlimited.two(), unlimited.two());
+            assertEquals(Double.MAX_VALUE,
+                    new ProcessCapabilityPositionSizer(two, hugeBase, 1).amount(context(series, 0, 0)).doubleValue());
         });
     }
 

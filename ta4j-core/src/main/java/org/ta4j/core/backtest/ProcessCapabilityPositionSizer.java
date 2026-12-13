@@ -219,8 +219,8 @@ public final class ProcessCapabilityPositionSizer implements PositionSizer {
     // Operands are compared on a common decimal exponent so extreme scales
     // cannot overflow BigDecimal's int scale.
     private BigDecimal unlimitedDampedQuotient(BigDecimal base, BigDecimal statistic) {
-        try {
-            if (exactSumDigits(rawControlLimit, statistic) <= EXACT_DIGIT_LIMIT) {
+        if (exactSumDigits(rawControlLimit, statistic) <= EXACT_DIGIT_LIMIT) {
+            try {
                 long commonScale = Math.max(rawControlLimit.scale(), statistic.scale());
                 BigInteger limit = alignedUnscaled(rawControlLimit, commonScale);
                 BigDecimal numerator = base.multiply(new BigDecimal(limit));
@@ -230,12 +230,12 @@ public final class ProcessCapabilityPositionSizer implements PositionSizer {
                 } catch (ArithmeticException nonTerminating) {
                     return numerator.divide(denominator, MathContext.DECIMAL128);
                 }
+            } catch (ArithmeticException scaleOverflow) {
+                // An int scale overflow says nothing about magnitude; recover on bounded
+                // mantissas.
             }
-            return roundedDampedAmount(base, statistic);
-        } catch (ArithmeticException scaleOverflow) {
-            // The ratio is at most 1, so an overflowing scale means the amount underflows.
-            return BigDecimal.ZERO;
         }
+        return roundedDampedAmount(base, statistic);
     }
 
     // Mantissas and long exponents keep intermediate scales bounded; only the
@@ -243,12 +243,11 @@ public final class ProcessCapabilityPositionSizer implements PositionSizer {
     private BigDecimal roundedDampedAmount(BigDecimal base, BigDecimal statistic) {
         long limitExponent = exponent(rawControlLimit);
         long statisticExponent = exponent(statistic);
-        if (limitExponent - statisticExponent > NEGLIGIBLE_EXPONENT_GAP) {
-            return base.round(MathContext.DECIMAL128);
-        }
         BigDecimal ratio;
         long ratioExponent = 0;
-        if (statisticExponent - limitExponent > NEGLIGIBLE_EXPONENT_GAP) {
+        if (limitExponent - statisticExponent > NEGLIGIBLE_EXPONENT_GAP) {
+            ratio = BigDecimal.ONE;
+        } else if (statisticExponent - limitExponent > NEGLIGIBLE_EXPONENT_GAP) {
             ratio = mantissa(rawControlLimit).divide(mantissa(statistic), MathContext.DECIMAL128);
             ratioExponent = limitExponent - statisticExponent;
         } else {
