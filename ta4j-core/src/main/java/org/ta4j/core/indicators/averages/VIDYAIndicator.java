@@ -46,10 +46,7 @@ public class VIDYAIndicator extends RecursiveCachedIndicator<Num> {
      * @throws IllegalArgumentException if {@code vidyaPeriod < 1}
      */
     public VIDYAIndicator(Indicator<Num> indicator, int cmoPeriod, int vidyaPeriod) {
-        super(indicator);
-        if (vidyaPeriod < 1) {
-            throw new IllegalArgumentException("vidyaPeriod must be >= 1");
-        }
+        super(validatedSource(indicator, vidyaPeriod));
 
         this.indicator = indicator;
         this.cmoPeriod = cmoPeriod;
@@ -111,4 +108,10 @@ public class VIDYAIndicator extends RecursiveCachedIndicator<Num> {
         return getClass().getSimpleName() + " cmoPeriod: " + cmoPeriod + " vidyaPeriod: " + vidyaPeriod;
     }
 
+    private static Indicator<Num> validatedSource(Indicator<Num> indicator, int vidyaPeriod) {
+        if (vidyaPeriod < 1) {
+            throw new IllegalArgumentException("vidyaPeriod must be >= 1");
+        }
+        return indicator;
+    }
 }
