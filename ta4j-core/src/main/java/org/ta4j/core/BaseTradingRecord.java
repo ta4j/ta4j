@@ -421,8 +421,10 @@ public class BaseTradingRecord implements TradingRecord {
     /**
      * {@inheritDoc}
      *
-     * @apiNote Recorded costs add to the holding cost model; use
-     *          {@link ZeroCostModel} to avoid double counting.
+     * <p>
+     * Recorded costs add to the holding cost model; use {@link ZeroCostModel} to
+     * avoid double counting.
+     *
      * @since 0.30.2
      */
     @Override
