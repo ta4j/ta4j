@@ -168,7 +168,9 @@ public class FisherIndicator extends RecursiveCachedIndicator<Num> {
                 Num maxH = periodHigh.getValue(index);
                 Num term1 = currentRef.minus(minL).dividedBy(maxH.minus(minL)).minus(numFactory.numOf(ZERO_DOT_FIVE));
                 Num term2 = alphaNum.multipliedBy(numFactory.numOf(2)).multipliedBy(term1);
-                Num term3 = term2.plus(betaNum.multipliedBy(getValue(index - 1)));
+                Num previous = getValue(index - 1);
+                Num priorValue = previous.isNaN() ? numFactory.zero() : previous;
+                Num term3 = term2.plus(betaNum.multipliedBy(priorValue));
                 return term3.dividedBy(FisherIndicator.this.densityFactorNum);
             }
 

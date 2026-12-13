@@ -7,6 +7,7 @@ import static org.ta4j.core.indicators.IndicatorSerializationRoundTripTestSuppor
 import static org.ta4j.core.indicators.IndicatorSerializationRoundTripTestSupport.stableIndexes;
 
 import java.util.List;
+import org.ta4j.core.indicators.helpers.ClosePriceIndicator;
 import org.ta4j.core.indicators.helpers.MedianPriceIndicator;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -201,6 +202,31 @@ public class FisherIndicatorTest extends AbstractIndicatorTest<Indicator<Num>, N
 
         for (int i = 1; i <= flat.getEndIndex(); i++) {
             assertTrue(fisher.getValue(i).isNaN());
+        }
+    }
+
+    @Test
+    public void recoversAfterFlatWindow() {
+        for (boolean isPriceIndicator : new boolean[] { false, true }) {
+            for (boolean initiallyValid : new boolean[] { false, true }) {
+                BarSeries prices = new MockBarSeriesBuilder().withNumFactory(numFactory).build();
+                int[] values = initiallyValid ? new int[] { 4, 5, 5, 6, 7 } : new int[] { 5, 5, 6, 7 };
+                for (int value : values) {
+                    prices.barBuilder().openPrice(value).highPrice(value).lowPrice(value).closePrice(value).add();
+                }
+                int flatIndex = initiallyValid ? 2 : 1;
+                FisherIndicator sequential = new FisherIndicator(new ClosePriceIndicator(prices), 2, isPriceIndicator);
+                for (int i = 0; i < flatIndex; i++) {
+                    assertTrue(Num.isFinite(sequential.getValue(i)));
+                }
+                assertTrue(sequential.getValue(flatIndex).isNaN());
+                assertNumEquals(0.342828254415394, sequential.getValue(flatIndex + 1));
+                assertNumEquals(0.791373872129106, sequential.getValue(flatIndex + 2));
+
+                FisherIndicator direct = new FisherIndicator(new ClosePriceIndicator(prices), 2, isPriceIndicator);
+                assertNumEquals(0.791373872129106, direct.getValue(flatIndex + 2));
+                assertTrue(direct.getValue(flatIndex).isNaN());
+            }
         }
     }
 

@@ -75,7 +75,7 @@ public class WMAIndicator extends CachedIndicator<Num> {
             actualIndex--;
         }
 
-        return value.dividedBy(numFactory.numOf((loopLength * (loopLength + 1)) / 2));
+        return value.dividedBy(numFactory.numOf(((long) loopLength * (loopLength + 1L)) / 2L));
     }
 
     @Override
