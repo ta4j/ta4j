@@ -347,5 +347,11 @@ public class VarianceIndicatorTest extends AbstractIndicatorTest<Indicator<Num>,
 
         assertThat(VarianceIndicator.ofPopulation(values, 4).getValue(3)).isEqualByComparingTo(strict.numOf("1.5"));
         assertThat(VarianceIndicator.ofPopulation(values, 3).getValue(3).isNaN()).isTrue();
+
+        Indicator<Num> consecutive = new FixedIndicator<>(series, strict.zero(), strict.one(), strict.two(),
+                strict.numOf(3));
+        assertThat(VarianceIndicator.ofSample(consecutive, 4).getValue(3).isNaN()).isTrue();
+        assertThat(VarianceIndicator.ofPopulation(consecutive, 4).getValue(3))
+                .isEqualByComparingTo(strict.numOf("1.25"));
     }
 }

@@ -165,7 +165,11 @@ public class VarianceIndicator extends CachedIndicator<Num> {
         if (divisor <= 0) {
             return numFactory.zero();
         }
-        return squaredDeviationTotal.dividedBy(numFactory.numOf(divisor));
+        try {
+            return squaredDeviationTotal.dividedBy(numFactory.numOf(divisor));
+        } catch (ArithmeticException roundingNecessary) {
+            return exactVariance(startIndex, index, numberOfObservations, numFactory);
+        }
     }
 
     private Num exactVariance(int startIndex, int index, int count, NumFactory numFactory) {

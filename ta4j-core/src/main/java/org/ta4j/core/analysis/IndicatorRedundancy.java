@@ -1183,7 +1183,7 @@ public final class IndicatorRedundancy {
                 List<Bounds> before = Bounds.capture(observed);
                 Samples samples;
                 try {
-                    samples = readWithin(before.get(0), sources);
+                    samples = readWithin(before, sources);
                 } catch (TransientValueException transientRead) {
                     continue;
                 } catch (RuntimeException failure) {
@@ -1221,19 +1221,25 @@ public final class IndicatorRedundancy {
             return observed;
         }
 
-        private static Samples readWithin(Bounds bounds, List<Source> sources) {
+        private static Samples readWithin(List<Bounds> bounds, List<Source> sources) {
             int count = sources.size();
+            int begin = 0;
+            int end = Integer.MAX_VALUE;
+            for (Bounds each : bounds) {
+                begin = Math.max(begin, each.begin());
+                end = Math.min(end, each.end());
+            }
             long warmUp = 0L;
             for (Source source : sources) {
                 long lag = source.view() == View.LEVEL ? 0L : 1L;
                 warmUp = Math.max(warmUp, source.indicator().getCountOfUnstableBars() + lag);
             }
-            long first = Math.max(0L, bounds.begin()) + warmUp;
-            if (bounds.end() < 0 || first > bounds.end()) {
+            long first = (long) begin + warmUp;
+            if (end < 0 || first > end) {
                 return new Samples(-1, -1, new double[count][0]);
             }
             int start = (int) first;
-            int length = bounds.end() - start + 1;
+            int length = end - start + 1;
             double[][] raw = new double[count][length];
             boolean[] valid = new boolean[length];
             Arrays.fill(valid, true);
@@ -1262,6 +1268,9 @@ public final class IndicatorRedundancy {
                     kept++;
                 }
             }
+            if (kept == 0) {
+                return new Samples(-1, -1, new double[count][0]);
+            }
             double[][] columns = new double[count][kept];
             for (int column = 0; column < count; column++) {
                 int target = 0;
@@ -1271,7 +1280,7 @@ public final class IndicatorRedundancy {
                     }
                 }
             }
-            return new Samples(start, bounds.end(), columns);
+            return new Samples(start, end, columns);
         }
 
         int[] periodSizes(int blocks) {

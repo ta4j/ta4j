@@ -426,6 +426,63 @@ class IndicatorRedundancyTest {
     }
 
     @Test
+    void samplesOnlyTheCommonRetainedDependencyInterval() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(NUM).withData(1, 2, 3, 4, 5, 6, 7, 8).build();
+        BarSeries other = new MockBarSeriesBuilder().withNumFactory(NUM).withData(1, 2, 3, 4, 5, 6).build();
+        other.setMaximumBarCount(4);
+        ClosePriceIndicator close = new ClosePriceIndicator(other);
+        Indicator<Num> borrowed = new AbstractIndicator<>(series) {
+            @Override
+            public Num getValue(int index) {
+                return close.getValue(index);
+            }
+
+            @Override
+            public int getCountOfUnstableBars() {
+                return 1;
+            }
+
+            @Override
+            public List<Indicator<?>> getDependencies() {
+                return List.of(close);
+            }
+        };
+
+        IndicatorRedundancy.Report levels = IndicatorRedundancy.of(series)
+                .add("borrowed", borrowed, IndicatorRedundancy.View.LEVEL)
+                .analyze();
+        assertThat(levels.startIndex()).isEqualTo(3);
+        assertThat(levels.endIndex()).isEqualTo(5);
+        assertThat(levels.sampleCount()).isEqualTo(3);
+
+        IndicatorRedundancy.SweepReport<Integer> changes = IndicatorRedundancy.of(series)
+                .sweep(n -> borrowed, List.of(1))
+                .analyze();
+        assertThat(changes.startIndex()).isEqualTo(4);
+        assertThat(changes.endIndex()).isEqualTo(5);
+        assertThat(changes.sampleCount()).isEqualTo(2);
+    }
+
+    @Test
+    void reportsEmptyBoundsWhenAllSamplesAreDiscarded() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(NUM).withData(1, 2, 3).build();
+        Indicator<Num> missing = new FixedIndicator<>(series, NaN.NaN, NaN.NaN, NaN.NaN);
+        IndicatorRedundancy.Report report = IndicatorRedundancy.of(series)
+                .add("missing", missing, IndicatorRedundancy.View.LEVEL)
+                .analyze();
+        assertThat(report.sampleCount()).isZero();
+        assertThat(report.startIndex()).isEqualTo(-1);
+        assertThat(report.endIndex()).isEqualTo(-1);
+
+        IndicatorRedundancy.SweepReport<Integer> sweep = IndicatorRedundancy.of(series)
+                .sweep(n -> missing, List.of(1))
+                .analyze();
+        assertThat(sweep.sampleCount()).isZero();
+        assertThat(sweep.startIndex()).isEqualTo(-1);
+        assertThat(sweep.endIndex()).isEqualTo(-1);
+    }
+
+    @Test
     void propagatesReadFailuresAfterAHarmlessAppend() {
         BarSeries series = randomWalk(79);
         Indicator<Num> broken = new AbstractIndicator<>(series) {
