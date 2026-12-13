@@ -170,8 +170,6 @@ public class CovarianceIndicator extends CachedIndicator<Num> {
         BigDecimal firstSum = BigDecimal.ZERO;
         BigDecimal secondSum = BigDecimal.ZERO;
         BigDecimal productSum = BigDecimal.ZERO;
-        BigDecimal firstAnchor = null;
-        BigDecimal secondAnchor = null;
         for (long i = startIndex; i <= index; i++) {
             Num firstValue = indicator1.getValue((int) i);
             Num secondValue = indicator2.getValue((int) i);
