@@ -96,6 +96,15 @@ public class CovarianceIndicatorTest extends AbstractIndicatorTest<Indicator<Num
     }
 
     @Test
+    public void constantSourceHasZeroCovariance() {
+        Indicator<Num> constant = new FixedIndicator<>(close.getBarSeries(), numFactory.numOf(0.1),
+                numFactory.numOf(0.1), numFactory.numOf(0.1), numFactory.numOf(0.1));
+        var covar = new CovarianceIndicator(constant, volume, 4);
+
+        assertNumEquals(0, covar.getValue(3));
+    }
+
+    @Test
     public void firstValueShouldBeZero() {
         var covar = new CovarianceIndicator(close, volume, 5);
         assertNumEquals(0, covar.getValue(0));

@@ -112,6 +112,8 @@ public class CovarianceIndicator extends CachedIndicator<Num> {
         Num secondAverageOffset = getBarSeries().numFactory().zero();
         Num coDeviationTotal = getBarSeries().numFactory().zero();
         int observations = 1;
+        boolean firstConstant = true;
+        boolean secondConstant = true;
         for (long i = (long) startIndex + 1L; i <= (long) index; i++) {
             Num firstValue = indicator1.getValue((int) i);
             Num secondValue = indicator2.getValue((int) i);
@@ -123,6 +125,8 @@ public class CovarianceIndicator extends CachedIndicator<Num> {
             if (!Num.isFinite(firstOffset) || !Num.isFinite(secondOffset)) {
                 return calculateWithoutAnchors(startIndex, index);
             }
+            firstConstant &= firstOffset.isZero();
+            secondConstant &= secondOffset.isZero();
             observations++;
             Num firstDifference = firstOffset.minus(firstAverageOffset);
             Num secondDifference = secondOffset.minus(secondAverageOffset);
@@ -146,6 +150,9 @@ public class CovarianceIndicator extends CachedIndicator<Num> {
                     .plus(firstDifference.multipliedBy(secondOffset.minus(secondAverageOffset)));
         }
         Num covariance = coDeviationTotal.dividedBy(getBarSeries().numFactory().numOf(numberOfObservations));
+        if (firstConstant || secondConstant) {
+            return getBarSeries().numFactory().zero();
+        }
         if (covariance instanceof DoubleNum && Math.abs(covariance.doubleValue()) < Double.MIN_NORMAL) {
             // Products and the final division can underflow into the subnormal range or to
             // zero.
