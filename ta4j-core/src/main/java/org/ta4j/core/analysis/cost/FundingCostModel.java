@@ -27,10 +27,12 @@ import org.ta4j.core.num.Num;
 
 /**
  * Funding settlements at historical mark prices. Each bar in
- * {@code (entryIndex, min(exitIndex, finalIndex)]} costs
- * {@code rate * mark * entryAmount}, negated for shorts; positive costs are
+ * {@code (entryIndex, min(lastExitIndex, finalIndex)]} costs
+ * {@code rate * mark * heldAmount}, negated for shorts; positive costs are
  * paid. A NaN rate means no settlement. Assumes close fills, so pair it with
- * {@link org.ta4j.core.backtest.TradeOnCurrentCloseModel}.
+ * {@link org.ta4j.core.backtest.TradeOnCurrentCloseModel}: a bar settles the
+ * quantity held before that bar's entry and exit fills, so funding continues
+ * through the last fill of an aggregate exit.
  *
  * @since 0.30.2
  */
@@ -127,11 +129,11 @@ public final class FundingCostModel implements CostModel {
             throw new IllegalArgumentException(
                     "Position is not closed. Final index of observation needs to be provided.");
         }
-        return calculate(position, position.isClosed() ? position.getExit().getIndex() : -1);
+        return calculate(position, position.isClosed() ? lastFillIndex(position.getExit()) : -1);
     }
 
     /**
-     * Calculates funding through the supplied index, capped at the exit.
+     * Calculates funding through the supplied index, capped at the last exit fill.
      *
      * @throws NullPointerException            if the position is null
      * @throws ConcurrentModificationException if a consistent input read cannot be
@@ -156,11 +158,12 @@ public final class FundingCostModel implements CostModel {
         InputWindow markWindow = marks == rates ? rateWindow : InputWindow.capture(marks);
         long start = Math.max((long) entry.getIndex() + 1, Math.max(rateWindow.beginIndex(), markWindow.beginIndex()));
         int end = Math.min(finalIndex, Math.min(rateWindow.endIndex(), markWindow.endIndex()));
-        if (position.isClosed()) {
-            end = Math.min(end, position.getExit().getIndex());
+        Trade exit = position.isClosed() ? position.getExit() : null;
+        if (exit != null) {
+            end = Math.min(end, lastFillIndex(exit));
         }
         for (long index = start; index <= end; index++) {
-            Num settlement = settlement(entry, (int) index);
+            Num settlement = settlement(entry, exit, (int) index);
             if (settlement != null) {
                 total = total.plus(settlement);
             }
@@ -210,13 +213,14 @@ public final class FundingCostModel implements CostModel {
         InputWindow markWindow = marks == rates ? rateWindow : InputWindow.capture(marks);
         long start = Math.max((long) entry.getIndex() + 1, Math.max(rateWindow.beginIndex(), markWindow.beginIndex()));
         int end = Math.min(finalIndex, Math.min(rateWindow.endIndex(), markWindow.endIndex()));
-        if (position.isClosed()) {
-            end = Math.min(end, position.getExit().getIndex());
+        Trade exit = position.isClosed() ? position.getExit() : null;
+        if (exit != null) {
+            end = Math.min(end, lastFillIndex(exit));
         }
 
         Num total = rates.numFactory().zero();
         for (long index = start; index < firstIndex && index <= end; index++) {
-            Num settlement = settlement(entry, (int) index);
+            Num settlement = settlement(entry, exit, (int) index);
             if (settlement != null) {
                 total = total.plus(settlement);
             }
@@ -225,7 +229,7 @@ public final class FundingCostModel implements CostModel {
         for (int offset = 0; offset < costs.length; offset++) {
             int index = firstIndex + offset;
             if (index >= start && index <= end) {
-                Num settlement = settlement(entry, index);
+                Num settlement = settlement(entry, exit, index);
                 if (settlement != null) {
                     total = total.plus(settlement);
                     cost = total;
@@ -242,13 +246,13 @@ public final class FundingCostModel implements CostModel {
         return costs;
     }
 
-    private Num settlement(Trade entry, int index) {
+    private Num settlement(Trade entry, Trade exit, int index) {
         Num rate = stableRead(fundingRate, index);
         if (!Num.isValid(rate) || rate.isZero()) {
             return null;
         }
         Num mark = stableRead(markPrice, index);
-        Num cost = rate.multipliedBy(mark).multipliedBy(heldAmount(entry, index));
+        Num cost = rate.multipliedBy(mark).multipliedBy(heldAmount(entry, exit, index));
         if (!Num.isFinite(rate) || !Num.isFinite(mark) || !Num.isFinite(cost)) {
             return NaN.NaN;
         }
@@ -280,18 +284,44 @@ public final class FundingCostModel implements CostModel {
         }
     }
 
-    private static Num heldAmount(Trade entry, int index) {
-        Num held = entry.getAmount().getNumFactory().zero();
+    private static Num heldAmount(Trade entry, Trade exit, int index) {
+        Num zero = entry.getAmount().getNumFactory().zero();
+        Num held = zero;
         List<TradeFill> fills = entry.getRecordedFills();
         if (fills == null) {
-            return entry.getAmount();
-        }
-        for (TradeFill fill : fills) {
-            if (fill.index() < index) {
-                held = held.plus(fill.amount());
+            held = entry.getAmount();
+        } else {
+            for (TradeFill fill : fills) {
+                if (fill.index() < index) {
+                    held = held.plus(fill.amount());
+                }
             }
         }
-        return held;
+        List<TradeFill> exitFills = exit == null ? null : exit.getRecordedFills();
+        boolean exited = false;
+        if (exitFills != null) {
+            for (TradeFill fill : exitFills) {
+                if (fill.index() < index) {
+                    held = held.minus(fill.amount());
+                    exited = true;
+                }
+            }
+        }
+        // Exit fills beyond the quantity entered so far never reverse the side.
+        return exited && held.isNegative() ? zero : held;
+    }
+
+    // An aggregate exit's index is its first fill; funding continues until its
+    // last fill closes the remaining quantity.
+    private static int lastFillIndex(Trade exit) {
+        int last = exit.getIndex();
+        List<TradeFill> fills = exit.getRecordedFills();
+        if (fills != null) {
+            for (TradeFill fill : fills) {
+                last = Math.max(last, fill.index());
+            }
+        }
+        return last;
     }
 
     private static <T> T retrying(Supplier<T> calculation) {

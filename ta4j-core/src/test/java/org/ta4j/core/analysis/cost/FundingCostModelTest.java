@@ -12,7 +12,9 @@ import static org.ta4j.core.TestUtils.assertNumEquals;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.ConcurrentModificationException;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -30,6 +32,8 @@ import org.ta4j.core.ConcurrentBarSeriesBuilder;
 import org.ta4j.core.Indicator;
 import org.ta4j.core.Position;
 import org.ta4j.core.Trade;
+import org.ta4j.core.Trade.TradeType;
+import org.ta4j.core.TradeFill;
 import org.ta4j.core.TradingRecord;
 import org.ta4j.core.analysis.CumulativePnL;
 import org.ta4j.core.backtest.BarSeriesManager;
@@ -121,6 +125,113 @@ class FundingCostModelTest {
         assertNumEquals(0.24, later[2]);
         assertEquals(3, rateReads.get());
         assertEquals(2, markReads.get());
+    }
+
+    @ParameterizedTest
+    @MethodSource("factories")
+    void aggregateExitKeepsFundingTheRemainingQuantityThroughItsFinalFill(NumFactory factory) {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(factory).withData(100, 100, 100, 100, 100).build();
+        FundingCostModel model = new FundingCostModel(new FixedNumIndicator(series, 0, 0.01, 0.01, 0.01, 0.01));
+        double[] expected = { 0, 2, 4, 5, 6, 6 };
+        for (boolean shortSide : new boolean[] { false, true }) {
+            double sign = shortSide ? -1 : 1;
+            Position position = aggregatePosition(model, shortSide, fills(factory, 0, 2), fills(factory, 2, 1, 4, 1));
+            assertNumEquals(sign * 6, model.calculate(position));
+            Num[] costs = model.calculate(position, 0, 5);
+            assertEquals(expected.length, costs.length);
+            for (int index = 0; index < costs.length; index++) {
+                assertNumEquals(sign * expected[index], model.calculate(position, index));
+                assertNumEquals(sign * expected[index], costs[index]);
+            }
+            Num[] fromPartialClose = model.calculate(position, 3, 5);
+            assertNumEquals(sign * 5, fromPartialClose[0]);
+            assertNumEquals(sign * 6, fromPartialClose[1]);
+            assertNumEquals(sign * 6, fromPartialClose[2]);
+
+            Position earlierFinalFill = aggregatePosition(model, shortSide, fills(factory, 0, 2),
+                    fills(factory, 2, 1, 3, 1));
+            Position closedAtFirstFill = aggregatePosition(model, shortSide, fills(factory, 0, 2),
+                    fills(factory, 2, 2));
+            Num[] earlierCosts = model.calculate(earlierFinalFill, 0, 5);
+            Num[] closedCosts = model.calculate(closedAtFirstFill, 0, 5);
+            for (int index = 0; index <= 3; index++) {
+                assertNumEquals(costs[index], earlierCosts[index]);
+                assertNumEquals(costs[index], model.calculate(earlierFinalFill, index));
+                if (index <= 2) {
+                    assertNumEquals(costs[index], closedCosts[index]);
+                }
+            }
+            assertNumEquals(sign * 5, model.calculate(earlierFinalFill));
+            assertNumEquals(sign * 4, model.calculate(closedAtFirstFill));
+            assertNumEquals(sign * 4, closedCosts[5]);
+        }
+
+        AtomicInteger rateReads = new AtomicInteger();
+        AtomicInteger markReads = new AtomicInteger();
+        FundingCostModel counted = new FundingCostModel(
+                countedIndicator(new FixedNumIndicator(series, 0, 0.01, 0.01, 0.01, 0.01), rateReads, 4),
+                countedIndicator(new ClosePriceIndicator(series), markReads, 4));
+        Num[] countedCosts = counted
+                .calculate(aggregatePosition(counted, false, fills(factory, 0, 2), fills(factory, 2, 1, 4, 1)), 0, 5);
+        assertNumEquals(6, countedCosts[5]);
+        assertEquals(4, rateReads.get());
+        assertEquals(4, markReads.get());
+
+        Position retained = aggregatePosition(model, false, fills(factory, 0, 2), fills(factory, 2, 1, 4, 1));
+        series.setMaximumBarCount(2);
+        assertNumEquals(2, model.calculate(retained));
+        assertNumEquals(2, model.calculate(retained, 2, 4)[2]);
+    }
+
+    @ParameterizedTest
+    @MethodSource("factories")
+    void aggregateEntriesAndExitsSettleTheQuantityHeldBeforeEachFill(NumFactory factory) {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(factory).withData(100, 100, 100, 100, 100).build();
+        FundingCostModel sparse = new FundingCostModel(new FixedNumIndicator(series, 0, 0.01, 0, 0, 0.01));
+        FundingCostModel flat = new FundingCostModel(new FixedNumIndicator(series, 0, 0.01, 0.01, 0.01, 0.01));
+        for (boolean shortSide : new boolean[] { false, true }) {
+            double sign = shortSide ? -1 : 1;
+            Position single = aggregatePosition(sparse, shortSide, fills(factory, 0, 1), null);
+            Position extended = aggregatePosition(sparse, shortSide, fills(factory, 0, 1, 3, 1), null);
+            double[] singleExpected = { 0, 1, 1, 1, 2 };
+            double[] extendedExpected = { 0, 1, 1, 1, 3 };
+            Num[] singleCosts = sparse.calculate(single, 0, 4);
+            Num[] extendedCosts = sparse.calculate(extended, 0, 4);
+            for (int index = 0; index <= 4; index++) {
+                assertNumEquals(sign * singleExpected[index], sparse.calculate(single, index));
+                assertNumEquals(sign * singleExpected[index], singleCosts[index]);
+                assertNumEquals(sign * extendedExpected[index], sparse.calculate(extended, index));
+                assertNumEquals(sign * extendedExpected[index], extendedCosts[index]);
+            }
+
+            Position scaled = aggregatePosition(flat, shortSide, fills(factory, 0, 1, 1, 1),
+                    fills(factory, 3, 1, 4, 1));
+            double[] scaledExpected = { 0, 1, 3, 5, 6, 6 };
+            Num[] scaledCosts = flat.calculate(scaled, 0, 5);
+            for (int index = 0; index < scaledCosts.length; index++) {
+                assertNumEquals(sign * scaledExpected[index], flat.calculate(scaled, index));
+                assertNumEquals(sign * scaledExpected[index], scaledCosts[index]);
+            }
+            assertNumEquals(sign * 6, flat.calculate(scaled));
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("factories")
+    void exitFillsBeyondTheEnteredQuantityNeverReverseFunding(NumFactory factory) {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(factory).withData(100, 100, 100, 100, 100).build();
+        FundingCostModel model = new FundingCostModel(new FixedNumIndicator(series, 0, 0.01, 0.01, 0.01, 0.01));
+        double[] expected = { 0, 2, 2, 2, 2 };
+        for (boolean shortSide : new boolean[] { false, true }) {
+            double sign = shortSide ? -1 : 1;
+            Position overExited = aggregatePosition(model, shortSide, fills(factory, 0, 2), fills(factory, 1, 3, 3, 1));
+            Num[] costs = model.calculate(overExited, 0, 4);
+            for (int index = 0; index < costs.length; index++) {
+                assertNumEquals(sign * expected[index], model.calculate(overExited, index));
+                assertNumEquals(sign * expected[index], costs[index]);
+            }
+            assertNumEquals(sign * 2, model.calculate(overExited));
+        }
     }
 
     @ParameterizedTest
@@ -595,6 +706,25 @@ class FundingCostModelTest {
         Trade exitTrade = shortSide ? Trade.buyAt(exit, factory.numOf(140), factory.two())
                 : Trade.sellAt(exit, factory.numOf(140), factory.two());
         return new Position(entryTrade, exitTrade, new ZeroCostModel(), model);
+    }
+
+    private static Position aggregatePosition(CostModel model, boolean shortSide, List<TradeFill> entryFills,
+            List<TradeFill> exitFills) {
+        Trade entry = Trade.fromFills(shortSide ? TradeType.SELL : TradeType.BUY, entryFills);
+        if (exitFills == null) {
+            return new Position(entry, RecordedTradeCostModel.INSTANCE, model);
+        }
+        Trade exit = Trade.fromFills(shortSide ? TradeType.BUY : TradeType.SELL, exitFills);
+        return new Position(entry, exit, RecordedTradeCostModel.INSTANCE, model);
+    }
+
+    private static List<TradeFill> fills(NumFactory factory, int... indexAmountPairs) {
+        List<TradeFill> fills = new ArrayList<>();
+        for (int pair = 0; pair < indexAmountPairs.length; pair += 2) {
+            fills.add(new TradeFill(indexAmountPairs[pair], factory.hundred(),
+                    factory.numOf(indexAmountPairs[pair + 1])));
+        }
+        return fills;
     }
 
     private static void addBar(BarSeries series, Instant end, Duration period) {
