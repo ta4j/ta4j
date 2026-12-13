@@ -9,6 +9,12 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
@@ -22,6 +28,7 @@ import org.ta4j.core.OrderBook;
 import org.ta4j.core.OrderBookLevel;
 import org.ta4j.core.indicators.orderbook.OrderBookIndicator.BarTime;
 import org.ta4j.core.indicators.averages.SMAIndicator;
+import org.ta4j.core.indicators.helpers.PercentageChangeIndicator;
 import org.ta4j.core.num.DecimalNumFactory;
 import org.ta4j.core.num.DoubleNumFactory;
 import org.ta4j.core.num.NumFactory;
@@ -221,5 +228,179 @@ class OrderBookIndicatorTest {
             assertThrows(IllegalArgumentException.class,
                     () -> new OrderBookIndicator(series, List.of(first, wrongMarket), Duration.ZERO, BarTime.END));
         }
+    }
+
+    @Test
+    void liveAppendsSelectTheSameBooksAsTheEquivalentHistory() {
+        BarSeries live = series();
+        OrderBookIndicator indicator = new OrderBookIndicator(live, Duration.ofSeconds(1), BarTime.END);
+        OrderBookSpreadIndicator spread = new OrderBookSpreadIndicator(indicator);
+        List<OrderBook> recorded = new ArrayList<>();
+        BaseOrderBook[] feed = { book(1, OrderBook.State.SYNCHRONIZED), book(2, OrderBook.State.UNSYNCHRONIZED),
+                book(4, OrderBook.State.SYNCHRONIZED) };
+        int next = 0;
+        for (int second = 0; second <= 5; second++) {
+            while (next < feed.length && !feed[next].getMetadata().availableTime().isAfter(START.plusSeconds(second))) {
+                indicator.addObservation(feed[next]);
+                recorded.add(feed[next++]);
+            }
+            addBar(live, second);
+        }
+        assertTrue(spread.getValue(2).isNaN());
+        assertEquals(FACTORY.two(), spread.getValue(4));
+
+        OrderBookIndicator replay = new OrderBookIndicator(series(0, 1, 2, 3, 4, 5), recorded, Duration.ofSeconds(1),
+                BarTime.END);
+        for (int index = 0; index <= 5; index++) {
+            assertEquals(replay.getValue(index), indicator.getValue(index), "index " + index);
+        }
+    }
+
+    @Test
+    void explicitDiscardKeepsLaterLookupsAndInvalidAppendsLeaveHistoryUnchanged() {
+        BarSeries series = series();
+        series.setMaximumBarCount(2);
+        OrderBookIndicator indicator = new OrderBookIndicator(series, Duration.ofDays(1), BarTime.END);
+        BaseOrderBook first = book(0, OrderBook.State.SYNCHRONIZED);
+        indicator.addObservation(first);
+        assertThrows(IndexOutOfBoundsException.class, () -> indicator.getValue(0));
+        List<BaseOrderBook> appended = new ArrayList<>();
+        for (int second = 1; second <= 8; second++) {
+            addBar(series, second);
+            BaseOrderBook book = book(second, OrderBook.State.SYNCHRONIZED);
+            indicator.addObservation(book);
+            appended.add(book);
+        }
+        assertEquals(6, indicator.discardObservationsBefore(START.plusSeconds(6)));
+        assertEquals(0, indicator.discardObservationsBefore(START.plusSeconds(6)));
+        assertTrue(indicator.getValue(5).isEmpty());
+        assertSame(appended.get(6), indicator.getValue(6).orElseThrow());
+        assertSame(appended.get(7), indicator.getValue(7).orElseThrow());
+
+        BaseOrderBook stale = book(7, OrderBook.State.SYNCHRONIZED);
+        assertThrows(IllegalArgumentException.class, () -> indicator.addObservation(stale));
+        OrderBook.Metadata otherMarket = new OrderBook.Metadata("venue", "other", "contracts", null,
+                START.plusSeconds(9), null, OrderBook.State.SYNCHRONIZED, true, true);
+        assertThrows(IllegalArgumentException.class,
+                () -> indicator.addObservation(new BaseOrderBook(FACTORY, otherMarket, List.of(), List.of())));
+        BaseOrderBook foreign = new BaseOrderBook(DoubleNumFactory.getInstance(),
+                book(9, OrderBook.State.SYNCHRONIZED).getMetadata(), List.of(), List.of());
+        assertThrows(IllegalArgumentException.class, () -> indicator.addObservation(foreign));
+        assertThrows(NullPointerException.class, () -> indicator.addObservation(null));
+        assertSame(appended.get(7), indicator.getValue(7).orElseThrow());
+
+        BaseOrderBook tie = book(8, OrderBook.State.UNSYNCHRONIZED);
+        indicator.addObservation(tie);
+        assertSame(tie, indicator.getValue(7).orElseThrow());
+    }
+
+    @Test
+    void feedThreadAppendsWhileReadersLookUp() throws Exception {
+        BarSeries series = series(0);
+        OrderBookIndicator indicator = new OrderBookIndicator(series, Duration.ofDays(1), BarTime.END);
+        indicator.addObservation(book(-1, OrderBook.State.SYNCHRONIZED));
+        ExecutorService feed = Executors.newSingleThreadExecutor();
+        try {
+            CountDownLatch started = new CountDownLatch(1);
+            Future<?> appends = feed.submit(() -> {
+                started.countDown();
+                for (int i = 0; i < 2_000; i++) {
+                    indicator.addObservation(book(-1, OrderBook.State.SYNCHRONIZED));
+                }
+            });
+            assertTrue(started.await(5, TimeUnit.SECONDS));
+            for (int i = 0; i < 2_000; i++) {
+                assertTrue(indicator.getValue(0).isPresent());
+            }
+            appends.get(5, TimeUnit.SECONDS);
+        } finally {
+            feed.shutdownNow();
+        }
+        assertTrue(indicator.getValue(0).isPresent());
+    }
+
+    @Test
+    void appendWaitingForTheSeriesLockDoesNotBlockReadersHoldingIt() throws Exception {
+        ReentrantReadWriteLock seriesLock = new ReentrantReadWriteLock();
+        ConcurrentBarSeries series = ConstrainedSeriesSupport.seriesWithReadWriteLock(series(1), seriesLock);
+        OrderBookIndicator indicator = new OrderBookIndicator(series, Duration.ofDays(1), BarTime.END);
+        BaseOrderBook first = book(1, OrderBook.State.SYNCHRONIZED);
+        indicator.addObservation(first);
+        ExecutorService threads = Executors.newFixedThreadPool(3);
+        try {
+            CountDownLatch readerHoldsSeries = new CountDownLatch(1);
+            CountDownLatch appendQueued = new CountDownLatch(1);
+            Future<Optional<OrderBook>> reader = threads.submit(() -> {
+                seriesLock.readLock().lock();
+                try {
+                    readerHoldsSeries.countDown();
+                    assertTrue(appendQueued.await(5, TimeUnit.SECONDS));
+                    return indicator.getValue(0);
+                } finally {
+                    seriesLock.readLock().unlock();
+                }
+            });
+            assertTrue(readerHoldsSeries.await(5, TimeUnit.SECONDS));
+            // A queued writer makes new series readers wait, like a bar feed.
+            Future<?> writer = threads.submit(() -> series.withWriteLock(() -> {
+            }));
+            awaitQueued(seriesLock, 1);
+            Future<?> append = threads.submit(() -> indicator.addObservation(book(2, OrderBook.State.SYNCHRONIZED)));
+            awaitQueued(seriesLock, 2);
+            appendQueued.countDown();
+
+            assertSame(first, reader.get(5, TimeUnit.SECONDS).orElseThrow());
+            writer.get(5, TimeUnit.SECONDS);
+            append.get(5, TimeUnit.SECONDS);
+        } finally {
+            threads.shutdownNow();
+        }
+    }
+
+    private static void awaitQueued(ReentrantReadWriteLock lock, int waiting) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (lock.getQueueLength() < waiting) {
+            assertTrue(System.nanoTime() < deadline, "threads never queued on the series lock");
+            Thread.sleep(1);
+        }
+    }
+
+    @Test
+    void appendsBeforeEvaluationReachStatefulCompositions() {
+        BarSeries series = series(1);
+        OrderBookIndicator books = new OrderBookIndicator(series, Duration.ofDays(1), BarTime.END);
+        PercentageChangeIndicator change = new PercentageChangeIndicator(new OrderBookSpreadIndicator(books), 5);
+        books.addObservation(book(1, OrderBook.State.SYNCHRONIZED));
+        for (int second = 2; second <= 3; second++) {
+            addBar(series, second);
+            assertTrue(change.getValue(series.getEndIndex()).isZero(), "unchanged spread is a 0% change");
+        }
+    }
+
+    @Test
+    void laterBarsMayOpenBeforeEarlierOnesWithoutLosingTheirBooks() {
+        BarSeries series = new BaseBarSeriesBuilder().withNumFactory(FACTORY).build();
+        OrderBookIndicator indicator = new OrderBookIndicator(series, Duration.ofDays(1), BarTime.BEGIN);
+        BaseOrderBook opening = book(0, OrderBook.State.SYNCHRONIZED);
+        BaseOrderBook first = book(10, OrderBook.State.SYNCHRONIZED);
+        addSpan(series, 10, 20);
+        indicator.addObservation(opening);
+        indicator.addObservation(first);
+        indicator.addObservation(book(20, OrderBook.State.SYNCHRONIZED));
+        addSpan(series, 0, 30);
+        assertSame(first, indicator.getValue(0).orElseThrow());
+        assertSame(opening, indicator.getValue(1).orElseThrow());
+    }
+
+    private static void addSpan(BarSeries series, int begin, int end) {
+        series.barBuilder()
+                .timePeriod(Duration.ofSeconds(end - begin))
+                .endTime(START.plusSeconds(end))
+                .openPrice(100)
+                .highPrice(100)
+                .lowPrice(100)
+                .closePrice(100)
+                .volume(1)
+                .add();
     }
 }

@@ -141,7 +141,9 @@ test_ci_reuses_canonical_local_gates() {
   expect_file_contains "$QUIET_BUILD" "GOALS=(clean license:format spotless:apply verify)" "local default should repair source before verify"
   expect_file_contains "$QUIET_BUILD" "GOALS=(clean license:check spotless:check verify)" "validate-only mode should preserve hosted non-mutating goals"
   expect_file_contains "$QUIET_BUILD" "-Dta4j.excludedTestTags=analysis-demo,benchmark,requires-cuda,requires-metal,requires-opencl,requires-display,requires-headless" "local default should include hosted non-demo tests"
-  expect_file_not_contains "$WORKFLOW" "spotbugs.skip" "CI should not skip SpotBugs"
+  expect_file_contains "$WORKFLOW" "args: -pl .,ta4j-core -DskipTests -Djacoco.skip=true" "CI should run core SpotBugs in the core-static lane"
+  expect_file_contains "$WORKFLOW" "args: -pl ta4j-examples,ta4j-acceleration" "CI should run downstream SpotBugs in the downstream lane"
+  [[ "$(grep -c "spotbugs.skip" "$WORKFLOW")" == 1 ]] || fail "only the core-tests lane may skip SpotBugs"
 
   pass "test_ci_reuses_canonical_local_gates"
 }
