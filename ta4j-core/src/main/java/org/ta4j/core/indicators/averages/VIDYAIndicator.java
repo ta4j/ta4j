@@ -73,12 +73,20 @@ public class VIDYAIndicator extends RecursiveCachedIndicator<Num> {
             return indicator.getValue(index);
         }
 
-        // Calculate the Chande Momentum Oscillator (CMO)
-        Num cmo = cmoIndicator.getValue(index);
-
-        Num previousVIDYA = getValue(index - 1);
         Num currentPrice = indicator.getValue(index);
+        if (!Num.isFinite(currentPrice) || !Num.isFinite(alpha)) {
+            return NaN.NaN;
+        }
+        Num previousVIDYA = getValue(index - 1);
+        if (!Num.isFinite(previousVIDYA)) {
+            // Restart from the current price after a bar without a value, as EMA does
+            return currentPrice;
+        }
         try {
+            // Calculate the Chande Momentum Oscillator (CMO); its division can need
+            // rounding the number context does not allow too
+            Num cmo = cmoIndicator.getValue(index);
+
             // Scale the EMA factor of the VIDYA period by the normalized |CMO|
             Num smoothingConstant = cmo.abs()
                     .dividedBy(indicator.getBarSeries().numFactory().hundred())

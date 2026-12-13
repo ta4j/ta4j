@@ -102,6 +102,32 @@ public class VIDYAIndicatorTest extends AbstractIndicatorTest<Indicator<Num>, Nu
         assertSame(NaN.NaN, vidya.getValue(2));
     }
 
+    @Test
+    public void returnsNaNWhenTheCmoNeedsRounding() {
+        BarSeries unlimited = new MockBarSeriesBuilder()
+                .withNumFactory(DecimalNumFactory.getInstance(MathContext.UNLIMITED))
+                .withData(10, 12, 11)
+                .build();
+        VIDYAIndicator vidya = new VIDYAIndicator(new ClosePriceIndicator(unlimited), 2, 3);
+
+        // The CMO at bar 2 is 100 * (2 - 1) / (2 + 1), which has no exact decimal value
+        assertSame(NaN.NaN, vidya.getValue(2));
+    }
+
+    @Test
+    public void restartsFromThePriceAfterABarWithoutAValue() {
+        BarSeries strict = new MockBarSeriesBuilder()
+                .withNumFactory(DecimalNumFactory.getInstance(new MathContext(2, RoundingMode.UNNECESSARY)))
+                .withData(10, 11, 9.5)
+                .build();
+        VIDYAIndicator vidya = new VIDYAIndicator(new ClosePriceIndicator(strict), 1, 3);
+
+        // 10 + 0.5 * (11 - 10) = 10.5 needs three digits
+        assertSame(NaN.NaN, vidya.getValue(1));
+        // The next bar restarts from its price, as EMA does
+        assertNumEquals(9.5, vidya.getValue(2));
+    }
+
     @Override
     protected List<IndicatorSerializationFixture<?>> serializationFixtures() {
         BarSeries series = serializationSeries(numFactory);
