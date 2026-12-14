@@ -15,13 +15,13 @@ import java.util.Collection;
  * {@link NamedStrategy#registerProviders(Object, ClassLoader)}. Returning class
  * literals does not initialize the strategy classes.
  *
- * @since 0.30.2
+ * @since 0.31.2
  */
 public interface NamedStrategyProvider {
 
     /**
      * @return the named strategy types this provider contributes
-     * @since 0.30.2
+     * @since 0.31.2
      */
     Collection<Class<? extends NamedStrategy>> namedStrategies();
 }

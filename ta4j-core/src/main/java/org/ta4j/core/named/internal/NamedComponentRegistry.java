@@ -174,7 +174,7 @@ public final class NamedComponentRegistry<T> {
      *                                  without an owner for a different class, or
      *                                  {@code owner} registers two classes under
      *                                  one simple name
-     * @since 0.30.2
+     * @since 0.31.2
      */
     public void registerImplementations(Object owner, Collection<? extends Class<? extends T>> types) {
         Objects.requireNonNull(owner, "owner");
@@ -211,7 +211,7 @@ public final class NamedComponentRegistry<T> {
      * @param owner token passed to
      *              {@link #registerImplementations(Object, Collection)}
      * @return number of registrations removed
-     * @since 0.30.2
+     * @since 0.31.2
      */
     public int unregisterAll(Object owner) {
         Objects.requireNonNull(owner, "owner");

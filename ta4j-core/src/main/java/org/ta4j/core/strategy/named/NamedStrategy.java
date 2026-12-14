@@ -233,7 +233,7 @@ public abstract class NamedStrategy extends BaseStrategy {
      * @throws IllegalStateException    when the simple name is already registered
      *                                  without an owner, or by {@code owner}, for a
      *                                  different class
-     * @since 0.30.2
+     * @since 0.31.2
      */
     public static void registerImplementation(Object owner, Class<? extends NamedStrategy> type) {
         REGISTRY.registerImplementations(owner, List.of(type));
@@ -259,7 +259,7 @@ public abstract class NamedStrategy extends BaseStrategy {
      *                                             {@link #registerImplementation(Object, Class)}
      * @throws java.util.ServiceConfigurationError when a provider cannot be loaded
      *                                             or instantiated
-     * @since 0.30.2
+     * @since 0.31.2
      */
     public static List<Class<? extends NamedStrategy>> registerProviders(Object owner, ClassLoader loader) {
         Objects.requireNonNull(owner, "owner");
@@ -286,7 +286,7 @@ public abstract class NamedStrategy extends BaseStrategy {
      * @param owner token passed to {@link #registerImplementation(Object, Class)}
      *              or {@link #registerProviders(Object, ClassLoader)}
      * @return number of registrations removed
-     * @since 0.30.2
+     * @since 0.31.2
      */
     public static int unregisterAll(Object owner) {
         return REGISTRY.unregisterAll(owner);

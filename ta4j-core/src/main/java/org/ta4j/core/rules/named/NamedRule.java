@@ -116,7 +116,7 @@ public abstract class NamedRule extends AbstractRule {
      * @throws IllegalStateException    when the simple name is already registered
      *                                  without an owner, or by {@code owner}, for a
      *                                  different class
-     * @since 0.30.2
+     * @since 0.31.2
      */
     public static void registerImplementation(Object owner, Class<? extends NamedRule> type) {
         REGISTRY.registerImplementations(owner, List.of(type));
@@ -127,7 +127,7 @@ public abstract class NamedRule extends AbstractRule {
      *
      * @param owner token passed to {@link #registerImplementation(Object, Class)}
      * @return number of registrations removed
-     * @since 0.30.2
+     * @since 0.31.2
      */
     public static int unregisterAll(Object owner) {
         return REGISTRY.unregisterAll(owner);

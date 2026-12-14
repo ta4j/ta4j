@@ -32,7 +32,7 @@ import java.util.Optional;
  * TypeResolver.unregisterAll(pluginId);
  * }</pre>
  *
- * @since 0.30.2
+ * @since 0.31.2
  */
 @FunctionalInterface
 public interface TypeResolver {
@@ -41,7 +41,7 @@ public interface TypeResolver {
      * @param typeName descriptor type name
      * @return the class named {@code typeName}, without running its initializer, or
      *         empty when this resolver does not know it
-     * @since 0.30.2
+     * @since 0.31.2
      */
     Optional<Class<?>> resolve(String typeName);
 
@@ -51,7 +51,7 @@ public interface TypeResolver {
      *
      * @param loader class loader, typically a plugin's
      * @return a resolver that loads classes without initializing them
-     * @since 0.30.2
+     * @since 0.31.2
      */
     static TypeResolver definedBy(ClassLoader loader) {
         Objects.requireNonNull(loader, "loader");
@@ -72,7 +72,7 @@ public interface TypeResolver {
      * @param owner    token later passed to {@link #unregisterAll(Object)},
      *                 compared with {@link Object#equals(Object)}
      * @param resolver resolver to consult
-     * @since 0.30.2
+     * @since 0.31.2
      */
     static void register(Object owner, TypeResolver resolver) {
         RegisteredTypeResolvers.register(owner, resolver);
@@ -83,7 +83,7 @@ public interface TypeResolver {
      *
      * @param owner token passed to {@link #register(Object, TypeResolver)}
      * @return number of resolvers removed
-     * @since 0.30.2
+     * @since 0.31.2
      */
     static int unregisterAll(Object owner) {
         return RegisteredTypeResolvers.unregisterAll(owner);
