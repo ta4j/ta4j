@@ -4,9 +4,11 @@
 package org.ta4j.core.indicators.statistics;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.ta4j.core.TestUtils.assertNumEquals;
+import static org.ta4j.core.num.NaN.NaN;
 
 import java.math.MathContext;
 import java.math.RoundingMode;
@@ -156,6 +158,37 @@ public class MutualInformationIndicatorTest extends AbstractIndicatorTest<Indica
     }
 
     @Test
+    public void nonTerminatingBinWidthReturnsNaN() {
+        // (1 - 0) / 3 has no exact decimal expansion
+        assertSame(NaN, unlimitedMutualInformation(4, 3, "0", "1", "0", "1").getValue(3));
+    }
+
+    @Test
+    public void nonTerminatingBinCoordinateReturnsNaN() {
+        // the width 3 / 2 = 1.5 is exact, but the coordinate of 1 is 1 / 1.5
+        assertSame(NaN, unlimitedMutualInformation(3, 2, "0", "1", "3").getValue(2));
+    }
+
+    @Test
+    public void nonTerminatingProbabilityReturnsNaN() {
+        // the width and coordinates are exact, but two of three samples share a bin
+        assertSame(NaN, unlimitedMutualInformation(3, 2, "0", "0", "1").getValue(2));
+    }
+
+    @Test
+    public void unlimitedPrecisionLogarithmReturnsNaNOnlyWhenItWouldRound() {
+        NumFactory unlimited = DecimalNumFactory.getInstance(MathContext.UNLIMITED);
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(unlimited).withData(0, 0, 1, 1).build();
+        Indicator<Num> binary = indicator(unlimited, series, "0", "0", "1", "1");
+        Indicator<Num> alternating = indicator(unlimited, series, "0", "1", "0", "1");
+
+        // every probability ratio is exactly 1, so ln(1) = 0 needs no rounding
+        assertNumEquals(0, new MutualInformationIndicator(binary, alternating, 4, 2).getValue(3));
+        // the probabilities are exact, but ln(2) has no exact decimal expansion
+        assertSame(NaN, new MutualInformationIndicator(binary, binary, 4, 2).getValue(3));
+    }
+
+    @Test
     public void preservesDecimalBinBoundariesBelowDoubleResolution() {
         NumFactory decimalFactory = DecimalNumFactory.getInstance(40);
         BarSeries series = new MockBarSeriesBuilder().withNumFactory(decimalFactory).withData(1, 2, 3, 4).build();
@@ -188,6 +221,15 @@ public class MutualInformationIndicatorTest extends AbstractIndicatorTest<Indica
 
         assertThrows(IllegalArgumentException.class, () -> new MutualInformationIndicator(indicator, indicator, 1, 2));
         assertThrows(IllegalArgumentException.class, () -> new MutualInformationIndicator(indicator, indicator, 2, 1));
+    }
+
+    private MutualInformationIndicator unlimitedMutualInformation(int barCount, int binCount, String... values) {
+        NumFactory unlimited = DecimalNumFactory.getInstance(MathContext.UNLIMITED);
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(unlimited)
+                .withData(java.util.Arrays.stream(values).mapToDouble(Double::parseDouble).toArray())
+                .build();
+        return new MutualInformationIndicator(indicator(unlimited, series, values),
+                indicator(unlimited, series, values), barCount, binCount);
     }
 
     private Indicator<Num> indicator(BarSeries series, Number... values) {

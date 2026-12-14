@@ -7,16 +7,20 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.ta4j.core.TestUtils.assertNumEquals;
 
-import org.junit.jupiter.api.BeforeEach;
+import java.math.MathContext;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.ta4j.core.BaseBarSeries;
 import org.ta4j.core.BarSeries;
+import org.ta4j.core.BaseBarSeries;
+import org.ta4j.core.BaseBarSeriesBuilder;
 import org.ta4j.core.Indicator;
 import org.ta4j.core.indicators.AbstractIndicatorTest;
 import org.ta4j.core.indicators.CachedIndicator;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
+import org.ta4j.core.num.DecimalNumFactory;
+import org.ta4j.core.num.DoubleNumFactory;
 import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.Num;
 import org.ta4j.core.num.NumFactory;
@@ -103,6 +107,22 @@ public class RunningTotalIndicatorTest extends AbstractIndicatorTest<Indicator<N
         assertNumEquals(2, runningTotal.getValue(1));
         assertNumEquals(5, runningTotal.getValue(2));
         assertNumEquals(7, runningTotal.getValue(3));
+    }
+
+    @Test
+    public void rescansAtMaximumIndex() {
+        assertMaximumIndexWindow(DecimalNumFactory.getInstance(new MathContext(1)), 1, 1, 1);
+        assertMaximumIndexWindow(DoubleNumFactory.getInstance(), 1e16, 1, 1);
+    }
+
+    private static void assertMaximumIndexWindow(NumFactory factory, double first, double second, double third) {
+        BarSeries source = new MockBarSeriesBuilder().withNumFactory(factory).withData(first, second, third).build();
+        BarSeries series = new BaseBarSeriesBuilder().withNumFactory(factory)
+                .withBars(source.getBarData())
+                .withBeginIndex(Integer.MAX_VALUE - 2)
+                .build();
+        RunningTotalIndicator total = new RunningTotalIndicator(new ClosePriceIndicator(series), 2);
+        assertNumEquals(2, total.getValue(Integer.MAX_VALUE));
     }
 
     @Test

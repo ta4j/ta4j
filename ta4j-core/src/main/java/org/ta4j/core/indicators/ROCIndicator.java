@@ -4,6 +4,7 @@
 package org.ta4j.core.indicators;
 
 import org.ta4j.core.Indicator;
+import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.Num;
 
 /**
@@ -47,9 +48,16 @@ public class ROCIndicator extends CachedIndicator<Num> {
         int nIndex = Math.max(index - barCount, 0);
         Num nPeriodsAgoValue = indicator.getValue(nIndex);
         Num currentValue = indicator.getValue(index);
-        return currentValue.minus(nPeriodsAgoValue)
-                .dividedBy(nPeriodsAgoValue)
-                .multipliedBy(getBarSeries().numFactory().hundred());
+        try {
+            Num roc = currentValue.minus(nPeriodsAgoValue)
+                    .dividedBy(nPeriodsAgoValue)
+                    .multipliedBy(getBarSeries().numFactory().hundred());
+            return Num.isFinite(roc) ? roc : NaN.NaN;
+        } catch (ArithmeticException unrepresentable) {
+            // the active MathContext cannot represent the change or the ratio,
+            // e.g. a non-terminating quotient with unlimited precision
+            return NaN.NaN;
+        }
     }
 
     @Override

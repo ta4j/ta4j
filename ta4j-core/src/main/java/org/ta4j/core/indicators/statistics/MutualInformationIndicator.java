@@ -34,6 +34,12 @@ import org.ta4j.core.num.NumFactory;
  * estimator.
  * </p>
  *
+ * <p>
+ * Returns {@code NaN} when the active {@link NumFactory} cannot represent the
+ * calculation, for example a non-terminating bin width, probability or
+ * logarithm with unlimited {@code DecimalNum} precision.
+ * </p>
+ *
  * @since 0.22.7
  */
 public class MutualInformationIndicator extends CachedIndicator<Num> {
@@ -78,7 +84,17 @@ public class MutualInformationIndicator extends CachedIndicator<Num> {
             return NaN.NaN;
         }
 
-        NumFactory numFactory = getBarSeries().numFactory();
+        try {
+            return mutualInformation(window, getBarSeries().numFactory());
+        } catch (ArithmeticException unrepresentable) {
+            // the active MathContext cannot represent a bin width, bin coordinate,
+            // probability or logarithm, e.g. a non-terminating quotient with
+            // unlimited precision
+            return NaN.NaN;
+        }
+    }
+
+    private Num mutualInformation(CorrelationWindowSupport.NumericWindow window, NumFactory numFactory) {
         BinMapper firstMapper = BinMapper.from(window.firstValues(), window.sampleCount(), binCount);
         BinMapper secondMapper = BinMapper.from(window.secondValues(), window.sampleCount(), binCount);
         if (firstMapper == null || secondMapper == null) {
