@@ -111,6 +111,14 @@ if [[ "${FAKE_MAVEN_SUCCESS_UNEXPECTED:-0}" == "1" ]]; then
   echo "    at org.ta4j.Fixture.run(Fixture.java:42)"
   echo "unexpected fixture success diagnostic"
 fi
+if [[ "${FAKE_MAVEN_SPOTBUGS:-0}" == "1" ]]; then
+  mkdir -p ta4j-core/target
+  cat > ta4j-core/target/spotbugsXml.xml <<'XML'
+<BugCollection><BugInstance type="CT_CONSTRUCTOR_THROW" priority="2"><LongMessage>Exception thrown in class Example at new Example(int) will leave the constructor.</LongMessage><SourceLine sourcepath="org/ta4j/Example.java" start="51" end="51"/></BugInstance></BugCollection>
+XML
+  echo "[ERROR] Failed to execute goal com.github.spotbugs:spotbugs-maven-plugin:check on project ta4j-core: failed with 1 bugs and 0 errors"
+  exit 9
+fi
 if [[ "${FAKE_MAVEN_FAIL:-0}" == "1" ]]; then
   echo "[INFO] Tests run: 2, Failures: 1, Errors: 0, Skipped: 0"
   echo "[INFO] Reactor Summary for fake-ta4j 1.0.0-SNAPSHOT:"
@@ -390,6 +398,22 @@ test_failure_output_passes_through_errors_without_digest() {
   pass "test_failure_output_passes_through_errors_without_digest"
 }
 
+test_spotbugs_findings_are_printed_on_failure() {
+  echo "Running test_spotbugs_findings_are_printed_on_failure"
+  create_test_repo
+  write_fake_maven
+
+  local output
+  if output="$(FAKE_MAVEN_SPOTBUGS=1 run_quiet_build scripts/run-full-build-quiet.sh 2>&1)"; then
+    fail "SpotBugs failure should make quiet build fail"
+  fi
+
+  expect_contains "$output" "[ERROR] SpotBugs CT_CONSTRUCTOR_THROW (priority 2) at org/ta4j/Example.java:51: Exception thrown in class Example" "SpotBugs finding should be printed"
+
+  finish_test_repo
+  pass "test_spotbugs_findings_are_printed_on_failure"
+}
+
 test_warning_passthrough_has_no_digest_cap() {
   echo "Running test_warning_passthrough_has_no_digest_cap"
   create_test_repo
@@ -589,6 +613,7 @@ test_noise_is_logged_but_not_printed
 test_jacoco_coverage_is_reported_when_available
 test_unexpected_success_output_stays_in_log
 test_failure_output_passes_through_errors_without_digest
+test_spotbugs_findings_are_printed_on_failure
 test_warning_passthrough_has_no_digest_cap
 test_maven_wrapper_is_preferred_when_present
 test_progressing_build_is_not_killed_at_timeout_boundary

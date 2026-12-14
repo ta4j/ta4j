@@ -6,6 +6,8 @@ package org.ta4j.core.indicators.statistics;
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.Indicator;
 import org.ta4j.core.indicators.CachedIndicator;
+import org.ta4j.core.indicators.averages.SMAIndicator;
+import org.ta4j.core.indicators.numeric.BinaryOperationIndicator;
 import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.Num;
 
@@ -50,6 +52,38 @@ public class ZScoreIndicator extends CachedIndicator<Num> {
     }
 
     /**
+     * Creates a causal rolling z-score of an indicator against its own trailing
+     * window.
+     *
+     * <pre>
+     * z[i] = (x[i] - mean(x[i - barCount + 1 .. i])) / populationStdev(x[i - barCount + 1 .. i])
+     * </pre>
+     *
+     * <p>
+     * The window ends at the evaluated bar, so the z-score uses no future data. It
+     * puts indicators with different units on a common scale, for example as inputs
+     * to a combiner. Values are {@code NaN} until the source has {@code barCount}
+     * stable values and while the window holds an undefined value or has zero
+     * deviation. Each bar costs O(1) for sequential reads.
+     *
+     * @param indicator source indicator
+     * @param barCount  trailing window (at least 2)
+     * @return rolling z-score of {@code indicator}
+     * @since 0.30.2
+     */
+    public static ZScoreIndicator ofRolling(Indicator<Num> indicator, int barCount) {
+        if (indicator == null) {
+            throw new NullPointerException("indicator must not be null");
+        }
+        if (barCount < 2) {
+            throw new IllegalArgumentException("barCount must be >= 2");
+        }
+        return new ZScoreIndicator(
+                BinaryOperationIndicator.difference(indicator, new SMAIndicator(indicator, barCount)),
+                new StandardDeviationIndicator(indicator, barCount));
+    }
+
+    /**
      * Calculates the indicator value at the requested index.
      */
     @Override
@@ -63,10 +97,11 @@ public class ZScoreIndicator extends CachedIndicator<Num> {
         }
         Num deviation = deviationIndicator.getValue(index);
         Num standardDeviation = standardDeviationIndicator.getValue(index);
-        if (Num.isNaNOrNull(deviation) || Num.isNaNOrNull(standardDeviation) || standardDeviation.isZero()) {
+        if (!Num.isFinite(deviation) || !Num.isFinite(standardDeviation) || standardDeviation.isZero()) {
             return NaN.NaN;
         }
-        return deviation.dividedBy(standardDeviation);
+        Num score = deviation.dividedBy(standardDeviation);
+        return Num.isFinite(score) ? score : NaN.NaN;
     }
 
     /**

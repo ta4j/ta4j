@@ -5,6 +5,7 @@ package org.ta4j.core.indicators.averages;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.ta4j.core.TestUtils.assertNumEquals;
 import static org.ta4j.core.num.NaN.NaN;
@@ -27,9 +28,13 @@ import org.ta4j.core.indicators.numeric.UnaryOperationIndicator;
 import org.ta4j.core.indicators.volume.OnBalanceVolumeIndicator;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
 import org.ta4j.core.mocks.MockIndicator;
+import org.ta4j.core.num.DecimalNumFactory;
+import org.ta4j.core.num.DoubleNumFactory;
 import org.ta4j.core.num.Num;
 import org.ta4j.core.num.NumFactory;
 
+import java.math.MathContext;
+import java.math.RoundingMode;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -817,5 +822,33 @@ public class EMAIndicatorTest extends AbstractIndicatorTest<Indicator<Num>, Num>
 
         churn.set(false);
         assertNumEquals(new EMAIndicator(new ClosePriceIndicator(source), 2).getValue(3), ema.getValue(3));
+    }
+
+    @Test
+    public void unrepresentableRecurrenceReturnsNaNAndRecovers() {
+        NumFactory strict = DecimalNumFactory.getInstance(new MathContext(1, RoundingMode.UNNECESSARY));
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(strict).build();
+        for (int close : new int[] { 9, 9, 9, 9, -9, 9 }) {
+            series.barBuilder().openPrice(close).lowPrice(close).highPrice(close).closePrice(close).amount(0).add();
+        }
+        var ema = new EMAIndicator(new ClosePriceIndicator(series), 3);
+
+        assertNumEquals(9, ema.getValue(3));
+        // -9 - 9 = -18 needs two significant digits
+        assertSame(NaN, ema.getValue(4));
+        assertNumEquals(9, ema.getValue(5));
+    }
+
+    @Test
+    public void overflowingRecurrenceReturnsNaNAndRecovers() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(DoubleNumFactory.getInstance())
+                .withData(1e308, 1e308, 1e308, 1e308, -1e308, 9)
+                .build();
+        var ema = new EMAIndicator(new ClosePriceIndicator(series), 3);
+
+        assertNumEquals(1e308, ema.getValue(3));
+        // -1e308 - 1e308 overflows to negative infinity
+        assertSame(NaN, ema.getValue(4));
+        assertNumEquals(9, ema.getValue(5));
     }
 }
