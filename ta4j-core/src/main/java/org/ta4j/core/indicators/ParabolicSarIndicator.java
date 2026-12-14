@@ -184,7 +184,8 @@ public class ParabolicSarIndicator extends RecursiveCachedIndicator<Num> {
 
             if (upTrend) {
                 if (low.isLessThan(sar)) {
-                    sar = extreme;
+                    // the new SAR starts at the extreme point, or above this bar if it went higher
+                    sar = high.isGreaterThan(extreme) ? high : extreme;
                     acceleration = accelerationStart;
                     extreme = low;
                     upTrend = false;
@@ -197,7 +198,8 @@ public class ParabolicSarIndicator extends RecursiveCachedIndicator<Num> {
                 }
             } else {
                 if (high.isGreaterThanOrEqual(sar)) {
-                    sar = extreme;
+                    // the new SAR starts at the extreme point, or below this bar if it went lower
+                    sar = low.isLessThan(extreme) ? low : extreme;
                     acceleration = accelerationStart;
                     extreme = high;
                     upTrend = true;
