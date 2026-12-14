@@ -3,6 +3,7 @@
  */
 package org.ta4j.core.indicators.statistics;
 
+import java.math.BigDecimal;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
@@ -126,15 +127,17 @@ public class MutualInformationIndicator extends CachedIndicator<Num> {
         return CorrelationWindowSupport.unstableBars(barCount, first, second);
     }
 
-    private static final class BinMapper {
+    static final class BinMapper {
 
         private final Num minimum;
+        private final Num maximum;
         private final Num width;
         private final int binCount;
         private final boolean constant;
 
-        private BinMapper(Num minimum, Num width, int binCount, boolean constant) {
+        private BinMapper(Num minimum, Num maximum, Num width, int binCount, boolean constant) {
             this.minimum = minimum;
+            this.maximum = maximum;
             this.width = width;
             this.binCount = binCount;
             this.constant = constant;
@@ -148,21 +151,28 @@ public class MutualInformationIndicator extends CachedIndicator<Num> {
                 maximum = maximum.max(values[i]);
             }
             if (minimum.compareTo(maximum) == 0) {
-                return new BinMapper(minimum, minimum.getNumFactory().zero(), binCount, true);
+                return new BinMapper(minimum, maximum, minimum.getNumFactory().zero(), binCount, true);
             }
             Num width = maximum.minus(minimum).dividedBy(minimum.getNumFactory().numOf(binCount));
-            return !Num.isFinite(width) || width.isZero() ? null : new BinMapper(minimum, width, binCount, false);
+            return !Num.isFinite(width) || width.isZero() ? null
+                    : new BinMapper(minimum, maximum, width, binCount, false);
         }
 
         int bin(Num value) {
-            int bin = value.minus(minimum).dividedBy(width).intValue();
-            if (bin < 0) {
-                return 0;
-            }
-            if (bin >= binCount) {
+            if (value.isGreaterThanOrEqual(maximum)) {
                 return binCount - 1;
             }
-            return bin;
+            Num coordinate = value.minus(minimum).dividedBy(width);
+            if (coordinate.isNegative()) {
+                return 0;
+            }
+            Number delegate = coordinate.getDelegate();
+            if (delegate instanceof BigDecimal decimalValue ? decimalValue.compareTo(BigDecimal.valueOf(binCount)) >= 0
+                    : delegate != null ? delegate.doubleValue() >= binCount
+                            : coordinate.bigDecimalValue().compareTo(BigDecimal.valueOf(binCount)) >= 0) {
+                return binCount - 1;
+            }
+            return coordinate.intValue();
         }
     }
 }
