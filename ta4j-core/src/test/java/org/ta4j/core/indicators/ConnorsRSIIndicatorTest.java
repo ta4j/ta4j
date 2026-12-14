@@ -101,6 +101,19 @@ public class ConnorsRSIIndicatorTest extends AbstractIndicatorTest<Indicator<Num
     }
 
     @Test
+    public void ranksOneDayReturnsRatherThanPriceDifferences() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory)
+                .withData(10, 11, 10, 11, 20, 21.5)
+                .build();
+        ConnorsRSIIndicator indicator = new ConnorsRSIIndicator(new ClosePriceIndicator(series), 2, 2, 4);
+
+        // The last change (+1.5) is larger than three of the previous four price
+        // differences, but its 7.5% return only beats the -9.09% one:
+        // (RSI(close, 2) 1250/13 + RSI(streak, 2) 80 + PercentRank 25) / 3 = 2615/39
+        TestUtils.assertNumEquals(2615d / 39, indicator.getValue(5));
+    }
+
+    @Test
     public void returnsValidValuesForNormalData() {
         // Test that normal data produces valid (non-NaN) results after unstable period
         final var series = new MockBarSeriesBuilder().withNumFactory(numFactory)
@@ -163,7 +176,7 @@ public class ConnorsRSIIndicatorTest extends AbstractIndicatorTest<Indicator<Num
         if (Num.isNaNOrNull(current) || Num.isNaNOrNull(previous)) {
             return NaN.NaN;
         }
-        Num currentChange = current.minus(previous);
+        Num currentChange = current.minus(previous).dividedBy(previous);
         int beginIndex = closePrice.getBarSeries().getBeginIndex();
         int startIndex = Math.max(beginIndex + 1, index - period);
         int valid = 0;
@@ -174,7 +187,7 @@ public class ConnorsRSIIndicatorTest extends AbstractIndicatorTest<Indicator<Num
             if (Num.isNaNOrNull(candidate) || Num.isNaNOrNull(prior)) {
                 continue;
             }
-            Num candidateChange = candidate.minus(prior);
+            Num candidateChange = candidate.minus(prior).dividedBy(prior);
             valid++;
             if (candidateChange.isLessThan(currentChange)) {
                 lessThanCount++;
