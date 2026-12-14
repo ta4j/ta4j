@@ -497,6 +497,26 @@ print_jacoco_coverage() {
     done
 }
 
+print_spotbugs_findings() {
+    command -v python3 >/dev/null 2>&1 || return 0
+    local report
+    while IFS= read -r report; do
+        python3 - "$report" <<'PY' || true
+import sys
+import xml.etree.ElementTree as ET
+
+report = sys.argv[1]
+for bug in ET.parse(report).getroot().iter("BugInstance"):
+    line = bug.find("SourceLine")
+    where = ""
+    if line is not None:
+        where = f" at {line.get('sourcepath')}:{line.get('start')}"
+    message = bug.findtext("LongMessage") or bug.get("type")
+    print(f"[ERROR] SpotBugs {bug.get('type')} (priority {bug.get('priority')}){where}: {message}")
+PY
+    done < <(find . -path ./.agents -prune -o -path '*/target/spotbugsXml.xml' -newer "$BUILD_START_MARKER" -print 2>/dev/null)
+}
+
 print_final_summary() {
     local status="$1"
     local elapsed
@@ -515,6 +535,8 @@ print_final_summary() {
 
 RAW_OUTPUT_FILE="$(mktemp "${TMPDIR:-/tmp}/ta4j-quiet-build-output.XXXXXX")"
 TMP_FILES+=("$RAW_OUTPUT_FILE")
+BUILD_START_MARKER="$(mktemp "${TMPDIR:-/tmp}/ta4j-quiet-build-start.XXXXXX")"
+TMP_FILES+=("$BUILD_START_MARKER")
 
 TIMEOUT_MARKER_FILE=""
 if ((BUILD_TIMEOUT_SECONDS > 0)); then
@@ -554,6 +576,7 @@ if ((mvn_status != 0 || filter_status != 0)); then
         echo "Log: $LOG_FILE_FOR_DISPLAY"
         exit 124
     fi
+    print_spotbugs_findings
     print_final_summary "failed"
     if ((mvn_status != 0)); then
         exit "$mvn_status"
