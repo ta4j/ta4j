@@ -10,6 +10,7 @@ import java.util.List;
 import org.ta4j.core.Bar;
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.indicators.CachedIndicator;
+import org.ta4j.core.indicators.RecursiveCachedIndicator;
 import org.ta4j.core.num.Num;
 
 /**
@@ -27,6 +28,9 @@ public abstract class AbstractPivotPointIndicator extends CachedIndicator<Num> {
     /** The time level for pivot calculation. */
     protected final TimeLevel timeLevel;
 
+    /** Index of the first bar of each bar's period. */
+    private final transient PeriodStartIndicator periodStart;
+
     /**
      * Constructor.
      *
@@ -38,11 +42,30 @@ public abstract class AbstractPivotPointIndicator extends CachedIndicator<Num> {
     protected AbstractPivotPointIndicator(BarSeries series, TimeLevel timeLevel) {
         super(series);
         this.timeLevel = timeLevel;
+        this.periodStart = new PeriodStartIndicator(series);
     }
 
     @Override
     protected Num calculate(int index) {
-        return calcPivotPoint(getBarsOfPreviousPeriod(index));
+        // all bars of a period share the previous period and therefore the pivot
+        int firstIndex = firstIndexOfPeriod(index);
+        return firstIndex < index ? getValue(firstIndex) : calcPivotPoint(getBarsOfPreviousPeriod(index));
+    }
+
+    /**
+     * Returns the index of the first retained bar in the period of the given bar.
+     * Every value that depends only on the previous period is the same for all bars
+     * from that index on.
+     *
+     * @param index index of the current bar
+     * @return the first index of its period, or {@code index} for bar-based pivots
+     */
+    final int firstIndexOfPeriod(int index) {
+        if (timeLevel == TimeLevel.BARBASED) {
+            return index;
+        }
+        // the start of a period may have been evicted since it was cached
+        return Math.max(periodStart.getValue(index), getBarSeries().getBeginIndex());
     }
 
     @Override
@@ -52,6 +75,9 @@ public abstract class AbstractPivotPointIndicator extends CachedIndicator<Num> {
 
     /**
      * Calculates the pivot point value from the bars of the previous period.
+     * <p>
+     * The result is reused for every bar of the current period, so it must depend
+     * only on the given bars.
      *
      * @param barsOfPreviousPeriod list of bar indices from the previous period
      * @return the calculated pivot point value, or NaN if the list is empty
@@ -79,21 +105,16 @@ public abstract class AbstractPivotPointIndicator extends CachedIndicator<Num> {
 
         final Bar currentBar = getBarSeries().getBar(index);
 
-        // step back while bar-1 in same period (day, week, etc.), including beginIndex
-        // so the first bar of the series can anchor the current period boundary
-        while (index - 1 >= getBarSeries().getBeginIndex()
-                && getPeriod(getBarSeries().getBar(index - 1)) == getPeriod(currentBar)) {
-            index--;
+        int lastIndexBeforePeriod = firstIndexOfPeriod(index) - 1;
+        if (lastIndexBeforePeriod < getBarSeries().getBeginIndex()
+                || getPeriod(getBarSeries().getBar(lastIndexBeforePeriod)) != getPreviousPeriod(currentBar,
+                        lastIndexBeforePeriod)) {
+            return previousBars;
         }
-
-        // index = last bar in same period, index-1 = first bar in previous period
-        long previousPeriod = getPreviousPeriod(currentBar, index - 1);
-        // Include all bars from the previous period, including the bar at beginIndex if
-        // it belongs to that period
-        while (index - 1 >= getBarSeries().getBeginIndex()
-                && getPeriod(getBarSeries().getBar(index - 1)) == previousPeriod) { // while bar-n in previous period
-            index--;
-            previousBars.add(index);
+        // latest bar first, including the bar at beginIndex if it belongs to the period
+        int firstIndexOfPreviousPeriod = firstIndexOfPeriod(lastIndexBeforePeriod);
+        for (int i = lastIndexBeforePeriod; i >= firstIndexOfPreviousPeriod; i--) {
+            previousBars.add(i);
         }
         return previousBars;
     }
@@ -204,4 +225,29 @@ public abstract class AbstractPivotPointIndicator extends CachedIndicator<Num> {
         return index == endIndex ? Integer.MAX_VALUE : index + 1;
     }
 
+    /**
+     * Carries the first index of a period from bar to bar, so that finding it does
+     * not walk back over the period for every bar.
+     */
+    private final class PeriodStartIndicator extends RecursiveCachedIndicator<Integer> {
+
+        private PeriodStartIndicator(BarSeries series) {
+            super(series);
+        }
+
+        @Override
+        protected Integer calculate(int index) {
+            BarSeries series = getBarSeries();
+            if (index <= series.getBeginIndex()
+                    || getPeriod(series.getBar(index - 1)) != getPeriod(series.getBar(index))) {
+                return index;
+            }
+            return getValue(index - 1);
+        }
+
+        @Override
+        public int getCountOfUnstableBars() {
+            return 0;
+        }
+    }
 }

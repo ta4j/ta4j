@@ -42,6 +42,11 @@ public class StandardReversalIndicator extends RecursiveCachedIndicator<Num> {
 
     @Override
     protected Num calculate(int index) {
+        int firstIndex = pivotPointIndicator.firstIndexOfPeriod(index);
+        if (firstIndex < index) {
+            // all bars of a period share the previous period and therefore the level
+            return getValue(firstIndex);
+        }
         List<Integer> barsOfPreviousPeriod = pivotPointIndicator.getBarsOfPreviousPeriod(index);
         if (barsOfPreviousPeriod.isEmpty()) {
             return NaN;
