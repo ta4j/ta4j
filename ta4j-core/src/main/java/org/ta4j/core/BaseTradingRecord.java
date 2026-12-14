@@ -1172,29 +1172,40 @@ public class BaseTradingRecord implements TradingRecord {
 
         @Override
         public Num calculate(Position position, int finalIndex) {
-            Num result = modeled.calculate(position, finalIndex);
-            for (IndexedHoldingCost cost : costs) {
-                if (cost.index() > finalIndex) {
-                    break;
+            return plusCosts(modeled.calculate(position, finalIndex), visibleCount(finalIndex));
+        }
+
+        /**
+         * Folds the recorded costs into each modeled cost exactly as
+         * {@link #calculate(Position, int)} does, one settlement at a time in index
+         * order. Adding a running total instead would disagree with the scalar overload
+         * at finite precision, where addition is not associative.
+         */
+        @Override
+        public Num[] calculate(Position position, int firstIndex, int finalIndex) {
+            Num[] result = modeled.calculate(position, firstIndex, finalIndex);
+            int visible = 0;
+            for (int offset = 0; offset < result.length; offset++) {
+                int index = firstIndex + offset;
+                while (visible < costs.size() && costs.get(visible).index() <= index) {
+                    visible++;
                 }
-                result = result.plus(cost.cost());
+                result[offset] = plusCosts(result[offset], visible);
             }
             return result;
         }
 
-        @Override
-        public Num[] calculate(Position position, int firstIndex, int finalIndex) {
-            Num[] result = modeled.calculate(position, firstIndex, finalIndex);
-            Num cumulative = position.getEntry().getPricePerAsset().getNumFactory().zero();
-            int next = 0;
-            for (int offset = 0; offset < result.length; offset++) {
-                int index = firstIndex + offset;
-                while (next < costs.size() && costs.get(next).index() <= index) {
-                    cumulative = cumulative.plus(costs.get(next++).cost());
-                }
-                if (!cumulative.isZero()) {
-                    result[offset] = result[offset].plus(cumulative);
-                }
+        private int visibleCount(int finalIndex) {
+            int visible = 0;
+            while (visible < costs.size() && costs.get(visible).index() <= finalIndex) {
+                visible++;
+            }
+            return visible;
+        }
+
+        private Num plusCosts(Num result, int count) {
+            for (int i = 0; i < count; i++) {
+                result = result.plus(costs.get(i).cost());
             }
             return result;
         }

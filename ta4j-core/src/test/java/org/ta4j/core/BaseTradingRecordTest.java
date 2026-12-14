@@ -386,6 +386,53 @@ class BaseTradingRecordTest {
     }
 
     @Test
+    void recordedCostRangeAgreesWithIndexedCostsAtFinitePrecision() {
+        NumFactory nums = DecimalNumFactory.getInstance(new MathContext(2, RoundingMode.HALF_UP));
+        CostModel modeled = new CostModel() {
+            @Override
+            public Num calculate(Position position, int finalIndex) {
+                return nums.numOf(99);
+            }
+
+            @Override
+            public Num calculate(Position position) {
+                return nums.numOf(99);
+            }
+
+            @Override
+            public Num calculate(Num price, Num amount) {
+                return nums.zero();
+            }
+
+            @Override
+            public boolean equals(CostModel otherModel) {
+                return otherModel == this;
+            }
+        };
+        BaseTradingRecord record = new BaseTradingRecord(TradeType.BUY, ExecutionMatchPolicy.FIFO, new ZeroCostModel(),
+                modeled, null, null);
+        record.enter(0, nums.hundred(), nums.one());
+        record.recordHoldingCost(1, nums.numOf("0.6"));
+        record.recordHoldingCost(2, nums.numOf("-0.4"));
+
+        Position open = record.getCurrentPosition();
+        assertEquals(nums.hundred(), open.getHoldingCost(4));
+        for (int firstIndex : new int[] { 0, 2, 3 }) {
+            Num[] range = open.getHoldingCostModel().calculate(open, firstIndex, 4);
+            for (int offset = 0; offset < range.length; offset++) {
+                assertEquals(open.getHoldingCost(firstIndex + offset), range[offset],
+                        "first index " + firstIndex + ", offset " + offset);
+            }
+        }
+
+        record.exit(4, nums.hundred(), nums.one());
+        Position closed = record.getPositions().getFirst();
+        Num[] range = closed.getHoldingCostModel().calculate(closed, 0, 4);
+        assertEquals(closed.getHoldingCost(4), range[4]);
+        assertEquals(closed.getHoldingCost(), range[4]);
+    }
+
+    @Test
     void recordedCostsRetainFiniteHighPrecisionAmounts() {
         NumFactory nums = DecimalNumFactory.getInstance();
         BaseTradingRecord record = new BaseTradingRecord();
