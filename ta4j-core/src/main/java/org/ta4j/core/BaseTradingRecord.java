@@ -1721,12 +1721,23 @@ public class BaseTradingRecord implements TradingRecord {
                     return holdingCosts;
                 }
                 List<IndexedHoldingCost> closed = new ArrayList<>(holdingCosts.size());
-                Num closedFraction = closeAmount.dividedBy(amount);
-                for (int i = 0; i < holdingCosts.size(); i++) {
-                    IndexedHoldingCost cost = holdingCosts.get(i);
-                    Num share = cost.cost().multipliedBy(closedFraction);
+                List<IndexedHoldingCost> retained = new ArrayList<>(holdingCosts.size());
+                Num closedFraction;
+                try {
+                    closedFraction = closeAmount.dividedBy(amount);
+                } catch (ArithmeticException nonterminatingFraction) {
+                    // An exact decimal context cannot represent a fraction such as 1/3 even
+                    // when the shares of a settlement such as 6 are exact, so multiply first.
+                    closedFraction = null;
+                }
+                for (IndexedHoldingCost cost : holdingCosts) {
+                    Num share = closedFraction == null ? cost.cost().multipliedBy(closeAmount).dividedBy(amount)
+                            : cost.cost().multipliedBy(closedFraction);
                     closed.add(new IndexedHoldingCost(cost.index(), share));
-                    holdingCosts.set(i, new IndexedHoldingCost(cost.index(), cost.cost().minus(share)));
+                    retained.add(new IndexedHoldingCost(cost.index(), cost.cost().minus(share)));
+                }
+                for (int i = 0; i < retained.size(); i++) {
+                    holdingCosts.set(i, retained.get(i));
                 }
                 return closed;
             }

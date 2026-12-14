@@ -352,6 +352,59 @@ class BaseTradingRecordTest {
     }
 
     @Test
+    void partialClosesSplitExactHoldingCostsWhenTheQuantityRatioDoesNotTerminate() {
+        NumFactory nums = DecimalNumFactory.getInstance(MathContext.UNLIMITED);
+        for (int sign : new int[] { 1, -1 }) {
+            for (ExecutionMatchPolicy policy : ExecutionMatchPolicy.values()) {
+                String message = policy.name() + " " + sign;
+                BaseTradingRecord record = new BaseTradingRecord(TradeType.BUY, policy, new ZeroCostModel(),
+                        new ZeroCostModel(), null, null);
+                record.operate(new BaseTrade(0, Instant.EPOCH, nums.hundred(), nums.three(), nums.zero(),
+                        ExecutionSide.BUY, "entry", "lot"));
+                record.recordHoldingCost(2, nums.numOf(6 * sign));
+                record.operate(new BaseTrade(3, Instant.EPOCH, nums.numOf(110), nums.one(), nums.zero(),
+                        ExecutionSide.SELL, "partial-exit", "lot"));
+
+                Position closed = record.getPositions().getFirst();
+                Position open = record.getCurrentPosition();
+                assertEquals(nums.numOf(2 * sign), closed.getHoldingCost(), message);
+                assertEquals(nums.numOf(4 * sign), open.getHoldingCost(), message);
+                assertEquals(nums.zero(), closed.getHoldingCost(1), message);
+                assertEquals(nums.numOf(2 * sign), closed.getHoldingCost(2), message);
+                assertEquals(nums.zero(), open.getHoldingCost(1), message);
+                assertEquals(nums.numOf(4 * sign), open.getHoldingCost(3), message);
+                assertEquals(nums.numOf(10 - 2 * sign), closed.getProfit(), message);
+                assertEquals(nums.two(), open.getEntry().getAmount(), message);
+
+                record.operate(new BaseTrade(5, Instant.EPOCH, nums.numOf(110), nums.two(), nums.zero(),
+                        ExecutionSide.SELL, "final-exit", "lot"));
+                assertEquals(nums.numOf(6 * sign),
+                        record.getPositions().stream().map(Position::getHoldingCost).reduce(nums.zero(), Num::plus),
+                        message);
+            }
+        }
+    }
+
+    @Test
+    void partialClosesLeaveTheLotUnchangedWhenAHoldingCostShareIsUnrepresentable() {
+        NumFactory nums = DecimalNumFactory.getInstance(MathContext.UNLIMITED);
+        BaseTradingRecord record = new BaseTradingRecord(TradeType.BUY, ExecutionMatchPolicy.FIFO, new ZeroCostModel(),
+                new ZeroCostModel(), null, null);
+        record.operate(Trade.buyAt(0, nums.hundred(), nums.three()));
+        record.recordHoldingCost(1, nums.numOf(6));
+        record.recordHoldingCost(2, nums.numOf(5));
+
+        assertThrows(ArithmeticException.class, () -> record.exit(3, nums.numOf(110), nums.one()));
+
+        assertTrue(record.getPositions().isEmpty());
+        assertEquals(nums.three(), record.getCurrentPosition().getEntry().getAmount());
+        assertEquals(nums.numOf(6), record.getCurrentPosition().getHoldingCost(1));
+        assertEquals(nums.numOf(11), record.getCurrentPosition().getHoldingCost());
+        record.exit(3, nums.numOf(110), nums.three());
+        assertEquals(nums.numOf(11), record.getPositions().getFirst().getHoldingCost());
+    }
+
+    @Test
     void backdatedExitsCannotConsumeSettledLotsOrPartiallyApplyGroupedFills() {
         for (ExecutionMatchPolicy policy : ExecutionMatchPolicy.values()) {
             for (int amount : new int[] { 1, 3 }) {
