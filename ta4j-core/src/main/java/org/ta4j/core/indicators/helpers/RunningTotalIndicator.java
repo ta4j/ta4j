@@ -104,6 +104,9 @@ public class RunningTotalIndicator extends CachedIndicator<Num> {
         Num sum = series.numFactory().zero();
         for (int i = start; i <= index; i++) {
             sum = sum.plus(indicator.getValue(i));
+            if (i == index) {
+                break;
+            }
         }
         if (!terminal && snapshot.revision() >= 0 && Num.isFinite(sum) && !isResultTransient()
                 && rollingLock.tryLock()) {
@@ -139,20 +142,8 @@ public class RunningTotalIndicator extends CachedIndicator<Num> {
             if (!Num.isFinite(sum)) {
                 return null;
             }
-            if (outgoing != null) {
-                Num outgoingMagnitude = outgoing.abs();
-                Num previousMagnitude = rollingSum.abs();
-                Num retainedMagnitude = retained.abs();
-                Num currentMagnitude = current.abs();
-                Num removalScale = outgoingMagnitude.isGreaterThan(previousMagnitude) ? outgoingMagnitude
-                        : previousMagnitude;
-                Num additionScale = currentMagnitude.isGreaterThan(retainedMagnitude) ? currentMagnitude
-                        : retainedMagnitude;
-                Num divisor = getBarSeries().numFactory().numOf(100000000);
-                if (retainedMagnitude.isLessThan(removalScale.dividedBy(divisor))
-                        || sum.abs().isLessThan(additionScale.dividedBy(divisor))) {
-                    return null;
-                }
+            if (outgoing != null && losesPrecision(getBarSeries(), rollingSum, outgoing, retained, current, sum)) {
+                return null;
             }
             if (!terminal && !isResultTransient()) {
                 rollingSum = sum;
@@ -167,6 +158,18 @@ public class RunningTotalIndicator extends CachedIndicator<Num> {
         } finally {
             rollingLock.unlock();
         }
+    }
+
+    static boolean losesPrecision(BarSeries series, Num previous, Num outgoing, Num retained, Num current, Num sum) {
+        Num outgoingMagnitude = outgoing.abs();
+        Num previousMagnitude = previous.abs();
+        Num retainedMagnitude = retained.abs();
+        Num currentMagnitude = current.abs();
+        Num removalScale = outgoingMagnitude.isGreaterThan(previousMagnitude) ? outgoingMagnitude : previousMagnitude;
+        Num additionScale = currentMagnitude.isGreaterThan(retainedMagnitude) ? currentMagnitude : retainedMagnitude;
+        Num divisor = series.numFactory().numOf(100000000);
+        return retainedMagnitude.isLessThan(removalScale.dividedBy(divisor))
+                || sum.abs().isLessThan(additionScale.dividedBy(divisor));
     }
 
     private Num fastPath(final int index, final Num previousSum, final BarSeries.BarSeriesChangeSnapshot snapshot) {
@@ -187,6 +190,9 @@ public class RunningTotalIndicator extends CachedIndicator<Num> {
                 : Math.max(Math.max(0, beginIndex), index - barCount + 1);
         for (int i = firstInWindow; i <= index; i++) {
             sum = sum.plus(indicator.getValue(i));
+            if (i == index) {
+                break;
+            }
         }
 
         updatePartialSum(index, sum, snapshot);

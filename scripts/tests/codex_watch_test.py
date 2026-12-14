@@ -645,13 +645,16 @@ class CorrectnessWatchTests(unittest.TestCase):
             return []
         return api
 
-    def reconcile(self, api, items, checkpoints=set(), seeds={}, states={}):
+    def reconcile(self, api, items, checkpoints=None, seeds=None, states=None, run=watch.reconcile_candidates):
+        checkpoints = set() if checkpoints is None else checkpoints
+        seeds = {} if seeds is None else seeds
+        states = {} if states is None else states
         with patch.object(watch, "api", side_effect=api), patch.object(watch, "rows", return_value=[]), \
              patch.object(watch, "checkpoint_numbers", return_value=checkpoints), \
              patch.object(watch, "seed_data", return_value=seeds), \
              patch.object(watch, "old_state", side_effect=lambda number, canary=False: states.get(number, {})), \
              patch.object(watch, "pr", side_effect=lambda number: items[number]):
-            return watch.reconcile_candidates()
+            return run()
 
     def test_missed_merged_pr_is_discovered_and_reviewed_by_reconciliation(self):
         item = self.merged()
@@ -665,6 +668,43 @@ class CorrectnessWatchTests(unittest.TestCase):
         snapshot.assert_called_once()
         self.assertTrue(record["probe"])
         self.assertEqual(watch.fingerprints([change]), record["manifest"])
+
+    def test_oldest_missed_merge_takes_one_slot_regardless_of_update_order(self):
+        later = "2026-12-04T00:00:00Z"
+        items = {1: self.merged(1, "2026-11-01T00:00:00Z"),
+                 2: self.merged(2, "2026-11-01T00:00:00Z"),
+                 3: self.merged(3, later), 25: self.merged(25), 26: self.merged(26)}
+        api = self.issues([self.issue(items[25]) | {"updated_at": "2026-12-05T00:00:00Z"},
+                           self.issue(items[3]), self.issue(items[26])])
+        seeds = {"1": {}, "2": {}, "25": {}}
+        self.assertEqual([25, 1, 2], self.reconcile(api, items, seeds=seeds))
+
+        with tempfile.TemporaryDirectory() as directory:
+            summary = Path(directory) / "summary"
+            output = Path(directory) / "output"
+            with patch.object(sys, "argv", ["codex-watch", "reconcile-preview"]), \
+                 patch.dict(watch.os.environ, {"GITHUB_STEP_SUMMARY": str(summary), "GITHUB_OUTPUT": str(output)}):
+                self.reconcile(api, items, seeds=seeds, run=watch.main)
+            self.assertEqual("numbers=[]\n", output.read_text())
+            self.assertIn("Eligible PRs: 5\nEligible merged PRs without checkpoints: 3\n"
+                          f"Oldest waiting merge: #25 ({self.after})", summary.read_text())
+            self.assertEqual([
+                "- [#25](https://github.com/ta4j/ta4j/pull/25): oldest missed merge (reserved slot)",
+                "- [#1](https://github.com/ta4j/ta4j/pull/1): unfinished baseline",
+                "- [#2](https://github.com/ta4j/ta4j/pull/2): unfinished baseline",
+            ], [line for line in summary.read_text().splitlines() if line.startswith("- ")])
+
+    def test_empty_reconciliation_preview_does_not_schedule_a_worker(self):
+        with tempfile.TemporaryDirectory() as directory:
+            summary = Path(directory) / "summary"
+            output = Path(directory) / "output"
+            with patch.object(sys, "argv", ["codex-watch", "reconcile-preview"]), \
+                 patch.dict(watch.os.environ, {"GITHUB_STEP_SUMMARY": str(summary), "GITHUB_OUTPUT": str(output)}):
+                self.reconcile(self.issues([]), {}, run=watch.main)
+            self.assertEqual("numbers=[]\n", output.read_text())
+            self.assertIn("Eligible PRs: 0\nEligible merged PRs without checkpoints: 0\n"
+                          "Oldest waiting merge: none\n\nPRs selected for the next pass:\n- None\n",
+                          summary.read_text())
 
     def test_completed_checkpoint_prevents_duplicate_discovery_review(self):
         item = self.merged()
@@ -711,6 +751,9 @@ class CorrectnessWatchTests(unittest.TestCase):
         published = self.merged(merged_at="2026-12-05T03:00:00Z")
         listed = [self.issue(item) for item in (*pending.values(), published)]
 
+        listed[0]["updated_at"] = "2026-12-06T06:00:00Z"
+        listed[1]["updated_at"] = listed[0]["updated_at"]
+
         def api(path, **_):
             if not path.startswith("issues?"):
                 return []
@@ -728,7 +771,7 @@ class CorrectnessWatchTests(unittest.TestCase):
             self.assertEqual({"pr/17.json", watch.DISCOVERY}, set(files))
             stored["since"] = files[watch.DISCOVERY]
             self.assertEqual([18, 19], self.reconcile(api, pending | {17: published}, {17}))
-            self.assertEqual("2026-12-04T06:00:00Z", json.loads(files[watch.DISCOVERY])["since"])
+            self.assertEqual("2026-12-05T06:00:00Z", json.loads(files[watch.DISCOVERY])["since"])
         with patch.object(watch, "file_at", return_value=json.dumps({"since": "2026-01-01T00:00:00Z"})):
             self.assertEqual(watch.ROLLOUT, self.discovery_since(self.base))
 
