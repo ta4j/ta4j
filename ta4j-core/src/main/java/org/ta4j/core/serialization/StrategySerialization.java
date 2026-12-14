@@ -4,6 +4,7 @@
 package org.ta4j.core.serialization;
 
 import java.lang.reflect.Constructor;
+import java.lang.reflect.Executable;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.math.BigDecimal;
@@ -999,6 +1000,11 @@ public final class StrategySerialization {
         if (instance.isPresent()) {
             return instance.get();
         }
+        if (!ruleType.getName().startsWith(DescriptorTrust.CORE_PACKAGE_PREFIX)
+                && ruleType == RegisteredTypeResolvers.resolve(type, Rule.class)) {
+            return tryDescriptorConstructor(ruleType, series, descriptor, false)
+                    .orElseGet(() -> RuleSerialization.fromDescriptor(series, descriptor, parentContext));
+        }
 
         if (!descriptor.getComponents().isEmpty()) {
             List<Rule> components = new ArrayList<>(descriptor.getComponents().size());
@@ -1011,7 +1017,7 @@ public final class StrategySerialization {
             }
         }
 
-        Optional<Rule> constructed = tryDescriptorConstructor(ruleType, series, descriptor);
+        Optional<Rule> constructed = tryDescriptorConstructor(ruleType, series, descriptor, true);
         if (constructed.isPresent()) {
             return constructed.get();
         }
@@ -1022,7 +1028,8 @@ public final class StrategySerialization {
     private static Optional<Rule> invokeFactory(Class<? extends Rule> ruleType, BarSeries series,
             ComponentDescriptor descriptor) {
         try {
-            Method factory = ruleType.getDeclaredMethod("fromDescriptor", BarSeries.class, ComponentDescriptor.class);
+            Method factory = reflectable(ruleType,
+                    ruleType.getDeclaredMethod("fromDescriptor", BarSeries.class, ComponentDescriptor.class));
             factory.setAccessible(true);
             return Optional.of((Rule) factory.invoke(null, series, descriptor));
         } catch (NoSuchMethodException ex) {
@@ -1032,7 +1039,8 @@ public final class StrategySerialization {
         }
 
         try {
-            Method factory = ruleType.getDeclaredMethod("fromDescriptor", ComponentDescriptor.class);
+            Method factory = reflectable(ruleType,
+                    ruleType.getDeclaredMethod("fromDescriptor", ComponentDescriptor.class));
             factory.setAccessible(true);
             return Optional.of((Rule) factory.invoke(null, descriptor));
         } catch (NoSuchMethodException ex) {
@@ -1072,10 +1080,10 @@ public final class StrategySerialization {
     }
 
     private static Optional<Rule> tryDescriptorConstructor(Class<? extends Rule> ruleType, BarSeries series,
-            ComponentDescriptor descriptor) {
+            ComponentDescriptor descriptor, boolean allowNoArgs) {
         try {
-            Constructor<? extends Rule> constructor = ruleType.getDeclaredConstructor(BarSeries.class,
-                    ComponentDescriptor.class);
+            Constructor<? extends Rule> constructor = reflectable(ruleType,
+                    ruleType.getDeclaredConstructor(BarSeries.class, ComponentDescriptor.class));
             constructor.setAccessible(true);
             return Optional.of(constructor.newInstance(series, descriptor));
         } catch (NoSuchMethodException ex) {
@@ -1085,7 +1093,8 @@ public final class StrategySerialization {
         }
 
         try {
-            Constructor<? extends Rule> constructor = ruleType.getDeclaredConstructor(ComponentDescriptor.class);
+            Constructor<? extends Rule> constructor = reflectable(ruleType,
+                    ruleType.getDeclaredConstructor(ComponentDescriptor.class));
             constructor.setAccessible(true);
             return Optional.of(constructor.newInstance(descriptor));
         } catch (NoSuchMethodException ex) {
@@ -1094,6 +1103,9 @@ public final class StrategySerialization {
             throw new IllegalStateException("Failed to construct rule: " + ruleType.getName(), ex);
         }
 
+        if (!allowNoArgs) {
+            return Optional.empty();
+        }
         try {
             Constructor<? extends Rule> constructor = inferable(ruleType.getDeclaredConstructor());
             constructor.setAccessible(true);
@@ -1117,6 +1129,9 @@ public final class StrategySerialization {
             return BaseStrategy.class;
         }
         Class<? extends Strategy> strategyType = DescriptorTrust.resolve(type, Strategy.class, STRATEGY_PACKAGE);
+        if (strategyType == null) {
+            strategyType = RegisteredTypeResolvers.resolve(type, Strategy.class);
+        }
         if (strategyType == null) {
             throw new IllegalArgumentException("Unknown strategy type: " + type);
         }
@@ -1316,11 +1331,20 @@ public final class StrategySerialization {
         return NamedStrategy.requireRegistered(simpleName);
     }
 
+    private static boolean isRegisteredOrBuiltIn(Class<? extends NamedStrategy> strategyType) {
+        return strategyType.getName().startsWith(DescriptorTrust.CORE_PACKAGE_PREFIX)
+                || NamedStrategy.lookup(strategyType.getSimpleName()).orElse(null) == strategyType;
+    }
+
     private static Constructor<? extends Strategy> findNamedStrategyConstructor(
             Class<? extends NamedStrategy> strategyType) {
         try {
             Constructor<? extends Strategy> constructor = strategyType.getDeclaredConstructor(BarSeries.class,
                     String[].class);
+            if (!isRegisteredOrBuiltIn(strategyType) && !DescriptorTrust.mayInvoke(constructor)) {
+                throw new IllegalArgumentException("Named strategy " + strategyType.getName()
+                        + " needs a public (BarSeries, String...) constructor or a registration for untrusted reconstruction");
+            }
             constructor.setAccessible(true);
             return constructor;
         } catch (NoSuchMethodException ex) {
@@ -1333,6 +1357,15 @@ public final class StrategySerialization {
      * Rejects a constructor that inferred reconstruction may not use for untrusted
      * descriptors, so the caller tries its next candidate.
      */
+    private static <E extends Executable> E reflectable(Class<? extends Rule> ruleType, E executable)
+            throws NoSuchMethodException {
+        if (ruleType.getName().startsWith(DescriptorTrust.CORE_PACKAGE_PREFIX)
+                || RuleSerialization.isRegisteredNamedRule(ruleType) || DescriptorTrust.mayInvoke(executable)) {
+            return executable;
+        }
+        throw new NoSuchMethodException("Non-public member requires trusted reconstruction: " + executable);
+    }
+
     private static <T> Constructor<T> inferable(Constructor<T> constructor) throws NoSuchMethodException {
         if (!DescriptorTrust.mayInvoke(constructor)) {
             throw new NoSuchMethodException("Non-public constructor requires trusted reconstruction: " + constructor);
