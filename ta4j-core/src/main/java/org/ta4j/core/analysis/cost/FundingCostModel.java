@@ -246,6 +246,12 @@ public final class FundingCostModel implements CostModel {
         return costs;
     }
 
+    private static Num accumulate(Num total, Num settlement) {
+        // two finite settlements can still overflow the running total
+        Num sum = total.plus(settlement);
+        return Num.isFinite(sum) ? sum : NaN.NaN;
+    }
+
     private Num settlement(Trade entry, Trade exit, int index) {
         Num rate = stableRead(fundingRate, index);
         if (!Num.isValid(rate) || rate.isZero()) {
