@@ -76,6 +76,10 @@ jobs:
         run: |
           read -r -a lane_args <<< "$LANE_ARGS"
           xvfb-run scripts/run-full-build-quiet.sh --validate-only -- "${lane_args[@]}"
+      - name: Reject Javadoc warnings the release publication would reject
+        if: matrix.lane == 'core-static'
+        run: |
+          scripts/javadoc-preflight.sh
 
   scripts:
     name: Script and action verification
