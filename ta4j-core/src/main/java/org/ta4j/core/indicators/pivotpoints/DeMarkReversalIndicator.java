@@ -45,6 +45,11 @@ public class DeMarkReversalIndicator extends RecursiveCachedIndicator<Num> {
 
     @Override
     protected Num calculate(int index) {
+        int firstIndex = pivotPointIndicator.firstIndexOfPeriod(index);
+        if (firstIndex < index) {
+            // all bars of a period share the previous period and therefore the level
+            return getValue(firstIndex);
+        }
         Num x = pivotPointIndicator.getValue(index).multipliedBy(getBarSeries().numFactory().numOf(4));
         Num result;
 
