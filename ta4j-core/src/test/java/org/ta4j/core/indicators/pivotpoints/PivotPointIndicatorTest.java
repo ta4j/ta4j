@@ -32,6 +32,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.ta4j.core.Bar;
 import org.ta4j.core.BarSeries;
+import org.ta4j.core.BaseBarSeries;
+import org.ta4j.core.Indicator;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
 import org.ta4j.core.num.Num;
 
@@ -2252,5 +2254,93 @@ public class PivotPointIndicatorTest {
                 .closePrice(close)
                 .volume(1)
                 .add();
+    }
+
+    @Test
+    public void shouldCalculateEachPeriodOnce() {
+        BarSeries series = new MockBarSeriesBuilder().withName("PeriodReuse").build();
+        for (int day = 1; day <= 3; day++) {
+            for (int hour = 1; hour <= 20; hour++) {
+                addSessionBar(series, LocalDate.of(2024, 5, day), hour, 100 + day, 90 - hour, 95);
+            }
+        }
+        AtomicInteger calculations = new AtomicInteger();
+        AbstractPivotPointIndicator pivotPoint = new AbstractPivotPointIndicator(series, DAY) {
+            @Override
+            protected Num calcPivotPoint(List<Integer> barsOfPreviousPeriod) {
+                calculations.incrementAndGet();
+                return series.numFactory().numOf(barsOfPreviousPeriod.size());
+            }
+        };
+
+        for (int i = 0; i <= series.getEndIndex(); i++) {
+            assertNumEquals(i < 20 ? 0 : 20, pivotPoint.getValue(i));
+        }
+        assertEquals(3, calculations.get());
+    }
+
+    @Test
+    public void shouldReuseReversalLevelsWithinAPeriod() {
+        BarSeries series = new MockBarSeriesBuilder().withName("ReversalReuse").build();
+        for (int day = 1; day <= 3; day++) {
+            for (int hour = 1; hour <= 20; hour++) {
+                addSessionBar(series, LocalDate.of(2024, 5, day), hour, 100 + day, 90 - hour, 95);
+            }
+        }
+        AtomicInteger scans = new AtomicInteger();
+        PivotPointIndicator pivotPoint = new PivotPointIndicator(series, DAY) {
+            @Override
+            PivotPointIndicator copy() {
+                return this;
+            }
+
+            @Override
+            public List<Integer> getBarsOfPreviousPeriod(int index) {
+                scans.incrementAndGet();
+                return super.getBarsOfPreviousPeriod(index);
+            }
+        };
+
+        // fills the pivot itself, so that only the scans of the reversals are counted
+        pivotPoint.getValue(series.getEndIndex());
+        pivotPoint.getValue(20);
+        pivotPoint.getValue(0);
+        for (Indicator<Num> reversal : List.of(new StandardReversalIndicator(pivotPoint, RESISTANCE_1),
+                new FibonacciReversalIndicator(pivotPoint, 0.618, FibonacciReversalIndicator.FibReversalTyp.SUPPORT))) {
+            scans.set(0);
+            for (int i = 0; i <= series.getEndIndex(); i++) {
+                reversal.getValue(i);
+            }
+            assertEquals(3, scans.get());
+        }
+    }
+
+    @Test
+    public void shouldRefreshLaterBarsWhenAPreviousPeriodBarIsReplaced() {
+        BaseBarSeries series = (BaseBarSeries) new MockBarSeriesBuilder().withName("ReplacedBar").build();
+        addSessionBar(series, LocalDate.of(2024, 5, 1), 12, 110, 95, 105);
+        addSessionBar(series, LocalDate.of(2024, 5, 1), 13, 120, 100, 101);
+        addSessionBar(series, LocalDate.of(2024, 5, 2), 12, 130, 90, 100);
+        addSessionBar(series, LocalDate.of(2024, 5, 2), 13, 140, 80, 100);
+        PivotPointIndicator pivotPoint = new PivotPointIndicator(series, DAY);
+        StandardReversalIndicator resistance1 = new StandardReversalIndicator(pivotPoint, RESISTANCE_1);
+        assertNumEquals((120 + 95 + 101) / 3d, pivotPoint.getValue(3));
+
+        Bar replaced = series.getBar(0);
+        series.replaceBar(0,
+                series.barBuilder()
+                        .timePeriod(replaced.getTimePeriod())
+                        .endTime(replaced.getEndTime())
+                        .openPrice(105)
+                        .highPrice(150)
+                        .lowPrice(95)
+                        .closePrice(105)
+                        .volume(1)
+                        .build());
+
+        for (int i = 2; i <= 3; i++) {
+            assertNumEquals((150 + 95 + 101) / 3d, pivotPoint.getValue(i));
+            assertNumEquals(2 * (150 + 95 + 101) / 3d - 95, resistance1.getValue(i));
+        }
     }
 }

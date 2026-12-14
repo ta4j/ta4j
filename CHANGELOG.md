@@ -9,6 +9,7 @@
 ### Changed
 
 - **Pull request correctness watch**: Maintainers can preview the reconciliation queue without running Codex or changing checkpoints. Each pass reserves one of its three slots for the oldest missed merge. The event relay reports whether intake is active, disabled, or limited to a canary; single-PR previews remain available.
+- **Pivot points compute each period once**: `PivotPointIndicator`, `DeMarkPivotPointIndicator` and their reversal indicators walked back over the current and the previous period for every bar. All bars of a period now share its value, and the start of a period is carried from bar to bar. Values are unchanged, except that weekly pivots may change where a gap of about a year joins two weeks with the same number. A custom `AbstractPivotPointIndicator` gets the same reuse, so its value must depend only on the bars of the previous period.
 
 
 ### Fixed
