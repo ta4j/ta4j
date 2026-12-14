@@ -133,16 +133,12 @@ public abstract class AbstractPivotPointIndicator extends CachedIndicator<Num> {
         var zonedEndTime = bar.getZonedEndTime();
         switch (timeLevel) {
         case DAY: // return previous day
-            int prevCalendarDay = zonedEndTime.minusDays(1).getDayOfYear();
-            // skip weekend and holidays:
-            while (indexOfPreviousBar >= getBarSeries().getBeginIndex() && prevCalendarDay > 0) {
-                var previousZonedEndTime = getBarSeries().getBar(indexOfPreviousBar).getZonedEndTime();
-                if (previousZonedEndTime.getDayOfYear() == prevCalendarDay) {
-                    break;
-                }
-                prevCalendarDay--;
+            if (indexOfPreviousBar >= getBarSeries().getBeginIndex()) {
+                // the previous bar's day skips weekends and holidays, also across a year
+                // boundary, where the day of year restarts
+                return getPeriod(getBarSeries().getBar(indexOfPreviousBar));
             }
-            return prevCalendarDay;
+            return zonedEndTime.minusDays(1).getDayOfYear();
         case WEEK: // return previous week
             return zonedEndTime.minusWeeks(1).get(IsoFields.WEEK_OF_WEEK_BASED_YEAR);
         case MONTH: // return previous month
