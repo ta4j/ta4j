@@ -4,15 +4,20 @@
 package org.ta4j.core.indicators;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.ta4j.core.TestUtils.assertNumEquals;
+import static org.ta4j.core.num.NaN.NaN;
 
+import java.math.MathContext;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.ta4j.core.Indicator;
 import org.ta4j.core.indicators.helpers.ClosePriceIndicator;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
+import org.ta4j.core.num.DecimalNumFactory;
+import org.ta4j.core.num.DoubleNumFactory;
 import org.ta4j.core.num.Num;
 import org.ta4j.core.num.NumFactory;
 
@@ -74,6 +79,38 @@ public class ROCIndicatorTest extends AbstractIndicatorTest<Indicator<Num>, Num>
         var roc = new ROCIndicator(new ClosePriceIndicator(series), 1);
         assertNumEquals(0, roc.getValue(0));
         assertNumEquals(10, roc.getValue(1));
+    }
+
+    @Test
+    public void nonTerminatingQuotientReturnsNaNAndRecovers() {
+        var series = new MockBarSeriesBuilder().withNumFactory(DecimalNumFactory.getInstance(MathContext.UNLIMITED))
+                .withData(3, 4, 6)
+                .build();
+        var roc = new ROCIndicator(new ClosePriceIndicator(series), 1);
+
+        // (4 - 3) / 3 has no exact decimal expansion
+        assertSame(NaN, roc.getValue(1));
+        assertNumEquals(50, roc.getValue(2));
+    }
+
+    @Test
+    public void overflowingChangeReturnsNaN() {
+        var series = new MockBarSeriesBuilder().withNumFactory(DoubleNumFactory.getInstance())
+                .withData(1e308, -1e308, -5e307)
+                .build();
+        var roc = new ROCIndicator(new ClosePriceIndicator(series), 1);
+
+        // -1e308 - 1e308 overflows to negative infinity
+        assertSame(NaN, roc.getValue(1));
+        // (-5e307 - -1e308) / -1e308 is still representable
+        assertNumEquals(-50, roc.getValue(2));
+    }
+
+    @Test
+    public void zeroPastValueReturnsNaN() {
+        var series = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(0, 5).build();
+        var roc = new ROCIndicator(new ClosePriceIndicator(series), 1);
+        assertSame(NaN, roc.getValue(1));
     }
 
     @Test
