@@ -9,7 +9,7 @@ import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 
 import org.ta4j.core.BarSeries;
-import org.ta4j.core.indicators.CachedIndicator;
+import org.ta4j.core.indicators.RecursiveCachedIndicator;
 import org.ta4j.core.num.Num;
 import org.ta4j.core.num.NumFactory;
 
@@ -25,7 +25,7 @@ import org.ta4j.core.num.NumFactory;
  *
  * @since 0.22.3
  */
-public final class WyckoffPhaseIndicator extends CachedIndicator<WyckoffPhase> {
+public final class WyckoffPhaseIndicator extends RecursiveCachedIndicator<WyckoffPhase> {
 
     private final int precedingSwingBars;
     private final int followingSwingBars;
@@ -458,10 +458,4 @@ public final class WyckoffPhaseIndicator extends CachedIndicator<WyckoffPhase> {
                     dryUpThreshold);
         }
     }
-
-    @Override
-    protected boolean hasRecursiveDependencies() {
-        return true;
-    }
-
 }

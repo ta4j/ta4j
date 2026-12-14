@@ -6,13 +6,18 @@ package org.ta4j.core.indicators.wyckoff;
 import static org.ta4j.core.indicators.IndicatorSerializationRoundTripTestSupport.serializationSeries;
 import static org.ta4j.core.indicators.IndicatorSerializationRoundTripTestSupport.stableIndexes;
 
+import java.time.Duration;
+import java.util.EnumSet;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.ta4j.core.Bar;
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.indicators.AbstractIndicatorTest;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
@@ -203,6 +208,49 @@ public class WyckoffPhaseIndicatorTest extends AbstractIndicatorTest<BarSeries, 
         WyckoffPhaseIndicator indicator = WyckoffPhaseIndicator.builder(longSeries).build();
 
         assertThat(indicator.getLastPhaseTransitionIndex(longSeries.getEndIndex())).isEqualTo(-1);
+    }
+
+    /**
+     * Verifies that a first query far into the series fills the earlier bars
+     * iteratively and gives the phases of a sequential evaluation.
+     */
+    @Test
+    public void shouldAnswerLateFirstQueryWithoutStackOverflow() throws InterruptedException {
+        BarSeries longSeries = new MockBarSeriesBuilder().withNumFactory(numFactory).build();
+        while (longSeries.getBarCount() < 3000) {
+            for (Bar bar : accumulationSeries.getBarData()) {
+                addBar(longSeries, bar.getOpenPrice().doubleValue(), bar.getHighPrice().doubleValue(),
+                        bar.getLowPrice().doubleValue(), bar.getClosePrice().doubleValue(),
+                        bar.getVolume().doubleValue());
+            }
+        }
+        WyckoffPhaseIndicator late = singleBarSwingIndicator(longSeries);
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        Thread thread = new Thread(null, () -> late.getValue(longSeries.getEndIndex()), "late-query", 512 * 1024);
+        thread.setDaemon(true);
+        thread.setUncaughtExceptionHandler((source, thrown) -> failure.set(thrown));
+        thread.start();
+        assertThat(thread.join(Duration.ofSeconds(60))).isTrue();
+        assertThat(failure.get()).isNull();
+
+        WyckoffPhaseIndicator sequential = singleBarSwingIndicator(longSeries);
+        Set<WyckoffCycleType> cycles = EnumSet.noneOf(WyckoffCycleType.class);
+        for (int i = longSeries.getBeginIndex(); i <= longSeries.getEndIndex(); i++) {
+            WyckoffPhase expected = sequential.getValue(i);
+            cycles.add(expected.cycleType());
+            assertThat(late.getValue(i)).isEqualTo(expected);
+            assertThat(late.getLastPhaseTransitionIndex(i)).isEqualTo(sequential.getLastPhaseTransitionIndex(i));
+        }
+        assertThat(cycles).contains(WyckoffCycleType.ACCUMULATION);
+    }
+
+    private WyckoffPhaseIndicator singleBarSwingIndicator(BarSeries series) {
+        return WyckoffPhaseIndicator.builder(series)
+                .withSwingConfiguration(1, 1, 0)
+                .withVolumeWindows(1, 4)
+                .withTolerances(numOf(0.02), numOf(0.05))
+                .withVolumeThresholds(numOf(1.4), numOf(0.6))
+                .build();
     }
 
     /**
