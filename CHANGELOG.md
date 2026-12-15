@@ -8,6 +8,7 @@
 
 ### Changed
 
+- **Bounce counts over the full history run in linear time**: `BounceCountResistanceIndicator` and `BounceCountSupportIndicator` without a look-back window (`lookbackCount <= 0`, the default of the `BarSeries` and source-indicator constructors) tallied every bar from the first retained bar again for each value, so a full walk was quadratic (40,000 bars: 29.5 s). They now continue one running tally and only add the bars after the last one counted (about 25 ms). Values are unchanged. A changed or removed bar at or before the last counted bar, a query at or before it, or a transient source value restarts the tally at the first retained bar; a series without revision tracking keeps the former per-value count. Windowed counts are unchanged.
 - **PR CI Javadoc pre-flight**: the `core-static` lane now runs the release's `production-release` Javadoc build and baseline comparison (`scripts/javadoc-preflight.sh`), so new Javadoc warnings such as unregistered tags fail in the pull request instead of during release publication. The release Javadoc configuration now registers the JDK-standard `@apiNote`, `@implSpec` and `@implNote` tags.
 - **Pull request correctness watch**: Maintainers can preview the reconciliation queue without running Codex or changing checkpoints. Each pass reserves one of its three slots for the oldest missed merge. The event relay reports whether intake is active, disabled, or limited to a canary; single-PR previews remain available.
 
