@@ -7,6 +7,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.within;
 import static org.ta4j.core.num.NaN.NaN;
 
+import java.util.Random;
+
 import org.junit.jupiter.api.Test;
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.Indicator;
@@ -132,6 +134,35 @@ public class BounceCountSupportIndicatorTest extends AbstractIndicatorTest<Bounc
         assertThat(indicator.getCountOfUnstableBars()).isEqualTo(4);
         assertThat(indicator.getValue(3).isNaN()).isTrue();
         assertThat(indicator.getValue(4).isNaN()).isFalse();
+    }
+
+    /**
+     * The full-history mode continues one running tally (owned by
+     * {@code BounceCountResistanceIndicatorTest}); the support side records the
+     * opposite turns and must equal a fresh count from the first bar as well.
+     */
+    @Test
+    public void fullHistoryValuesEqualACountFromTheFirstBar() {
+        Random random = new Random(11);
+        double[] closes = new double[200];
+        double close = 100;
+        for (int i = 0; i < closes.length; i++) {
+            close += Math.round((random.nextDouble() * 2 - 1) * 10) / 10.0;
+            closes[i] = close;
+        }
+        BarSeries series = buildSeries(closes);
+        var indicator = new BounceCountSupportIndicator(series, numOf(0.5));
+
+        for (int i = series.getBeginIndex(); i <= series.getEndIndex(); i++) {
+            var fresh = new BounceCountSupportIndicator(series, numOf(0.5));
+            Num expected = fresh.getValue(i);
+            if (expected.isNaN()) {
+                assertThat(indicator.getValue(i).isNaN()).as("bar %d", i).isTrue();
+            } else {
+                assertThat(indicator.getValue(i)).as("bar %d", i).isEqualByComparingTo(expected);
+            }
+            assertThat(indicator.getBounceIndex(i)).as("bounce index at bar %d", i).isEqualTo(fresh.getBounceIndex(i));
+        }
     }
 
     /**
