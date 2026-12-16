@@ -288,6 +288,13 @@ public class BaseBar implements Bar {
      * thread, started with the first shared bar, waits on the queue of all shared
      * registrations, so a bar returns to the single-owner registration even if it
      * is never used again; nothing runs on the read path.
+     *
+     * <p>
+     * The thread runs for the rest of the JVM's life: an entry can arrive at any
+     * time after the last shared bar was created, so it cannot stop when idle. In a
+     * redeployable class loader it therefore keeps ta4j's loader reachable after
+     * undeploy, like other library threads; a JVM that never shares a bar between
+     * series never starts it.
      */
     private static final class RegistrationReclaimer {
         private static final Logger LOG = LoggerFactory.getLogger(RegistrationReclaimer.class);
