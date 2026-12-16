@@ -4,6 +4,7 @@
 package org.ta4j.core;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -14,14 +15,24 @@ import java.io.IOException;
 import java.io.InvalidObjectException;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
+import java.lang.ref.Reference;
 import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.ta4j.core.indicators.averages.SMAIndicator;
+import org.ta4j.core.indicators.helpers.ClosePriceIndicator;
 import org.ta4j.core.num.DecimalNumFactory;
 import org.ta4j.core.num.DoubleNumFactory;
 import org.ta4j.core.num.Num;
@@ -145,6 +156,211 @@ class BaseBarTest {
         assertTrue(tradesOffset >= 0, "serialized stream must contain trades");
         writeLong(serialized, tradesOffset, -1L);
         assertThrows(InvalidObjectException.class, () -> deserialize(serialized));
+    }
+
+    @Test
+    public void barOfOneSeriesKeepsTheSingleOwnerRegistration() {
+        BarSeries parent = hourlySeries(10);
+
+        for (int i = 0; i < 10; i++) {
+            assertFalse(bar(parent, i).isRetainedBySeveralSeries(), "bar " + i);
+        }
+    }
+
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    public void overlappingTemporarySubSeriesAreReclaimedAfterTheLastIsDropped() {
+        BarSeries parent = hourlySeries(40);
+        List<BarSeries> temporary = new ArrayList<>();
+        temporary.add(parent.getSubSeries(0, 25));
+        temporary.add(parent.getSubSeries(15, 40));
+        assertEquals(3, bar(parent, 20).sharedRetainingSeriesRegistrations().size());
+
+        // the first one is collected: bars 15..24 stay shared with the second
+        temporary.remove(0);
+        awaitCollected(() -> !bar(parent, 0).isRetainedBySeveralSeries()
+                && bar(parent, 20).sharedRetainingSeriesRegistrations().size() == 2);
+        assertTrue(bar(parent, 39).isRetainedBySeveralSeries());
+
+        // after the last one, no bar of the parent stays shared, though none is used
+        // again
+        temporary.clear();
+        awaitCollected(() -> noBarShared(parent));
+    }
+
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    public void survivingSharedOwnersKeepReceivingBarMutations() {
+        BarSeries parent = hourlySeries(30);
+        List<Bar> shared = new ArrayList<>(parent.getBarData());
+        ConcurrentBarSeries coOwner = new ConcurrentBarSeriesBuilder().withNumFactory(numFactory)
+                .withName("co-owner")
+                .withBars(shared)
+                .build();
+        BarSeries temporary = parent.getSubSeries(5, 25);
+        SMAIndicator parentSma = new SMAIndicator(new ClosePriceIndicator(parent), 5);
+        SMAIndicator coOwnerSma = new SMAIndicator(new ClosePriceIndicator(coOwner), 5);
+        double before = parentSma.getValue(12).doubleValue();
+        assertEquals(before, coOwnerSma.getValue(12).doubleValue(), 0.0);
+
+        enqueueRegistrationsOf(temporary, parent);
+        awaitCollected(() -> bar(parent, 10).sharedRetainingSeriesRegistrations().size() == 2);
+
+        bar(parent, 10).addPrice(numFactory.numOf(500));
+        double expected = new SMAIndicator(new ClosePriceIndicator(parent), 5).getValue(12).doubleValue();
+        assertTrue(expected > before);
+        assertEquals(expected, parentSma.getValue(12).doubleValue(), 0.0);
+        assertEquals(expected, coOwnerSma.getValue(12).doubleValue(), 0.0);
+    }
+
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    public void cachedIndicatorOfTheRemainingOwnerIsInvalidatedAfterReclamation() {
+        BarSeries parent = hourlySeries(30);
+        BarSeries temporary = parent.getSubSeries(0, 30);
+        SMAIndicator sma = new SMAIndicator(new ClosePriceIndicator(parent), 5);
+        double before = sma.getValue(20).doubleValue();
+
+        enqueueRegistrationsOf(temporary, parent);
+        awaitCollected(() -> noBarShared(parent));
+
+        bar(parent, 18).addPrice(numFactory.numOf(500));
+        double expected = new SMAIndicator(new ClosePriceIndicator(parent), 5).getValue(20).doubleValue();
+        assertTrue(expected > before);
+        assertEquals(expected, sma.getValue(20).doubleValue(), 0.0);
+    }
+
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    public void lateQueueEntriesChangeNothing() {
+        BarSeries parent = hourlySeries(10);
+        BaseBar shared = bar(parent, 4);
+        BarSeries first = parent.getSubSeries(0, 10);
+        Reference<BaseBarSeries> firstRegistration = registrationOf(first, shared);
+
+        // collected without a queue entry yet; the bar drops it itself when it is
+        // shared again, now with a new series
+        firstRegistration.clear();
+        BarSeries second = parent.getSubSeries(0, 10);
+        assertEquals(2, shared.sharedRetainingSeriesRegistrations().size());
+
+        // the late entry of the first registration must not touch the new ones
+        shared.reclaimRetainingSeries(firstRegistration);
+        assertEquals(2, shared.sharedRetainingSeriesRegistrations().size());
+        assertTrue(
+                shared.sharedRetainingSeriesRegistrations().stream().anyMatch(r -> r.refersTo((BaseBarSeries) second)));
+
+        // after the bar is back to a single owner, a late entry still changes nothing
+        enqueueRegistrationsOf(second, parent);
+        awaitCollected(() -> !shared.isRetainedBySeveralSeries());
+        shared.reclaimRetainingSeries(firstRegistration);
+        assertFalse(shared.isRetainedBySeveralSeries());
+        SMAIndicator sma = new SMAIndicator(new ClosePriceIndicator(parent), 2);
+        double before = sma.getValue(5).doubleValue();
+        shared.addPrice(numFactory.numOf(500));
+        assertTrue(sma.getValue(5).doubleValue() > before, "the parent still receives the mutation");
+    }
+
+    @Test
+    @Timeout(value = 120, unit = TimeUnit.SECONDS)
+    public void concurrentTemporarySubSeriesAreReclaimed() throws Exception {
+        BarSeries parent = hourlySeries(400);
+        SMAIndicator parentSma = new SMAIndicator(new ClosePriceIndicator(parent), 10);
+        ExecutorService executor = Executors.newFixedThreadPool(4);
+        try {
+            List<Future<?>> futures = new ArrayList<>();
+            for (int t = 0; t < 4; t++) {
+                final int offset = t * 50;
+                futures.add(executor.submit(() -> {
+                    for (int round = 0; round < 200; round++) {
+                        int start = (offset + round * 7) % 300;
+                        BarSeries window = parent.getSubSeries(start, start + 100);
+                        new SMAIndicator(new ClosePriceIndicator(window), 10).getValue(window.getEndIndex());
+                        parentSma.getValue(start + 99);
+                    }
+                }));
+            }
+            for (Future<?> future : futures) {
+                future.get(60, TimeUnit.SECONDS);
+            }
+        } finally {
+            executor.shutdownNow();
+        }
+
+        awaitCollected(() -> noBarShared(parent));
+        bar(parent, 250).addPrice(numFactory.numOf(500));
+        double expected = new SMAIndicator(new ClosePriceIndicator(parent), 10).getValue(255).doubleValue();
+        assertEquals(expected, parentSma.getValue(255).doubleValue(), 0.0);
+    }
+
+    private BarSeries hourlySeries(int bars) {
+        BarSeries series = new BaseBarSeriesBuilder().withNumFactory(numFactory).withName("parent").build();
+        for (int i = 0; i < bars; i++) {
+            double price = 100 + i % 7;
+            series.barBuilder()
+                    .timePeriod(Duration.ofHours(1))
+                    .endTime(beginTime.plus(Duration.ofHours(i + 1L)))
+                    .openPrice(price)
+                    .highPrice(price + 1)
+                    .lowPrice(price - 1)
+                    .closePrice(price)
+                    .volume(1)
+                    .add();
+        }
+        return series;
+    }
+
+    private static BaseBar bar(BarSeries series, int index) {
+        return (BaseBar) series.getBar(index);
+    }
+
+    private static boolean noBarShared(BarSeries series) {
+        for (int i = series.getBeginIndex(); i <= series.getEndIndex(); i++) {
+            if (bar(series, i).isRetainedBySeveralSeries()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static Reference<BaseBarSeries> registrationOf(BarSeries owner, BaseBar bar) {
+        return bar.sharedRetainingSeriesRegistrations()
+                .stream()
+                .filter(registration -> registration.refersTo((BaseBarSeries) owner))
+                .findFirst()
+                .orElseThrow();
+    }
+
+    /**
+     * Simulates the collection of {@code owner}: its registrations at the bars of
+     * {@code parent} are cleared and queued for the reclaimer.
+     */
+    private static void enqueueRegistrationsOf(BarSeries owner, BarSeries parent) {
+        for (int i = parent.getBeginIndex(); i <= parent.getEndIndex(); i++) {
+            for (Reference<BaseBarSeries> registration : bar(parent, i).sharedRetainingSeriesRegistrations()) {
+                if (registration.refersTo((BaseBarSeries) owner)) {
+                    registration.enqueue();
+                }
+            }
+        }
+    }
+
+    /**
+     * Waits until the reclaimer thread has compacted the bars, running the garbage
+     * collector so dropped series are actually collected; fails after 30 s.
+     */
+    private static void awaitCollected(BooleanSupplier condition) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (!condition.getAsBoolean()) {
+            assertTrue(System.nanoTime() < deadline, "registrations were not reclaimed within 30 s");
+            System.gc();
+            try {
+                Thread.sleep(10);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(e);
+            }
+        }
     }
 
     private static byte[] serialize(Object value) throws IOException {
