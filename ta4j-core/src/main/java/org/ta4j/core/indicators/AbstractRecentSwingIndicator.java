@@ -15,6 +15,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.IntFunction;
+import java.util.function.Predicate;
 
 import static org.ta4j.core.num.NaN.NaN;
 
@@ -121,13 +122,28 @@ public abstract class AbstractRecentSwingIndicator extends CachedIndicator<Num> 
 
     @Override
     public final List<Integer> getSwingPointIndexesUpTo(int index) {
-        return swingPoints.getSwingPointIndexes(index);
+        return swingPoints.getSwingPointIndexes(Integer.MIN_VALUE, index);
+    }
+
+    /**
+     * {@inheritDoc}
+     *
+     * <p>
+     * Copies only the requested swings: the bounds are found by binary search, so
+     * the cost depends on the number of returned swings, not on the length of the
+     * history.
+     *
+     * @since 0.31.2
+     */
+    @Override
+    public final List<Integer> getSwingPointIndexesBetween(int fromIndex, int index) {
+        return swingPoints.getSwingPointIndexes(fromIndex, index);
     }
 
     @Override
     public final List<Integer> getSwingPointIndexes() {
         final BarSeries series = getBarSeries();
-        return swingPoints.getSwingPointIndexes(series.getEndIndex());
+        return swingPoints.getSwingPointIndexes(Integer.MIN_VALUE, series.getEndIndex());
     }
 
     /**
@@ -245,22 +261,51 @@ public abstract class AbstractRecentSwingIndicator extends CachedIndicator<Num> 
             return -1;
         }
 
-        private List<Integer> getSwingPointIndexes(int index) {
+        private List<Integer> getSwingPointIndexes(int fromIndex, int index) {
             for (int attempt = 0; retryScan(attempt); attempt++) {
                 synchronized (this) {
                     if (!ensureScanned(index)) {
-                        final List<Integer> filtered = new ArrayList<>();
-                        for (ConfirmedSwing swing : confirmedSwings) {
-                            if (swing.confirmationIndex() <= index) {
-                                filtered.add(swing.swingIndex());
-                            }
-                        }
-                        return Collections.unmodifiableList(filtered);
+                        return swingIndexesBetween(fromIndex, index);
                     }
                 }
                 invalidateCacheAfterHistoryReset(true);
             }
             return List.of();
+        }
+
+        /**
+         * Swings are appended in scan order and removed only from either end, so both
+         * their swing indexes and their confirmation indexes ascend.
+         */
+        private List<Integer> swingIndexesBetween(int fromIndex, int index) {
+            final int end = firstSwingWhere(swing -> swing.confirmationIndex() > index);
+            final int start = firstSwingWhere(swing -> swing.swingIndex() >= fromIndex);
+            if (start >= end) {
+                return List.of();
+            }
+            final List<Integer> swingIndexes = new ArrayList<>(end - start);
+            for (int i = start; i < end; i++) {
+                swingIndexes.add(confirmedSwings.get(i).swingIndex());
+            }
+            return Collections.unmodifiableList(swingIndexes);
+        }
+
+        /**
+         * Position of the first swing that satisfies a condition which, once true,
+         * stays true for all later swings; the size if no swing satisfies it.
+         */
+        private int firstSwingWhere(Predicate<ConfirmedSwing> condition) {
+            int low = 0;
+            int high = confirmedSwings.size();
+            while (low < high) {
+                final int middle = (low + high) >>> 1;
+                if (condition.test(confirmedSwings.get(middle))) {
+                    high = middle;
+                } else {
+                    low = middle + 1;
+                }
+            }
+            return low;
         }
 
         /**
