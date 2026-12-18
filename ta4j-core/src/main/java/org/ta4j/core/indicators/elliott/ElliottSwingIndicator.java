@@ -13,6 +13,7 @@ import java.util.RandomAccess;
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.Indicator;
 import org.ta4j.core.indicators.ATRIndicator;
+import org.ta4j.core.indicators.AbstractRecentSwingIndicator;
 import org.ta4j.core.indicators.CachedIndicator;
 import org.ta4j.core.indicators.IndicatorUtils;
 import org.ta4j.core.indicators.RecentFractalSwingHighIndicator;
@@ -290,9 +291,22 @@ public class ElliottSwingIndicator extends CachedIndicator<List<ElliottSwing>> {
 
     /**
      * Reading the bars in ascending order continues the pivots of the previous
-     * calculation with the swing points confirmed since, so a pass over the series
-     * costs linear rather than quadratic time. Every other read, and every read
-     * after the series' bar history changed, merges the complete swing point lists.
+     * calculation with the swing points confirmed since, instead of merging every
+     * confirmed swing point again. The swing sources are then asked only for those
+     * points; an {@link AbstractRecentSwingIndicator} finds them by binary search.
+     * Every other read, and every read after the series' bar history changed,
+     * merges the complete swing point lists.
+     *
+     * <p>
+     * A fold is continued only when both swing sources are
+     * {@link AbstractRecentSwingIndicator}s. Their confirmed points never gain an
+     * earlier point while a later one stays: an earlier detection drops every later
+     * point, which the continuation notices. Other {@link RecentSwingIndicator}
+     * implementations give no such guarantee and are always merged completely.
+     *
+     * <p>
+     * When the bar history changes during the calculation, the result is marked
+     * transient and empty, so it is neither cached nor continued.
      */
     @Override
     protected synchronized List<ElliottSwing> calculate(final int index) {
@@ -305,11 +319,13 @@ public class ElliottSwingIndicator extends CachedIndicator<List<ElliottSwing>> {
 
         final long revision = series.getBarHistoryRevision();
         final int removedBarsCount = series.getRemovedBarsCount();
+        final boolean continuable = revision >= 0L && swingHighIndicator instanceof AbstractRecentSwingIndicator
+                && swingLowIndicator instanceof AbstractRecentSwingIndicator;
         final PivotFold previousPivots = previousFold;
         previousFold = null;
         PivotFold fold = null;
         int firstChangedPivot = 0;
-        if (previousPivots != null && revision >= 0L && previousPivots.revision == revision
+        if (continuable && previousPivots != null && previousPivots.revision == revision
                 && previousPivots.removedBarsCount == removedBarsCount && index > previousPivots.index) {
             firstChangedPivot = previousPivots.advance(index);
             if (firstChangedPivot >= 0) {
@@ -321,9 +337,16 @@ public class ElliottSwingIndicator extends CachedIndicator<List<ElliottSwing>> {
                     swingLowIndicator.getSwingPointIndexesUpTo(index), index, revision, removedBarsCount);
             firstChangedPivot = 0;
         }
+        if (revision >= 0L
+                && (series.getBarHistoryRevision() != revision || series.getRemovedBarsCount() != removedBarsCount)) {
+            // The pivots may mix points and prices from before and after the change.
+            previousSwings = SwingHistory.EMPTY;
+            markResultTransient();
+            return List.of();
+        }
         // The terminal bar may still change without a new revision, and a transient
         // read is no final answer: neither is continued later.
-        if (revision >= 0L && index < series.getEndIndex() && !isResultTransient()) {
+        if (continuable && index < series.getEndIndex() && !isResultTransient()) {
             previousFold = fold;
         }
 

@@ -25,6 +25,7 @@ import org.ta4j.core.indicators.helpers.HighPriceIndicator;
 import org.ta4j.core.indicators.helpers.LowPriceIndicator;
 import org.ta4j.core.indicators.zigzag.ZigZagStateIndicator;
 import org.ta4j.core.indicators.helpers.FixedIndicator;
+import org.ta4j.core.indicators.AbstractRecentSwingIndicator;
 import org.ta4j.core.indicators.RecentSwingIndicator;
 import org.ta4j.core.indicators.CachedIndicator;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
@@ -386,7 +387,7 @@ class ElliottSwingIndicatorTest {
 
     /**
      * Swing points as (swing index, confirmation index) pairs, by default confirmed
-     * on their own bar; points can be dropped.
+     * on their own bar.
      */
     private static final class FixedRecentSwingIndicator implements RecentSwingIndicator {
 
@@ -408,10 +409,6 @@ class ElliottSwingIndicatorTest {
             this.series = series;
             this.priceIndicator = priceIndicator;
             this.points.addAll(List.of(points));
-        }
-
-        private void drop(final int swingIndex) {
-            points.removeIf(point -> point[0] == swingIndex);
         }
 
         @Override
@@ -505,21 +502,107 @@ class ElliottSwingIndicatorTest {
     void swingPointsBeforeConsumedOnesMergeAgain() {
         BarSeries series = new MockBarSeriesBuilder().withData(5, 9, 4, 12, 3, 8, 2, 14, 1, 10).build();
         ClosePriceIndicator price = new ClosePriceIndicator(series);
-        // the low at 2 is confirmed only after the high at 3, the high at 7 is dropped
-        // again at 9
-        FixedRecentSwingIndicator highs = new FixedRecentSwingIndicator(series, price,
-                new int[][] { { 1, 1 }, { 3, 3 }, { 7, 7 } });
-        FixedRecentSwingIndicator lows = new FixedRecentSwingIndicator(series, price,
-                new int[][] { { 0, 0 }, { 2, 5 }, { 4, 5 }, { 6, 6 }, { 8, 8 } });
+        // the high at 7 is dropped again at 9, when the detector reports the high at 3
+        DetectedSwingIndicator highs = new DetectedSwingIndicator(price, -1, 1, 1, 3, 3, 3, 3, 7, 7, 3);
+        // the low at 2 is confirmed only at 5, after the high at 3
+        DetectedSwingIndicator lows = new DetectedSwingIndicator(price, 0, 0, 0, 0, 0, 2, 4, 6, 8, 8);
         ElliottSwingIndicator indicator = new ElliottSwingIndicator(highs, lows, ElliottDegree.MINOR);
         for (int index = 0; index <= series.getEndIndex(); index++) {
-            if (index == 9) {
-                highs.drop(7);
-            }
             assertThat(indicator.getValue(index)).as("index %s", index)
                     .isEqualTo(new ElliottSwingIndicator(highs, lows, ElliottDegree.MINOR).getValue(index));
         }
         assertThat(indicator.getPivotIndexes(series.getEndIndex())).containsExactly(0, 1, 2, 3, 8);
+    }
+
+    /** Reports the given latest swing index for each bar. */
+    private static final class DetectedSwingIndicator extends AbstractRecentSwingIndicator {
+
+        private final int[] latestSwingIndexes;
+
+        private DetectedSwingIndicator(final Indicator<Num> priceIndicator, final int... latestSwingIndexes) {
+            super(priceIndicator, 0);
+            this.latestSwingIndexes = latestSwingIndexes;
+        }
+
+        @Override
+        protected int detectLatestSwingIndex(final int index) {
+            return latestSwingIndexes[Math.min(index, latestSwingIndexes.length - 1)];
+        }
+    }
+
+    @Test
+    void historyChangedDuringTheCalculationIsTransient() {
+        BarSeries series = new MockBarSeriesBuilder().withData(5, 9, 4, 3, 8, 12, 6, 2, 7, 11).build();
+        MutatingPriceIndicator price = new MutatingPriceIndicator(new ClosePriceIndicator(series));
+        // detection reads no prices, so only the pivot prices see the change
+        DetectedSwingIndicator highs = new DetectedSwingIndicator(price, -1, 1, 1, 1, 1, 5, 5, 5, 5, 5);
+        DetectedSwingIndicator lows = new DetectedSwingIndicator(price, 0, 0, 0, 3, 3, 3, 3, 7, 7, 7);
+        ElliottSwingIndicator indicator = new ElliottSwingIndicator(highs, lows, ElliottDegree.MINOR);
+        for (int index = 0; index < 7; index++) {
+            indicator.getValue(index);
+        }
+        // reading the price of the new pivot at 7 gives the consumed bar 1 a new high
+        price.mutateOnRead(7, 1, 20);
+
+        assertThat(indicator.getValue(7)).isEmpty();
+        assertThat(indicator.getValue(7)).isNotEmpty()
+                .isEqualTo(new ElliottSwingIndicator(highs, lows, ElliottDegree.MINOR).getValue(7));
+        assertThat(indicator.getValue(7).get(0).toPrice()).isEqualByComparingTo(series.numFactory().numOf(20));
+    }
+
+    /** Adds a price to an earlier bar once, while a given bar is read. */
+    private static final class MutatingPriceIndicator implements Indicator<Num> {
+
+        private final Indicator<Num> delegate;
+        private int readIndex = -1;
+        private int barIndex;
+        private double addedPrice;
+
+        private MutatingPriceIndicator(final Indicator<Num> delegate) {
+            this.delegate = delegate;
+        }
+
+        private void mutateOnRead(final int readIndex, final int barIndex, final double addedPrice) {
+            this.readIndex = readIndex;
+            this.barIndex = barIndex;
+            this.addedPrice = addedPrice;
+        }
+
+        @Override
+        public Num getValue(final int index) {
+            if (index == readIndex) {
+                readIndex = -1;
+                getBarSeries().getBar(barIndex).addPrice(getBarSeries().numFactory().numOf(addedPrice));
+            }
+            return delegate.getValue(index);
+        }
+
+        @Override
+        public int getCountOfUnstableBars() {
+            return delegate.getCountOfUnstableBars();
+        }
+
+        @Override
+        public BarSeries getBarSeries() {
+            return delegate.getBarSeries();
+        }
+    }
+
+    @Test
+    void customSwingSourcesMergeCompletely() {
+        BarSeries series = new MockBarSeriesBuilder().withData(5, 7, 12, 3, 8, 14, 2, 9, 1, 10).build();
+        ClosePriceIndicator price = new ClosePriceIndicator(series);
+        // the high at 2 is confirmed only at 7, after the high at 5, which stays
+        FixedRecentSwingIndicator highs = new FixedRecentSwingIndicator(series, price,
+                new int[][] { { 2, 7 }, { 5, 5 } });
+        FixedRecentSwingIndicator lows = new FixedRecentSwingIndicator(series, price,
+                new int[][] { { 3, 3 }, { 6, 6 }, { 8, 8 } });
+        ElliottSwingIndicator indicator = new ElliottSwingIndicator(highs, lows, ElliottDegree.MINOR);
+        for (int index = 0; index <= series.getEndIndex(); index++) {
+            assertThat(indicator.getValue(index)).as("index %s", index)
+                    .isEqualTo(new ElliottSwingIndicator(highs, lows, ElliottDegree.MINOR).getValue(index));
+        }
+        assertThat(indicator.getPivotIndexes(series.getEndIndex())).containsExactly(2, 3, 5, 8);
     }
 
     private static ElliottSwingIndicator complete(ElliottSwingIndicator indicator) {
