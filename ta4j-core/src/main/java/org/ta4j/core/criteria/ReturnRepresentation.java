@@ -3,10 +3,15 @@
  */
 package org.ta4j.core.criteria;
 
+import org.ta4j.core.num.DecimalNum;
+import org.ta4j.core.num.DoubleNum;
+import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.Num;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.math.BigDecimal;
+import java.math.MathContext;
 import java.util.Arrays;
 
 /**
@@ -153,7 +158,7 @@ public enum ReturnRepresentation {
             return rateOfReturn.plus(one);
         }
         if (this == LOG) {
-            return rateOfReturn.plus(one).log();
+            return logOfRateOfReturn(rateOfReturn);
         }
         if (this == PERCENTAGE) {
             return rateOfReturn.multipliedBy(rateOfReturn.getNumFactory().numOf(100));
@@ -180,8 +185,14 @@ public enum ReturnRepresentation {
             // Log returns are returned as-is
             return logReturn;
         }
-        var totalReturn = toTotalReturnFromLogReturn(logReturn);
-        return toRepresentationFromTotalReturn(totalReturn);
+        if (includesBase) {
+            return toTotalReturnFromLogReturn(logReturn);
+        }
+        var rateOfReturn = rateOfReturnFromLog(logReturn);
+        if (this == PERCENTAGE) {
+            return rateOfReturn.multipliedBy(rateOfReturn.getNumFactory().numOf(100));
+        }
+        return rateOfReturn;
     }
 
     /**
@@ -216,8 +227,7 @@ public enum ReturnRepresentation {
             return representedReturn.dividedBy(representedReturn.getNumFactory().numOf(100));
         }
         if (this == LOG) {
-            var one = representedReturn.getNumFactory().one();
-            return representedReturn.exp().minus(one);
+            return rateOfReturnFromLog(representedReturn);
         }
         var one = representedReturn.getNumFactory().one();
         return toTotalReturn(representedReturn).minus(one);
@@ -231,6 +241,70 @@ public enum ReturnRepresentation {
      */
     public Num toTotalReturnFromLogReturn(Num logReturn) {
         return logReturn.exp();
+    }
+
+    /**
+     * Computes {@code log(1 + rateOfReturn)} without rounding the sum to the
+     * numeric context first. A tiny rate vanishes in a rounded {@code 1 + r} (for
+     * example {@code 1 + 1e-16 == 1.0} in binary64), so the sum is formed at full
+     * precision and only the logarithm is rounded.
+     *
+     * @param rateOfReturn the arithmetic rate of return, greater than {@code -1}
+     * @return the natural logarithm of the 1-based total return, or {@code NaN.NaN}
+     *         when the total return is not positive
+     */
+    private static Num logOfRateOfReturn(Num rateOfReturn) {
+        if (rateOfReturn instanceof DoubleNum doubleRate) {
+            double rate = doubleRate.doubleValue();
+            if (rate <= -1d) {
+                return NaN.NaN;
+            }
+            return rateOfReturn.getNumFactory().numOf(Math.log1p(rate));
+        }
+        if (rateOfReturn instanceof DecimalNum decimalRate) {
+            BigDecimal totalReturn = BigDecimal.ONE.add(decimalRate.getDelegate());
+            return DecimalNum.valueOf(totalReturn, decimalRate.getMathContext()).log();
+        }
+        return rateOfReturn.plus(rateOfReturn.getNumFactory().one()).log();
+    }
+
+    /**
+     * Extra digits the exponential carries so a small log return survives the
+     * subtraction of the base.
+     */
+    private static final int EXP1_GUARD_DIGITS = 4;
+
+    /**
+     * Computes {@code exp(logReturn) - 1} without rounding the exponential to the
+     * numeric context first. For a small log return the correctly rounded
+     * exponential is indistinguishable from one, so {@code exp(l) - 1} loses the
+     * entire return; the exponential is computed with guard digits and only the
+     * rate is rounded.
+     *
+     * @param logReturn the log return
+     * @return the arithmetic rate of return
+     */
+    private static Num rateOfReturnFromLog(Num logReturn) {
+        if (logReturn instanceof DoubleNum doubleLog) {
+            return logReturn.getNumFactory().numOf(Math.expm1(doubleLog.doubleValue()));
+        }
+        if (logReturn instanceof DecimalNum decimalLog) {
+            MathContext context = decimalLog.getMathContext();
+            if (context.getPrecision() == 0) {
+                return decimalLog.exp().minus(decimalLog.getNumFactory().one());
+            }
+            BigDecimal magnitude = decimalLog.getDelegate().abs();
+            int lostDigits = magnitude.signum() == 0 || magnitude.compareTo(BigDecimal.ONE) >= 0 ? 0
+                    : magnitude.scale() - magnitude.precision();
+            MathContext wide = new MathContext(context.getPrecision() + Math.max(lostDigits, 0) + EXP1_GUARD_DIGITS,
+                    context.getRoundingMode());
+            BigDecimal rate = DecimalNum.valueOf(decimalLog.getDelegate(), wide)
+                    .exp()
+                    .bigDecimalValue()
+                    .subtract(BigDecimal.ONE);
+            return DecimalNum.valueOf(rate.round(context), context);
+        }
+        return logReturn.exp().minus(logReturn.getNumFactory().one());
     }
 
     /**
