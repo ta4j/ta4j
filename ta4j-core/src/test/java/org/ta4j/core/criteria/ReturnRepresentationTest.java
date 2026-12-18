@@ -8,9 +8,13 @@ import static org.ta4j.core.TestUtils.assertNumEquals;
 
 import org.junit.jupiter.api.Test;
 import org.ta4j.core.num.DecimalNumFactory;
+import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.DoubleNumFactory;
 import org.ta4j.core.num.Num;
 import org.ta4j.core.num.NumFactory;
+import static org.assertj.core.api.Assertions.assertThat;
+import java.math.MathContext;
+import java.math.RoundingMode;
 
 public class ReturnRepresentationTest {
 
@@ -513,5 +517,62 @@ public class ReturnRepresentationTest {
 
         Num backToTotal = ReturnRepresentation.LOG.toTotalReturn(logResult);
         assertNumEquals(1.0, backToTotal);
+    }
+
+    @Test
+    public void smallRateOfReturnSurvivesLogConversion() {
+        NumFactory factory = DoubleNumFactory.getInstance();
+        Num small = factory.numOf(1e-16);
+
+        Num converted = ReturnRepresentation.LOG.toRepresentationFromRateOfReturn(small);
+        assertThat(converted.doubleValue()).isEqualTo(1e-16);
+        Num inverted = ReturnRepresentation.LOG.toRateOfReturn(converted);
+        assertThat(inverted.doubleValue()).isEqualTo(1e-16);
+        Num decimalFromLog = ReturnRepresentation.DECIMAL.toRepresentationFromLogReturn(small);
+        assertThat(decimalFromLog.doubleValue()).isEqualTo(1e-16);
+    }
+
+    @Test
+    public void basisPointSurvivesRoundedLogConversion() {
+        NumFactory fourDigits = DecimalNumFactory.getInstance(new MathContext(4, RoundingMode.HALF_UP));
+        Num basisPoint = fourDigits.numOf("0.0001");
+
+        Num converted = ReturnRepresentation.LOG.toRepresentationFromRateOfReturn(basisPoint);
+        assertThat(converted).isEqualByComparingTo(fourDigits.numOf("0.0001"));
+        Num inverted = ReturnRepresentation.LOG.toRateOfReturn(basisPoint);
+        assertThat(inverted).isEqualByComparingTo(fourDigits.numOf("0.0001"));
+        Num decimalFromLog = ReturnRepresentation.DECIMAL.toRepresentationFromLogReturn(basisPoint);
+        assertThat(decimalFromLog).isEqualByComparingTo(fourDigits.numOf("0.0001"));
+    }
+
+    @Test
+    public void tinyDecimalLogReturnSurvivesExponentialConversion() {
+        NumFactory decimals = DecimalNumFactory.getInstance();
+        Num tiny = decimals.numOf("1e-16");
+
+        Num rateFromLog = ReturnRepresentation.LOG.toRateOfReturn(tiny);
+        assertThat(rateFromLog).isEqualByComparingTo(decimals.numOf("1.000000000000000E-16"));
+        Num decimalFromLog = ReturnRepresentation.DECIMAL.toRepresentationFromLogReturn(tiny);
+        assertThat(decimalFromLog).isEqualByComparingTo(decimals.numOf("1.000000000000000E-16"));
+        Num logFromRate = ReturnRepresentation.LOG.toRepresentationFromRateOfReturn(tiny);
+        assertThat(logFromRate).isEqualByComparingTo(decimals.numOf("1.000000000000000E-16"));
+    }
+
+    @Test
+    public void roundedContextLogConversionKeepsSmallReturnDigits() {
+        NumFactory wide = DecimalNumFactory.getInstance(new MathContext(24, RoundingMode.HALF_UP));
+        Num tiny = wide.numOf("1e-16");
+
+        Num rateFromLog = ReturnRepresentation.LOG.toRateOfReturn(tiny);
+        assertThat(rateFromLog).isEqualByComparingTo(wide.numOf("1.00000000000000005000000E-16"));
+        Num logFromRate = ReturnRepresentation.LOG.toRepresentationFromRateOfReturn(tiny);
+        assertThat(logFromRate).isEqualByComparingTo(wide.numOf("9.99999999999999950000000E-17"));
+    }
+
+    @Test
+    public void undefinedLogInputsStayUndefined() {
+        assertThat(ReturnRepresentation.LOG.toRateOfReturn(NaN.NaN).isNaN()).isTrue();
+        assertThat(ReturnRepresentation.DECIMAL.toRepresentationFromLogReturn(NaN.NaN).isNaN()).isTrue();
+        assertThat(ReturnRepresentation.LOG.toRepresentationFromRateOfReturn(NaN.NaN).isNaN()).isTrue();
     }
 }

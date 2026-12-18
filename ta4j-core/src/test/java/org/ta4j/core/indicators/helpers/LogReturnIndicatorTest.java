@@ -16,8 +16,11 @@ import org.ta4j.core.criteria.ReturnRepresentation;
 import org.ta4j.core.indicators.AbstractIndicatorTest;
 import org.ta4j.core.indicators.averages.EMAIndicator;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
+import org.ta4j.core.num.DoubleNumFactory;
 import org.ta4j.core.num.Num;
 import org.ta4j.core.num.NumFactory;
+import org.ta4j.core.Indicator;
+import org.ta4j.core.indicators.helpers.FixedIndicator;
 
 public class LogReturnIndicatorTest extends AbstractIndicatorTest<LogReturnIndicator, Num> {
 
@@ -72,5 +75,18 @@ public class LogReturnIndicatorTest extends AbstractIndicatorTest<LogReturnIndic
         assertTrue(returns.getValue(2).isNaN());
         assertTrue(returns.getValue(3).isNaN());
         assertThrows(IllegalArgumentException.class, () -> new LogReturnIndicator(new ClosePriceIndicator(series), 0));
+    }
+
+    @Test
+    public void extremeRangePriceRatioKeepsFiniteLogReturn() {
+        NumFactory doubles = DoubleNumFactory.getInstance();
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(doubles).withData(1, 2).build();
+        Indicator<Num> up = new FixedIndicator<>(series, doubles.numOf(1e-200), doubles.numOf(1e200));
+        LogReturnIndicator upReturns = new LogReturnIndicator(up, 1);
+        assertNumEquals(doubles.numOf(921.0340371976183), upReturns.getValue(1), 1e-9);
+
+        Indicator<Num> down = new FixedIndicator<>(series, doubles.numOf(1e200), doubles.numOf(1e-200));
+        LogReturnIndicator downReturns = new LogReturnIndicator(down, 1);
+        assertNumEquals(doubles.numOf(-921.0340371976183), downReturns.getValue(1), 1e-9);
     }
 }

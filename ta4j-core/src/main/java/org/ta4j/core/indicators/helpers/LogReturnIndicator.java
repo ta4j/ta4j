@@ -107,7 +107,18 @@ public final class LogReturnIndicator extends CachedIndicator<Num> implements Re
         }
         Num result = current.dividedBy(previous).log();
         if (!Num.isFinite(result)) {
-            return NaN.NaN;
+            // The ratio can overflow to infinity or underflow to zero even though
+            // both prices and their logarithms are finite; log(c) - log(p) stays
+            // representable there.
+            Num currentLog = current.log();
+            Num previousLog = previous.log();
+            if (!Num.isFinite(currentLog) || !Num.isFinite(previousLog)) {
+                return NaN.NaN;
+            }
+            result = currentLog.minus(previousLog);
+            if (!Num.isFinite(result)) {
+                return NaN.NaN;
+            }
         }
         return result;
     }
