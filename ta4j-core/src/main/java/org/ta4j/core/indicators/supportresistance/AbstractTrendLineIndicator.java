@@ -322,7 +322,7 @@ public abstract class AbstractTrendLineIndicator extends CachedIndicator<Num> {
     private TrendLineCandidate fitWindowEndingAt(int windowEnd) {
         final int windowStart = Math.max(getBarSeries().getBeginIndex(), windowEnd - barCount + 1);
         final List<Integer> windowSwings = windowedSwings(windowStart, windowEnd,
-                swingIndicator.getSwingPointIndexesUpTo(windowEnd));
+                swingIndicator.getSwingPointIndexesBetween(windowStart, windowEnd));
         final List<TrendLineCandidate> geometries = buildGeometries(windowStart, windowEnd, windowSwings);
         if (geometries.isEmpty()) {
             return null;
@@ -347,7 +347,7 @@ public abstract class AbstractTrendLineIndicator extends CachedIndicator<Num> {
 
     private void ensureGeometries(int windowStart, int windowEnd) {
         final List<Integer> windowSwings = windowedSwings(windowStart, windowEnd,
-                swingIndicator.getSwingPointIndexesUpTo(windowEnd));
+                swingIndicator.getSwingPointIndexesBetween(windowStart, windowEnd));
         final boolean geometryStale = cachedGeometries.isEmpty() || cachedEndIndex != windowEnd
                 || cachedWindowStart != windowStart || !cachedWindowSwings.equals(windowSwings);
         if (!geometryStale) {
