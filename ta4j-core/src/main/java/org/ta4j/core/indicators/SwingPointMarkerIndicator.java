@@ -7,6 +7,7 @@ import org.ta4j.core.BarSeries;
 import org.ta4j.core.Indicator;
 import org.ta4j.core.num.Num;
 
+import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 
@@ -84,11 +85,10 @@ public class SwingPointMarkerIndicator extends CachedIndicator<Num> {
 
     @Override
     protected Num calculate(int index) {
-        // Check if the current index is a swing point by checking if it's in the list
-        // of all swing point indexes. We need to check the full list because
-        // getLatestSwingIndex(index) returns the most recent swing point at or before
-        // the index, not whether the index itself is a swing point.
-        final var swingPointIndexes = swingIndicator.getSwingPointIndexesUpTo(index);
+        // Check if the current index is a swing point confirmed by index.
+        // getLatestSwingIndex(index) is not enough: it returns the most recent swing
+        // point at or before the index, not whether the index itself is a swing point.
+        final List<Integer> swingPointIndexes = swingIndicator.getSwingPointIndexesBetween(index, index);
         if (swingPointIndexes.contains(index)) {
             return priceIndicator.getValue(index);
         }

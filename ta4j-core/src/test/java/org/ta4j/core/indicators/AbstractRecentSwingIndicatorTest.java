@@ -13,6 +13,7 @@ import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Random;
 import java.util.function.Supplier;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -111,6 +112,78 @@ public class AbstractRecentSwingIndicatorTest extends AbstractIndicatorTest<Indi
         // Verify filtering works regardless of call order
         assertThat(indicator.getSwingPointIndexesUpTo(3)).containsExactly(2);
         assertThat(indicator.getSwingPointIndexesUpTo(1)).isEmpty();
+    }
+
+    @Test
+    public void shouldReturnSwingsBetweenFromIndexAndIndex() {
+        final BarSeries series = seriesFromCloses(1, 2, 3, 4, 5, 6, 7, 8, 9, 10);
+        final int[] latestSwingIndexes = { -1, -1, 2, 2, 2, 5, 5, 5, 8, 8 };
+        final var indicator = new FixedSwingIndicator(new ClosePriceIndicator(series), latestSwingIndexes);
+
+        assertThat(indicator.getSwingPointIndexesBetween(0, 9)).containsExactly(2, 5, 8);
+        assertThat(indicator.getSwingPointIndexesBetween(3, 9)).containsExactly(5, 8);
+        assertThat(indicator.getSwingPointIndexesBetween(5, 7)).containsExactly(5);
+        assertThat(indicator.getSwingPointIndexesBetween(Integer.MIN_VALUE, 4)).containsExactly(2);
+        assertThat(indicator.getSwingPointIndexesBetween(6, 7)).isEmpty();
+        assertThat(indicator.getSwingPointIndexesBetween(9, 8)).isEmpty();
+        assertThat(indicator.getSwingPointIndexesBetween(0, 1)).isEmpty();
+        assertThat(indicator.getSwingPointIndexesBetween(Integer.MAX_VALUE, 9)).isEmpty();
+    }
+
+    @Test
+    public void shouldBoundSwingsBetweenByConfirmationIndex() {
+        final BarSeries series = seriesFromCloses(1, 2, 3, 4, 5, 6);
+        // The swing at index 1 is confirmed at index 3, the swing at 4 at index 5.
+        final int[] latestSwingIndexes = { -1, -1, -1, 1, 1, 4 };
+        final var indicator = new FixedSwingIndicator(new ClosePriceIndicator(series), latestSwingIndexes);
+
+        assertThat(indicator.getSwingPointIndexesBetween(1, 5)).containsExactly(1, 4);
+        assertThat(indicator.getSwingPointIndexesBetween(1, 2)).isEmpty();
+        assertThat(indicator.getSwingPointIndexesBetween(1, 3)).containsExactly(1);
+        assertThat(indicator.getSwingPointIndexesBetween(1, 4)).containsExactly(1);
+        assertThat(indicator.getSwingPointIndexesBetween(4, 4)).isEmpty();
+        assertThat(indicator.getSwingPointIndexesBetween(4, 5)).containsExactly(4);
+    }
+
+    @Test
+    public void shouldReturnSwingsBetweenAfterPurge() {
+        final BarSeries series = seriesFromCloses(1, 2, 3, 4, 5, 6, 7);
+        final int[] latestSwingIndexes = { -1, -1, 2, 2, 2, 5, 5 };
+        final var indicator = new FixedSwingIndicator(new ClosePriceIndicator(series), latestSwingIndexes);
+        assertThat(indicator.getSwingPointIndexesBetween(0, series.getEndIndex())).containsExactly(2, 5);
+
+        series.setMaximumBarCount(2);
+
+        assertThat(indicator.getSwingPointIndexesBetween(0, series.getEndIndex())).containsExactly(5);
+        assertThat(indicator.getSwingPointIndexesBetween(6, series.getEndIndex())).isEmpty();
+    }
+
+    @Test
+    public void shouldMatchFilteredFullListForEveryRange() {
+        final Random random = new Random(1829L);
+        final double[] closes = new double[120];
+        double close = 100d;
+        for (int i = 0; i < closes.length; i++) {
+            close += random.nextInt(7) - 3;
+            closes[i] = close;
+        }
+        final BarSeries series = seriesFromCloses(closes);
+        final List<RecentSwingIndicator> indicators = List.of(new RecentFractalSwingHighIndicator(series, 2),
+                new RecentFractalSwingLowIndicator(series, 2));
+
+        for (RecentSwingIndicator indicator : indicators) {
+            assertThat(indicator.getSwingPointIndexes()).hasSizeGreaterThan(5);
+            for (int index = -1; index <= series.getEndIndex() + 1; index++) {
+                final List<Integer> upTo = indicator.getSwingPointIndexesUpTo(index);
+                for (int fromIndex = -1; fromIndex <= series.getEndIndex() + 1; fromIndex++) {
+                    final int lowest = fromIndex;
+                    final List<Integer> expected = upTo.stream().filter(swing -> swing >= lowest).toList();
+                    assertThat(indicator.getSwingPointIndexesBetween(fromIndex, index))
+                            .as("from %s up to %s", fromIndex, index)
+                            .containsExactlyElementsOf(expected);
+                }
+            }
+        }
     }
 
     @Test
