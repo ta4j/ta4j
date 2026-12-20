@@ -345,6 +345,40 @@ public class ParabolicSarIndicatorTest extends AbstractIndicatorTest<Indicator<N
     }
 
     @Test
+    public void reversalOnBarBeyondExtremePointStartsBeyondThatBar() {
+        // high, low, close: a downtrend reverses at bar 5 and the uptrend's extreme
+        // point reaches 130 at bar 11. Bar 12 rises to 133 and falls through the SAR.
+        double[][] bars = { { 110, 100, 105 }, { 108, 98, 100 }, { 104, 94, 95 }, { 100, 90, 92 }, { 97, 89, 96 },
+                { 108, 95, 107 }, { 110, 100, 108 }, { 114, 104, 112 }, { 118, 108, 116 }, { 122, 112, 120 },
+                { 126, 116, 124 }, { 130, 120, 128 }, { 133, 100, 102 }, { 131, 104, 110 }, { 118, 96, 98 } };
+        // The downtrend from bar 12 starts at the bar's own high, 133, not at the
+        // extreme point of 130 inside its range. Bar 13 (high 131) then stays below
+        // 133 + 0.02 * (100 - 133) = 132.34. TradingView's ta.sar and TA-Lib's SAR
+        // give the same values from bar 5 on.
+        double[] expectedFromBar5 = { 89, 89, 89.84, 91.2896, 93.426432, 96.2837888, 99.849734144, 133, 133, 133 };
+        BarSeries rising = new MockBarSeriesBuilder().withNumFactory(numFactory).build();
+        BarSeries falling = new MockBarSeriesBuilder().withNumFactory(numFactory).build();
+        for (double[] bar : bars) {
+            rising.barBuilder().openPrice(bar[2]).highPrice(bar[0]).lowPrice(bar[1]).closePrice(bar[2]).add();
+            // mirror image around 120 for the opposite reversal
+            falling.barBuilder()
+                    .openPrice(240 - bar[2])
+                    .highPrice(240 - bar[1])
+                    .lowPrice(240 - bar[0])
+                    .closePrice(240 - bar[2])
+                    .add();
+        }
+
+        ParabolicSarIndicator risingSar = new ParabolicSarIndicator(rising);
+        ParabolicSarIndicator fallingSar = new ParabolicSarIndicator(falling);
+
+        for (int i = 0; i < expectedFromBar5.length; i++) {
+            assertNumEquals(expectedFromBar5[i], risingSar.getValue(5 + i));
+            assertNumEquals(240 - expectedFromBar5[i], fallingSar.getValue(5 + i));
+        }
+    }
+
+    @Test
     public void testSameValueForSameIndex() {
         final var series = new MockBarSeriesBuilder().withNumFactory(numFactory).build();
         series.barBuilder().openPrice(4261.48).closePrice(4285.08).highPrice(4485.39).lowPrice(4200.74).add();
