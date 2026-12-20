@@ -28,6 +28,7 @@ import java.util.jar.JarOutputStream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.ta4j.core.mocks.MockPlugins;
 import org.ta4j.core.named.conflict.ConflictingStrategies;
 import org.ta4j.core.strategy.named.NamedStrategy;
 import org.ta4j.core.strategy.named.NamedStrategyFixture;
@@ -185,6 +186,42 @@ class NamedComponentRegistryTest {
                 () -> registry.registerImplementation(ConflictingStrategies.Second.ConflictingStrategy.class));
         assertTrue(registry.unregisterImplementation(ConflictingStrategies.First.ConflictingStrategy.class));
         assertFalse(registry.lookup("ConflictingStrategy").isPresent());
+    }
+
+    @Test
+    public void secondPluginVersionRegisteringItselfLeavesTheFirstVersionsOwnedName() throws Exception {
+        NamedComponentRegistry<NamedStrategy> registry = newRegistry();
+        Class<? extends NamedStrategy> first = MockPlugins.firstVersion()
+                .loadClass(MockPlugins.STRATEGY)
+                .asSubclass(NamedStrategy.class);
+        Class<? extends NamedStrategy> second = MockPlugins.secondVersion()
+                .loadClass(MockPlugins.STRATEGY)
+                .asSubclass(NamedStrategy.class);
+        registry.registerImplementations(MockPlugins.FIRST_OWNER, List.of(first));
+
+        registry.registerImplementation(second);
+        registry.registerImplementations(MockPlugins.SECOND_OWNER, List.of(second));
+
+        assertEquals(Optional.of(second), registry.lookup("PluginStrategy"));
+        registry.unregisterAll(MockPlugins.SECOND_OWNER);
+        assertEquals(Optional.of(first), registry.lookup("PluginStrategy"));
+    }
+
+    @Test
+    public void failedAtomicActionKeepsTheOrderOfOtherRegistrations() throws Exception {
+        NamedComponentRegistry<NamedStrategy> registry = newRegistry();
+        registry.registerImplementations("a", List.of(ConflictingStrategies.First.ConflictingStrategy.class));
+        registry.registerImplementations("b", List.of(ConflictingStrategies.Second.ConflictingStrategy.class));
+        try (URLClassLoader plugin = new URLClassLoader(new URL[0], null)) {
+            assertThrows(IllegalStateException.class, () -> NamedComponentRegistry.atomically(OWNER, plugin, () -> {
+                registry.unregisterAll("a");
+                registry.registerImplementations("a", List.of(ConflictingStrategies.First.ConflictingStrategy.class));
+                throw new IllegalStateException("rejected");
+            }));
+        }
+
+        assertEquals(ConflictingStrategies.First.ConflictingStrategy.class,
+                registry.requireRegistered("ConflictingStrategy"));
     }
 
     @Test

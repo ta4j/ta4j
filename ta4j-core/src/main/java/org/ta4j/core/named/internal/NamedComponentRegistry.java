@@ -198,12 +198,12 @@ public final class NamedComponentRegistry<T> {
                     && !snapshot.scannedTypes().contains(entry.type()) && entry.type().getClassLoader() == scope;
             List<Registration<T>> restored = new ArrayList<>();
             for (Registration<T> entry : before) {
-                if (now.contains(entry) || reverted.test(entry) && !adoptedByAnotherOwner(entry, owner, now)) {
+                if (!now.contains(entry) && reverted.test(entry) && !adoptedByAnotherOwner(entry, owner, now)) {
                     restored.add(entry);
                 }
             }
             for (Registration<T> entry : now) {
-                if (!reverted.test(entry) && !before.contains(entry)) {
+                if (!reverted.test(entry) || before.contains(entry)) {
                     restored.add(entry);
                 }
             }
@@ -246,7 +246,9 @@ public final class NamedComponentRegistry<T> {
      * Registers a named component implementation. Registering a class that is
      * already registered, with or without an owner, does nothing, as does one that
      * an owner registered before: an instance constructed while its owner
-     * unregisters must not restore it without an owner.
+     * unregisters must not restore it without an owner. So does a class whose
+     * simple name only owners' classes from other class loaders hold, such as a
+     * second plugin version initializing before its owner registers it.
      *
      * @param type component subtype
      * @throws IllegalArgumentException when the type name cannot form a valid
@@ -388,10 +390,12 @@ public final class NamedComponentRegistry<T> {
                 return;
             }
         }
-        if (!entries.isEmpty()) {
+        if (entries.isEmpty()) {
+            registry.put(key, List.of(new Registration<>(type, null)));
+        } else if (!entries.stream()
+                .allMatch(entry -> entry.owner() != null && entry.type().getClassLoader() != type.getClassLoader())) {
             throw conflict(key, entries.getLast().type());
         }
-        registry.put(key, List.of(new Registration<>(type, null)));
     }
 
     private void addScanned(String key, Class<? extends T> type) {
