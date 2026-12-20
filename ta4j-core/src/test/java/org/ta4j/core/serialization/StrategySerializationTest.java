@@ -1775,6 +1775,29 @@ public class StrategySerializationTest {
     }
 
     @Test
+    public void newerResolverForAnotherVersionKeepsTypedConstructorInference() throws Exception {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3, 4, 5).build();
+        try (URLClassLoader first = MockPlugins.compile(MockPlugins.newRoot("threshold-v1"),
+                Map.of("acme.threshold.Threshold", THRESHOLD_SOURCE), "", MockPlugins.class.getClassLoader(), "");
+                URLClassLoader second = MockPlugins.compile(MockPlugins.newRoot("threshold-v2"),
+                        Map.of("acme.threshold.Threshold", THRESHOLD_SOURCE), "", MockPlugins.class.getClassLoader(),
+                        "")) {
+            Class<? extends NamedRule> threshold = first.loadClass("acme.threshold.Threshold")
+                    .asSubclass(NamedRule.class);
+            NamedRule.registerImplementation(MockPlugins.FIRST_OWNER, threshold);
+            TypeResolver.register(MockPlugins.FIRST_OWNER, TypeResolver.definedBy(first));
+            TypeResolver.register(MockPlugins.SECOND_OWNER, TypeResolver.definedBy(second));
+            Rule entry = threshold.getConstructor(Num.class).newInstance(series.numFactory().numOf(2));
+
+            Strategy restored = StrategySerialization.fromJson(series,
+                    StrategySerialization.toJson(new BaseStrategy("threshold", entry, entry)));
+
+            assertThat(restored.getEntryRule().getClass()).isSameAs(threshold);
+            assertThat(restored.getEntryRule().isSatisfied(2)).isTrue();
+        }
+    }
+
+    @Test
     public void failingResolverDoesNotBlockARegisteredNamedRule() throws Exception {
         BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3, 4, 5).build();
         try (URLClassLoader loader = MockPlugins.compile(MockPlugins.newRoot("threshold-failing-resolver"),

@@ -1003,7 +1003,7 @@ public final class StrategySerialization {
         if (instance.isPresent()) {
             return instance.get();
         }
-        if (resolved.origin() == Origin.TYPE_RESOLVER || isResolverBackedNamedRule(resolved, type)) {
+        if (resolved.origin() == Origin.TYPE_RESOLVER || isResolverBackedNamedRule(resolved)) {
             return tryDescriptorConstructor(resolved, series, descriptor, false)
                     .orElseGet(() -> RuleSerialization.fromDescriptor(series, descriptor, parentContext));
         }
@@ -1027,12 +1027,12 @@ public final class StrategySerialization {
         throw new IllegalArgumentException("Unable to instantiate rule type: " + type);
     }
 
-    private static boolean isResolverBackedNamedRule(ResolvedType<Rule> resolved, String type) {
+    private static boolean isResolverBackedNamedRule(ResolvedType<Rule> resolved) {
         if (resolved.origin() != Origin.NAMED_REGISTRY || DescriptorTrust.isCore(resolved.type())) {
             return false;
         }
         try {
-            return resolved.type() == RegisteredTypeResolvers.resolve(type, Rule.class);
+            return RegisteredTypeResolvers.anyResolvesTo(resolved.type());
         } catch (IllegalStateException ex) {
             // The named registration already chose the class; a failing resolver must not
             // block typed-constructor inference for it.
