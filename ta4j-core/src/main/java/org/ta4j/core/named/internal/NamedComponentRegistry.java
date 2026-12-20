@@ -34,6 +34,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
 import java.util.stream.Stream;
@@ -89,6 +90,10 @@ import java.util.stream.Stream;
 public final class NamedComponentRegistry<T> {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(NamedComponentRegistry.class);
+    // Shared so atomically(...) can hold every registry with one monitor.
+    private static final Object LOCK = new Object();
+    private static final Set<NamedComponentRegistry<?>> INSTANCES = Collections
+            .synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
 
     private final Class<T> componentType;
     private final String componentNoun;
@@ -101,7 +106,7 @@ public final class NamedComponentRegistry<T> {
     private final Set<Class<?>> ownedTypes = Collections.newSetFromMap(new WeakHashMap<>());
     private final Set<Class<?>> scannedTypes = Collections.newSetFromMap(new WeakHashMap<>());
     private final AtomicBoolean defaultPackagesInitialized = new AtomicBoolean();
-    private final Object initializationLock = new Object();
+    private final Object initializationLock = LOCK;
 
     /**
      * Creates a registry for one named component family.
@@ -124,6 +129,61 @@ public final class NamedComponentRegistry<T> {
         this.facadeName = Objects.requireNonNull(facadeName, "facadeName");
         this.loaderFallbackOwner = Objects.requireNonNull(loaderFallbackOwner, "loaderFallbackOwner");
         this.defaultScanPackages = Objects.requireNonNull(defaultScanPackages, "defaultScanPackages").clone();
+        INSTANCES.add(this);
+    }
+
+    /**
+     * Runs {@code action} while no other thread can change any registry, and
+     * restores every registry to its prior state when {@code action} throws,
+     * including registrations made by classes initialized during the action.
+     *
+     * @param facades classes whose registries must exist before the action starts,
+     *                for example {@code NamedStrategy.class}
+     * @param action  the registrations to make
+     * @param <R>     result type
+     * @return the action's result
+     * @since 0.31.2
+     */
+    public static <R> R atomically(Collection<Class<?>> facades, Supplier<R> action) {
+        Objects.requireNonNull(action, "action");
+        for (Class<?> facade : facades) {
+            try {
+                Class.forName(facade.getName(), true, facade.getClassLoader());
+            } catch (ClassNotFoundException ex) {
+                throw new IllegalStateException(ex);
+            }
+        }
+        List<NamedComponentRegistry<?>> registries;
+        synchronized (INSTANCES) {
+            registries = List.copyOf(INSTANCES);
+        }
+        registries.forEach(NamedComponentRegistry::ensureDefaultRegistryInitialized);
+        synchronized (LOCK) {
+            List<Runnable> restores = registries.stream().map(NamedComponentRegistry::snapshot).toList();
+            try {
+                return action.get();
+            } catch (RuntimeException | Error ex) {
+                restores.forEach(Runnable::run);
+                throw ex;
+            }
+        }
+    }
+
+    private Runnable snapshot() {
+        Map<String, List<Registration<T>>> registrations = Map.copyOf(registry);
+        Set<String> packages = Set.copyOf(scannedPackages);
+        List<Class<?>> owned = List.copyOf(ownedTypes);
+        List<Class<?>> scanned = List.copyOf(scannedTypes);
+        return () -> {
+            registry.keySet().retainAll(registrations.keySet());
+            registry.putAll(registrations);
+            scannedPackages.clear();
+            scannedPackages.addAll(packages);
+            ownedTypes.clear();
+            ownedTypes.addAll(owned);
+            scannedTypes.clear();
+            scannedTypes.addAll(scanned);
+        };
     }
 
     /**
@@ -244,19 +304,21 @@ public final class NamedComponentRegistry<T> {
             Function<? super P, ? extends Collection<Class<? extends T>>> listedTypes) {
         Objects.requireNonNull(owner, "owner");
         Objects.requireNonNull(loader, "loader");
-        List<Class<? extends T>> types = ServiceLoader.load(providerType, loader)
-                .stream()
-                .filter(provider -> provider.type().getClassLoader() == loader)
-                .flatMap(provider -> List.copyOf(listedTypes.apply(provider.get())).stream())
-                .toList();
-        for (Class<? extends T> type : types) {
-            if (type.getClassLoader() != loader) {
-                throw new IllegalArgumentException("Provider " + componentNoun + " " + type.getName()
-                        + " is not defined by the given class loader");
+        return atomically(List.of(), () -> {
+            List<Class<? extends T>> types = ServiceLoader.load(providerType, loader)
+                    .stream()
+                    .filter(provider -> provider.type().getClassLoader() == loader)
+                    .flatMap(provider -> List.copyOf(listedTypes.apply(provider.get())).stream())
+                    .toList();
+            for (Class<? extends T> type : types) {
+                if (type.getClassLoader() != loader) {
+                    throw new IllegalArgumentException("Provider " + componentNoun + " " + type.getName()
+                            + " is not defined by the given class loader");
+                }
             }
-        }
-        registerImplementations(owner, types);
-        return types;
+            registerImplementations(owner, types);
+            return types;
+        });
     }
 
     /**

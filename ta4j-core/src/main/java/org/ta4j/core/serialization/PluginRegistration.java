@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import org.ta4j.core.named.internal.NamedComponentRegistry;
 import org.ta4j.core.rules.named.NamedRule;
 import org.ta4j.core.rules.named.NamedRuleProvider;
 import org.ta4j.core.strategy.named.NamedStrategy;
@@ -38,19 +39,26 @@ public final class PluginRegistration implements AutoCloseable {
     private final List<Class<? extends NamedRule>> namedRules;
 
     private PluginRegistration(ClassLoader loader) {
+        Registered registered = NamedComponentRegistry.atomically(List.of(NamedStrategy.class, NamedRule.class),
+                () -> new Registered(NamedStrategy.registerProviders(this, loader),
+                        NamedRule.registerProviders(this, loader)));
+        namedStrategies = registered.strategies();
+        namedRules = registered.rules();
         try {
             TypeResolver.register(this, TypeResolver.definedBy(loader));
-            namedStrategies = NamedStrategy.registerProviders(this, loader);
-            namedRules = NamedRule.registerProviders(this, loader);
         } catch (RuntimeException | Error ex) {
             close();
             throw ex;
         }
     }
 
+    private record Registered(List<Class<? extends NamedStrategy>> strategies, List<Class<? extends NamedRule>> rules) {
+    }
+
     /**
-     * Registers the components {@code loader} defines. On failure nothing stays
-     * registered.
+     * Registers the components {@code loader} defines. On failure every registry is
+     * left as it was, including registrations made by plugin classes initialized
+     * while the providers were read.
      *
      * @param loader the plugin's class loader
      * @return the handle that unregisters the plugin when closed

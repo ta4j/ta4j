@@ -1772,4 +1772,22 @@ public class StrategySerializationTest {
         }
     }
 
+    @Test
+    public void failingResolverDoesNotBlockARegisteredNamedRule() throws Exception {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3, 4, 5).build();
+        Class<? extends NamedRule> toggle = MockPlugins.firstVersion()
+                .loadClass(MockPlugins.PACKAGE + ".Toggle")
+                .asSubclass(NamedRule.class);
+        NamedRule.registerImplementation(MockPlugins.FIRST_OWNER, toggle);
+        Rule entry = toggle.getConstructor().newInstance();
+        String json = StrategySerialization.toJson(new BaseStrategy("toggle", entry, entry));
+        TypeResolver.register(MockPlugins.FIRST_OWNER, name -> {
+            throw new NoClassDefFoundError(name);
+        });
+
+        Strategy restored = StrategySerialization.fromJson(series, json);
+
+        assertThat(restored.getEntryRule().getClass()).isSameAs(toggle);
+    }
+
 }

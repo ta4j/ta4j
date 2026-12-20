@@ -1003,9 +1003,7 @@ public final class StrategySerialization {
         if (instance.isPresent()) {
             return instance.get();
         }
-        if (resolved.origin() == Origin.TYPE_RESOLVER
-                || (resolved.origin() == Origin.NAMED_REGISTRY && !DescriptorTrust.isCore(ruleType)
-                        && ruleType == RegisteredTypeResolvers.resolve(type, Rule.class))) {
+        if (resolved.origin() == Origin.TYPE_RESOLVER || isResolverBackedNamedRule(resolved, type)) {
             return tryDescriptorConstructor(resolved, series, descriptor, false)
                     .orElseGet(() -> RuleSerialization.fromDescriptor(series, descriptor, parentContext));
         }
@@ -1027,6 +1025,19 @@ public final class StrategySerialization {
         }
 
         throw new IllegalArgumentException("Unable to instantiate rule type: " + type);
+    }
+
+    private static boolean isResolverBackedNamedRule(ResolvedType<Rule> resolved, String type) {
+        if (resolved.origin() != Origin.NAMED_REGISTRY || DescriptorTrust.isCore(resolved.type())) {
+            return false;
+        }
+        try {
+            return resolved.type() == RegisteredTypeResolvers.resolve(type, Rule.class);
+        } catch (IllegalStateException ex) {
+            // The named registration already chose the class; a failing resolver must not
+            // block it.
+            return false;
+        }
     }
 
     private static Optional<Rule> invokeFactory(ResolvedType<Rule> resolved, BarSeries series,

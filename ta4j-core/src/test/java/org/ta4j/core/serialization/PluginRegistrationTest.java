@@ -12,6 +12,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import java.lang.ref.WeakReference;
 import java.net.URLClassLoader;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.AfterEach;
@@ -75,6 +76,83 @@ class PluginRegistrationTest {
             assertThrows(IllegalArgumentException.class, () -> RuleSerialization.resolveRuleType(MockPlugins.RULE));
         } finally {
             NamedRule.unregisterImplementation(conflicting);
+        }
+    }
+
+    @Test
+    void failedRegistrationKeepsEarlierRegistrationsOfThePluginsClasses() throws Exception {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3).build();
+        Class<? extends NamedRule> conflicting = MockPlugins.secondVersion()
+                .loadClass(NAMED_RULE)
+                .asSubclass(NamedRule.class);
+        try (URLClassLoader loader = MockPlugins.newFirstVersionLoader()) {
+            Class<?> strategy = loader.loadClass(MockPlugins.STRATEGY);
+            strategy.getConstructor(BarSeries.class, String[].class).newInstance(series, new String[] { "0" });
+            NamedRule.registerImplementation(conflicting);
+            try {
+                assertThrows(IllegalStateException.class, () -> PluginRegistration.register(loader));
+
+                assertSame(strategy, NamedStrategy.lookup("PluginStrategy").orElseThrow());
+            } finally {
+                NamedRule.unregisterImplementation(conflicting);
+                NamedStrategy.unregisterImplementation(strategy.asSubclass(NamedStrategy.class));
+            }
+        }
+    }
+
+    @Test
+    void failedRegistrationUndoesRegistrationsMadeWhileLoadingProviders() throws Exception {
+        try (URLClassLoader loader = MockPlugins.compile(MockPlugins.newRoot("eager"), Map.of("acme.eager.Eager", """
+                package acme.eager;
+
+                import org.ta4j.core.BarSeries;
+                import org.ta4j.core.rules.BooleanRule;
+                import org.ta4j.core.strategy.named.NamedStrategy;
+
+                public class Eager extends NamedStrategy {
+                    static {
+                        NamedStrategy.registerImplementation(Eager.class);
+                    }
+
+                    public Eager(BarSeries series, String... parameters) {
+                        super(buildLabel(Eager.class, parameters), BooleanRule.TRUE, BooleanRule.FALSE);
+                    }
+                }
+                """, "acme.eager.Bad_Name", """
+                package acme.eager;
+
+                import org.ta4j.core.BarSeries;
+                import org.ta4j.core.rules.BooleanRule;
+                import org.ta4j.core.strategy.named.NamedStrategy;
+
+                public class Bad_Name extends NamedStrategy {
+                    public Bad_Name(BarSeries series, String... parameters) {
+                        super("Bad", BooleanRule.TRUE, BooleanRule.FALSE);
+                    }
+                }
+                """, "acme.eager.Provider", """
+                package acme.eager;
+
+                import java.util.Collection;
+                import java.util.List;
+                import org.ta4j.core.strategy.named.NamedStrategy;
+                import org.ta4j.core.strategy.named.NamedStrategyProvider;
+
+                public class Provider implements NamedStrategyProvider {
+                    @Override
+                    public Collection<Class<? extends NamedStrategy>> namedStrategies() {
+                        try {
+                            Class.forName("acme.eager.Eager");
+                        } catch (ClassNotFoundException ex) {
+                            throw new IllegalStateException(ex);
+                        }
+                        return List.of(Eager.class, Bad_Name.class);
+                    }
+                }
+                """), "acme.eager.Provider", MockPlugins.class.getClassLoader(), "")) {
+            assertThrows(IllegalArgumentException.class, () -> PluginRegistration.register(loader));
+
+            assertFalse(NamedStrategy.lookup("Eager").isPresent());
         }
     }
 
