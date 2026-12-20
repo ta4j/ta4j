@@ -135,13 +135,13 @@ public final class NamedComponentRegistry<T> {
 
     /**
      * Runs {@code action} and, when it throws, removes from every registry the
-     * registrations it made for classes {@code scope} defines, unowned or on behalf
-     * of {@code owner}, and restores those it replaced. This includes registrations
-     * made by classes initialized during the action and in registries created by
-     * it. Registrations of other classes, or made by other owners in the meantime,
-     * are kept. Classes an owner registered stay barred from registering themselves
-     * without an owner, so a constructor that finishes after the rollback cannot
-     * restore one.
+     * registrations it made for classes {@code scope} itself defines, unowned or on
+     * behalf of {@code owner}, and restores those it replaced. This includes
+     * registrations made by classes initialized during the action and in registries
+     * created by it. Registrations of other classes, or made by other owners in the
+     * meantime, are kept. Classes an owner registered stay barred from registering
+     * themselves without an owner, so a constructor that finishes after the
+     * rollback cannot restore one.
      *
      * @param owner  the owner the action registers for
      * @param scope  class loader whose classes the action registers
@@ -156,10 +156,10 @@ public final class NamedComponentRegistry<T> {
         Objects.requireNonNull(scope, "scope");
         Objects.requireNonNull(action, "action");
         instances().forEach(NamedComponentRegistry::ensureDefaultRegistryInitialized);
-        Map<NamedComponentRegistry<?>, Map<String, List<?>>> snapshots = new IdentityHashMap<>();
+        Map<NamedComponentRegistry<?>, Snapshot> snapshots = new IdentityHashMap<>();
         synchronized (LOCK) {
             for (NamedComponentRegistry<?> registry : instances()) {
-                snapshots.put(registry, Map.copyOf(registry.registry));
+                snapshots.put(registry, new Snapshot(Map.copyOf(registry.registry), Set.copyOf(registry.scannedTypes)));
             }
         }
         try {
@@ -167,7 +167,7 @@ public final class NamedComponentRegistry<T> {
         } catch (RuntimeException | Error ex) {
             synchronized (LOCK) {
                 for (NamedComponentRegistry<?> registry : instances()) {
-                    registry.revert(owner, scope, snapshots.getOrDefault(registry, Map.of()));
+                    registry.revert(owner, scope, snapshots.getOrDefault(registry, Snapshot.EMPTY));
                 }
             }
             throw ex;
@@ -180,18 +180,23 @@ public final class NamedComponentRegistry<T> {
         }
     }
 
+    private record Snapshot(Map<String, List<?>> registrations, Set<Class<?>> scannedTypes) {
+        static final Snapshot EMPTY = new Snapshot(Map.of(), Set.of());
+    }
+
     @SuppressWarnings("unchecked")
-    private void revert(Object owner, ClassLoader scope, Map<String, List<?>> snapshot) {
+    private void revert(Object owner, ClassLoader scope, Snapshot snapshot) {
         Set<String> keys = new HashSet<>(registry.keySet());
-        keys.addAll(snapshot.keySet());
+        keys.addAll(snapshot.registrations().keySet());
         for (String key : keys) {
-            List<Registration<T>> before = (List<Registration<T>>) snapshot.getOrDefault(key, List.of());
+            List<Registration<T>> before = (List<Registration<T>>) snapshot.registrations()
+                    .getOrDefault(key, List.of());
             List<Registration<T>> now = registry.getOrDefault(key, List.of());
             Predicate<Registration<T>> reverted = entry -> (entry.owner() == null || owner.equals(entry.owner()))
-                    && !scannedTypes.contains(entry.type()) && definedWithin(entry.type(), scope);
+                    && !snapshot.scannedTypes().contains(entry.type()) && entry.type().getClassLoader() == scope;
             List<Registration<T>> restored = new ArrayList<>();
             for (Registration<T> entry : before) {
-                if (reverted.test(entry) || now.contains(entry)) {
+                if (now.contains(entry) || reverted.test(entry) && !adoptedByAnotherOwner(entry, owner, now)) {
                     restored.add(entry);
                 }
             }
@@ -208,13 +213,9 @@ public final class NamedComponentRegistry<T> {
         }
     }
 
-    private static boolean definedWithin(Class<?> type, ClassLoader scope) {
-        for (ClassLoader loader = type.getClassLoader(); loader != null; loader = loader.getParent()) {
-            if (loader == scope) {
-                return true;
-            }
-        }
-        return false;
+    private static <T> boolean adoptedByAnotherOwner(Registration<T> entry, Object owner, List<Registration<T>> now) {
+        return entry.owner() == null && now.stream()
+                .anyMatch(e -> e.type() == entry.type() && e.owner() != null && !owner.equals(e.owner()));
     }
 
     /**

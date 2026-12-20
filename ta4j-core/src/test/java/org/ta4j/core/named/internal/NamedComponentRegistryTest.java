@@ -246,6 +246,22 @@ class NamedComponentRegistryTest {
     }
 
     @Test
+    public void failedAtomicActionKeepsAnotherOwnersAdoption() {
+        NamedComponentRegistry<NamedStrategy> registry = newRegistry();
+        registry.registerImplementation(NamedStrategyFixture.class);
+        Object other = new Object();
+        assertThrows(IllegalStateException.class,
+                () -> NamedComponentRegistry.atomically(OWNER, NamedStrategyFixture.class.getClassLoader(), () -> {
+                    registry.registerImplementations(other, List.of(NamedStrategyFixture.class));
+                    throw new IllegalStateException("rejected");
+                }));
+
+        registry.unregisterAll(other);
+
+        assertTrue(registry.lookup("NamedStrategyFixture").isEmpty());
+    }
+
+    @Test
     public void failedAtomicActionClearsRegistriesCreatedDuringIt() {
         List<NamedComponentRegistry<NamedStrategy>> created = new ArrayList<>();
         assertThrows(IllegalStateException.class,
