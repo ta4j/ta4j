@@ -277,6 +277,21 @@ class NamedComponentRegistryTest {
     }
 
     @Test
+    public void defaultScanOfARegistryCreatedDuringAFailedAtomicActionRunsAgain() {
+        List<NamedComponentRegistry<NamedStrategy>> created = new ArrayList<>();
+        assertThrows(IllegalStateException.class,
+                () -> NamedComponentRegistry.atomically(OWNER, NamedStrategyFixture.class.getClassLoader(), () -> {
+                    NamedComponentRegistry<NamedStrategy> registry = new NamedComponentRegistry<>(NamedStrategy.class,
+                            "strategy", "NamedStrategy", NamedStrategy.class, "org.ta4j.core.strategy.named");
+                    created.add(registry);
+                    assertTrue(registry.lookup("ScanOnlyStrategyProbe").isPresent());
+                    throw new IllegalStateException("rejected");
+                }));
+
+        assertTrue(created.getFirst().lookup("ScanOnlyStrategyProbe").isPresent());
+    }
+
+    @Test
     public void failedAtomicActionClearsRegistriesCreatedDuringIt() {
         List<NamedComponentRegistry<NamedStrategy>> created = new ArrayList<>();
         assertThrows(IllegalStateException.class,

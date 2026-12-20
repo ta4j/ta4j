@@ -160,7 +160,7 @@ public final class NamedComponentRegistry<T> {
         synchronized (LOCK) {
             for (NamedComponentRegistry<?> registry : instances()) {
                 snapshots.put(registry, new Snapshot(Map.copyOf(registry.registry), Set.copyOf(registry.scannedTypes),
-                        Set.copyOf(registry.scannedPackages)));
+                        Set.copyOf(registry.scannedPackages), registry.defaultPackagesInitialized.get()));
             }
         }
         try {
@@ -181,9 +181,9 @@ public final class NamedComponentRegistry<T> {
         }
     }
 
-    private record Snapshot(Map<String, List<?>> registrations, Set<Class<?>> scannedTypes,
-            Set<String> scannedPackages) {
-        static final Snapshot EMPTY = new Snapshot(Map.of(), Set.of(), Set.of());
+    private record Snapshot(Map<String, List<?>> registrations, Set<Class<?>> scannedTypes, Set<String> scannedPackages,
+            boolean defaultsScanned) {
+        static final Snapshot EMPTY = new Snapshot(Map.of(), Set.of(), Set.of(), false);
     }
 
     @SuppressWarnings("unchecked")
@@ -215,6 +215,9 @@ public final class NamedComponentRegistry<T> {
         }
         // Packages scanned meanwhile are rescanned on demand; rescanning is idempotent.
         scannedPackages.retainAll(snapshot.scannedPackages());
+        if (!snapshot.defaultsScanned()) {
+            defaultPackagesInitialized.set(false);
+        }
         scannedTypes.removeIf(type -> type.getClassLoader() == scope && !snapshot.scannedTypes().contains(type));
     }
 
