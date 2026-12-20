@@ -82,6 +82,11 @@ public class FibonacciReversalIndicator extends RecursiveCachedIndicator<Num> {
 
     @Override
     protected Num calculate(int index) {
+        int firstIndex = pivotPointIndicator.firstIndexOfPeriod(index);
+        if (firstIndex < index) {
+            // all bars of a period share the previous period and therefore the level
+            return getValue(firstIndex);
+        }
         List<Integer> barsOfPreviousPeriod = pivotPointIndicator.getBarsOfPreviousPeriod(index);
         if (barsOfPreviousPeriod.isEmpty())
             return NaN;
@@ -102,8 +107,12 @@ public class FibonacciReversalIndicator extends RecursiveCachedIndicator<Num> {
     }
 
     /**
-     * Reversal levels reference the same-index pivot value and carry no history
-     * dependence of their own, so the recursive default is opted out.
+     * Reversal levels depend only on the bars of the previous period and the
+     * same-index pivot value. The other bars of a period read the level cached at
+     * the first bar of the period, which is the value they would compute
+     * themselves, not a state accumulated over history, so the recursive default is
+     * opted out. Head advances discard the whole cache instead (see
+     * {@link #requiresFullCacheInvalidationAfterHeadAdvance()}).
      *
      * @return {@code false}
      */
