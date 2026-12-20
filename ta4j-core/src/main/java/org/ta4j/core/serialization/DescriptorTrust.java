@@ -34,6 +34,29 @@ final class DescriptorTrust {
     }
 
     /**
+     * Where a descriptor type was found, which decides what reconstruction may do
+     * with it.
+     */
+    enum Origin {
+        CLASS_LOOKUP, NAMED_REGISTRY, TYPE_RESOLVER
+    }
+
+    record ResolvedType<T>(Class<? extends T> type, Origin origin) {
+
+        /**
+         * @return whether non-public members may be used even for untrusted input:
+         *         ta4j's own types and explicitly registered named components
+         */
+        boolean privileged() {
+            return origin == Origin.NAMED_REGISTRY || isCore(type);
+        }
+    }
+
+    static boolean isCore(Class<?> type) {
+        return type.getName().startsWith(CORE_PACKAGE_PREFIX);
+    }
+
+    /**
      * @return {@code true} while running inside {@link #trusted(Supplier)}
      */
     static boolean isTrusted() {

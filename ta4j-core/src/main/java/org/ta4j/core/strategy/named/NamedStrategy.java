@@ -219,11 +219,10 @@ public abstract class NamedStrategy extends BaseStrategy {
      * a plugin and its class loader are unloaded. The type may shadow a strategy
      * another owner registered under the same simple name, so two versions can
      * coexist while one drains; labels resolve to the most recent registration. It
-     * never shadows a strategy registered without an owner.
-     * <p>
-     * Register before constructing instances, and do not also register the class
-     * from its static initializer: a registration made without an owner outlives
-     * {@link #unregisterAll(Object)} and keeps the plugin's class loader reachable.
+     * never shadows a strategy registered without an owner. A registration of
+     * {@code type} without an owner, such as the one a constructor makes, is taken
+     * over by {@code owner}. To register a whole plugin, prefer
+     * {@link org.ta4j.core.serialization.PluginRegistration}.
      *
      * @param owner token identifying the registering group, compared with
      *              {@link Object#equals(Object)}
@@ -262,21 +261,8 @@ public abstract class NamedStrategy extends BaseStrategy {
      * @since 0.31.2
      */
     public static List<Class<? extends NamedStrategy>> registerProviders(Object owner, ClassLoader loader) {
-        Objects.requireNonNull(owner, "owner");
-        Objects.requireNonNull(loader, "loader");
-        List<Class<? extends NamedStrategy>> types = ServiceLoader.load(NamedStrategyProvider.class, loader)
-                .stream()
-                .filter(provider -> provider.type().getClassLoader() == loader)
-                .flatMap(provider -> List.copyOf(provider.get().namedStrategies()).stream())
-                .toList();
-        for (Class<? extends NamedStrategy> type : types) {
-            if (type.getClassLoader() != loader) {
-                throw new IllegalArgumentException(
-                        "Provider strategy " + type.getName() + " is not defined by the given class loader");
-            }
-        }
-        REGISTRY.registerImplementations(owner, types);
-        return types;
+        return REGISTRY.registerProviders(owner, loader, NamedStrategyProvider.class,
+                NamedStrategyProvider::namedStrategies);
     }
 
     /**

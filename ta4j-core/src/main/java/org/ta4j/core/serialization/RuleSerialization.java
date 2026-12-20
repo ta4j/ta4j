@@ -13,6 +13,8 @@ import org.ta4j.core.indicators.helpers.CrossIndicator;
 import org.ta4j.core.num.Num;
 import org.ta4j.core.rules.helper.ChainLink;
 import org.ta4j.core.rules.named.NamedRule;
+import org.ta4j.core.serialization.DescriptorTrust.Origin;
+import org.ta4j.core.serialization.DescriptorTrust.ResolvedType;
 
 import java.lang.reflect.*;
 import java.util.*;
@@ -303,7 +305,7 @@ public final class RuleSerialization {
             throw new IllegalArgumentException("Rule descriptor missing type: " + descriptor);
         }
 
-        Class<? extends Rule> ruleType = resolveRuleType(type);
+        Class<? extends Rule> ruleType = resolveRuleType(type).type();
 
         try {
             // Infer constructor signature from children and parameters.
@@ -357,18 +359,25 @@ public final class RuleSerialization {
      * @return resolved rule type
      * @throws IllegalArgumentException if no matching {@link Rule} type exists
      */
-    static Class<? extends Rule> resolveRuleType(String type) {
-        Class<? extends Rule> ruleType = DescriptorTrust.resolve(type, Rule.class, RULE_PACKAGE);
-        if (ruleType == null) {
-            ruleType = registeredNamedRule(type);
-        }
-        if (ruleType == null) {
-            ruleType = RegisteredTypeResolvers.resolve(type, Rule.class);
-        }
-        if (ruleType == null) {
+    static ResolvedType<Rule> resolveRuleType(String type) {
+        ResolvedType<Rule> resolved = findRuleType(type);
+        if (resolved == null) {
             throw new IllegalArgumentException("Unknown rule type: " + type);
         }
-        return ruleType;
+        return resolved;
+    }
+
+    private static ResolvedType<Rule> findRuleType(String type) {
+        Class<? extends Rule> ruleType = DescriptorTrust.resolve(type, Rule.class, RULE_PACKAGE);
+        if (ruleType != null) {
+            return new ResolvedType<>(ruleType, Origin.CLASS_LOOKUP);
+        }
+        ruleType = registeredNamedRule(type);
+        if (ruleType != null) {
+            return new ResolvedType<>(ruleType, Origin.NAMED_REGISTRY);
+        }
+        ruleType = RegisteredTypeResolvers.resolve(type, Rule.class);
+        return ruleType == null ? null : new ResolvedType<>(ruleType, Origin.TYPE_RESOLVER);
     }
 
     /**
@@ -401,7 +410,7 @@ public final class RuleSerialization {
         }
     }
 
-    static boolean isRegisteredNamedRule(Class<? extends Rule> ruleType) {
+    private static boolean isRegisteredNamedRule(Class<? extends Rule> ruleType) {
         return NamedRule.lookup(ruleType.getSimpleName()).orElse(null) == ruleType;
     }
 
@@ -919,29 +928,15 @@ public final class RuleSerialization {
         if (childType == null) {
             return false;
         }
-        Class<? extends Rule> loadable = DescriptorTrust.resolve(childType, Rule.class, RULE_PACKAGE);
-        boolean builtIn = IndicatorSerialization.isBuiltInIndicator(childType)
-                || (loadable != null && loadable.getName().startsWith(DescriptorTrust.CORE_PACKAGE_PREFIX));
-        Class<? extends Rule> namedRule = builtIn ? null : registeredNamedRule(childType);
-        if (namedRule != null) {
-            return paramType.isAssignableFrom(namedRule);
-        }
-        if (!builtIn) {
-            if (loadable != null && paramType.isAssignableFrom(loadable)) {
-                return true;
-            }
-            boolean resolved = loadable != null;
-            for (Class<?> kind : List.of(Indicator.class, Rule.class)) {
-                Class<?> plugin = RegisteredTypeResolvers.resolve(childType, kind);
-                if (plugin != null && !plugin.getName().startsWith(DescriptorTrust.CORE_PACKAGE_PREFIX)) {
-                    if (paramType.isAssignableFrom(plugin)) {
-                        return true;
-                    }
-                    resolved = true;
+        if (!IndicatorSerialization.isBuiltInIndicator(childType)) {
+            ResolvedType<Rule> rule = findRuleType(childType);
+            if (rule == null) {
+                Class<? extends Indicator> indicator = RegisteredTypeResolvers.resolve(childType, Indicator.class);
+                if (indicator != null) {
+                    return paramType.isAssignableFrom(indicator);
                 }
-            }
-            if (resolved) {
-                return false;
+            } else if (rule.origin() != Origin.CLASS_LOOKUP || !DescriptorTrust.isCore(rule.type())) {
+                return paramType.isAssignableFrom(rule.type());
             }
         }
 

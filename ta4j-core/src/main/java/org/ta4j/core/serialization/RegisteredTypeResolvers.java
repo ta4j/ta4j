@@ -3,28 +3,34 @@
  */
 package org.ta4j.core.serialization;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.concurrent.CopyOnWriteArrayList;
 
 final class RegisteredTypeResolvers {
 
-    private static final List<Registration> REGISTRATIONS = new CopyOnWriteArrayList<>();
+    private static volatile List<Registration> newestFirst = List.of();
 
     private RegisteredTypeResolvers() {
     }
 
     static synchronized void register(Object owner, TypeResolver resolver) {
-        REGISTRATIONS.add(
+        List<Registration> updated = new ArrayList<>(newestFirst.size() + 1);
+        updated.add(
                 new Registration(Objects.requireNonNull(owner, "owner"), Objects.requireNonNull(resolver, "resolver")));
+        updated.addAll(newestFirst);
+        newestFirst = List.copyOf(updated);
     }
 
     static synchronized int unregisterAll(Object owner) {
         Objects.requireNonNull(owner, "owner");
-        int before = REGISTRATIONS.size();
-        REGISTRATIONS.removeIf(registration -> owner.equals(registration.owner()));
-        return before - REGISTRATIONS.size();
+        List<Registration> kept = newestFirst.stream()
+                .filter(registration -> !owner.equals(registration.owner()))
+                .toList();
+        int removed = newestFirst.size() - kept.size();
+        newestFirst = kept;
+        return removed;
     }
 
     /**
@@ -33,19 +39,53 @@ final class RegisteredTypeResolvers {
      *         reach resolvers, so a resolver cannot alias a built-in type
      */
     static <T> Class<? extends T> resolve(String typeName, Class<T> expectedType) {
-        if (typeName == null || typeName.indexOf('.') < 0 || typeName.startsWith(DescriptorTrust.CORE_PACKAGE_PREFIX)) {
+        if (!isResolvableName(typeName)) {
             return null;
         }
-        List<Registration> snapshot = List.copyOf(REGISTRATIONS);
-        for (int i = snapshot.size() - 1; i >= 0; i--) {
-            Optional<Class<?>> resolved = snapshot.get(i).resolver().resolve(typeName);
-            if (resolved != null && resolved.isPresent() && expectedType.isAssignableFrom(resolved.get())) {
-                return resolved.get().asSubclass(expectedType);
+        for (Registration registration : newestFirst) {
+            Class<?> resolved = registration.resolve(typeName);
+            if (resolved != null && expectedType.isAssignableFrom(resolved)) {
+                return resolved.asSubclass(expectedType);
             }
         }
         return null;
     }
 
+    /**
+     * @return whether any registered resolver, not only the newest, resolves
+     *         {@code type}'s binary name to {@code type} itself
+     */
+    static boolean anyResolvesTo(Class<?> type) {
+        String typeName = type.getName();
+        if (!isResolvableName(typeName)) {
+            return false;
+        }
+        for (Registration registration : newestFirst) {
+            if (registration.resolve(typeName) == type) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isResolvableName(String typeName) {
+        return typeName != null && typeName.indexOf('.') >= 0
+                && !typeName.startsWith(DescriptorTrust.CORE_PACKAGE_PREFIX);
+    }
+
     private record Registration(Object owner, TypeResolver resolver) {
+
+        Class<?> resolve(String typeName) {
+            Optional<Class<?>> resolved;
+            try {
+                resolved = resolver.resolve(typeName);
+            } catch (LinkageError ex) {
+                throw new IllegalStateException("Registered TypeResolver failed to load " + typeName, ex);
+            }
+            if (resolved == null || resolved.isEmpty() || !resolved.get().getName().equals(typeName)) {
+                return null;
+            }
+            return resolved.get();
+        }
     }
 }

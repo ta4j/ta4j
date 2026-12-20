@@ -12,7 +12,8 @@ import java.util.Collection;
  * Declare an implementation in
  * {@code META-INF/services/org.ta4j.core.strategy.named.NamedStrategyProvider}
  * and register its strategies with
- * {@link NamedStrategy#registerProviders(Object, ClassLoader)}. Returning class
+ * {@link NamedStrategy#registerProviders(Object, ClassLoader)} or
+ * {@link org.ta4j.core.serialization.PluginRegistration}. Returning class
  * literals does not initialize the strategy classes.
  *
  * @since 0.31.2

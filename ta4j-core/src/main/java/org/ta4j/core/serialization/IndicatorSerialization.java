@@ -295,8 +295,10 @@ public final class IndicatorSerialization {
 
     /**
      * Symmetric gate: fails on write when the read side could never resolve the
-     * type back to the same class. Built-ins are written by simple name; other
-     * indicators by binary name when a registered {@link TypeResolver} resolves it.
+     * type. Built-ins are written by simple name; other indicators by binary name
+     * when a registered {@link TypeResolver} resolves it, including a version a
+     * newer registration shadows: like a rule, strategy or named strategy of that
+     * version, it reads back as the newest registration of the name.
      */
     private static String describedType(Class<?> indicatorClass) {
         String simpleName = indicatorClass.getSimpleName();
@@ -305,8 +307,7 @@ public final class IndicatorSerialization {
             return simpleName;
         }
         String binaryName = indicatorClass.getName();
-        if (resolveIndicatorClass(binaryName) == null
-                && indicatorClass.equals(RegisteredTypeResolvers.resolve(binaryName, Indicator.class))) {
+        if (resolveIndicatorClass(binaryName) == null && RegisteredTypeResolvers.anyResolvesTo(indicatorClass)) {
             return binaryName;
         }
         if (builtIn != null) {

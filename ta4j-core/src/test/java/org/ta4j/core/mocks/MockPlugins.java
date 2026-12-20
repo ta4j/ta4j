@@ -23,6 +23,7 @@ import org.ta4j.core.Indicator;
 import org.ta4j.core.Rule;
 import org.ta4j.core.indicators.helpers.ClosePriceIndicator;
 import org.ta4j.core.rules.named.NamedRule;
+import org.ta4j.core.rules.named.NamedRuleProvider;
 import org.ta4j.core.serialization.TypeResolver;
 import org.ta4j.core.strategy.named.NamedStrategy;
 import org.ta4j.core.strategy.named.NamedStrategyProvider;
@@ -53,6 +54,19 @@ public final class MockPlugins {
 
     public static Path firstVersionClasses() {
         return Loaders.ROOT.resolve("v1/classes");
+    }
+
+    /**
+     * @return a new loader over the first version's classes that nothing else
+     *         references, so tests can check that it becomes unreachable
+     */
+    public static URLClassLoader newFirstVersionLoader() {
+        try {
+            return new URLClassLoader(new URL[] { firstVersionClasses().toUri().toURL() },
+                    MockPlugins.class.getClassLoader());
+        } catch (IOException ex) {
+            throw new UncheckedIOException(ex);
+        }
     }
 
     public static Path newRoot(String name) {
@@ -343,6 +357,21 @@ public final class MockPlugins {
                     }
                 }
                 """);
+        sources.put(PACKAGE + ".PluginRules", """
+                package acme.plugin;
+
+                import java.util.Collection;
+                import java.util.List;
+                import org.ta4j.core.rules.named.NamedRule;
+                import org.ta4j.core.rules.named.NamedRuleProvider;
+
+                public class PluginRules implements NamedRuleProvider {
+                    @Override
+                    public Collection<Class<? extends NamedRule>> namedRules() {
+                        return List.of(PluginNamedRule.class);
+                    }
+                }
+                """);
         sources.put("ClosePriceIndicator", """
                 import org.ta4j.core.BarSeries;
                 import org.ta4j.core.indicators.CachedIndicator;
@@ -364,7 +393,11 @@ public final class MockPlugins {
                     }
                 }
                 """);
-        return compile(root, sources, PACKAGE + ".PluginStrategies", MockPlugins.class.getClassLoader(), "");
+        URLClassLoader loader = compile(root, sources, PACKAGE + ".PluginStrategies",
+                MockPlugins.class.getClassLoader(), "");
+        Files.writeString(root.resolve("classes/META-INF/services/" + NamedRuleProvider.class.getName()),
+                PACKAGE + ".PluginRules\n");
+        return loader;
     }
 
     /**

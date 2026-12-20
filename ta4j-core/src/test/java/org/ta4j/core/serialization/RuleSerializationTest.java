@@ -1393,7 +1393,7 @@ public class RuleSerializationTest {
         NamedRule.registerImplementation(MockPlugins.FIRST_OWNER, registered);
         TypeResolver.register(MockPlugins.SECOND_OWNER, TypeResolver.definedBy(MockPlugins.secondVersion()));
 
-        assertSame(registered, RuleSerialization.resolveRuleType(MockPlugins.PACKAGE + ".PluginNamedRule"));
+        assertSame(registered, RuleSerialization.resolveRuleType(MockPlugins.PACKAGE + ".PluginNamedRule").type());
     }
 
     @Test

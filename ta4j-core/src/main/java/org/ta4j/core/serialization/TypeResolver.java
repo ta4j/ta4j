@@ -25,12 +25,10 @@ import java.util.Optional;
  * untrusted descriptors, like a registered {@code NamedRule}; untrusted
  * reconstruction still only uses public constructors. A resolver must not
  * initialize the classes it returns; {@link #definedBy(ClassLoader)} does not.
- *
- * <pre>{@code
- * TypeResolver.register(pluginId, TypeResolver.definedBy(pluginLoader));
- * // ... later, when unloading the plugin
- * TypeResolver.unregisterAll(pluginId);
- * }</pre>
+ * <p>
+ * To load and unload a whole plugin, use {@link PluginRegistration}, which
+ * registers {@link #definedBy(ClassLoader)} together with the plugin's named
+ * strategies and rules.
  *
  * @since 0.31.2
  */
@@ -40,7 +38,8 @@ public interface TypeResolver {
     /**
      * @param typeName descriptor type name
      * @return the class named {@code typeName}, without running its initializer, or
-     *         empty when this resolver does not know it
+     *         empty when this resolver does not know it; a class with another name
+     *         is ignored
      * @since 0.31.2
      */
     Optional<Class<?>> resolve(String typeName);
@@ -48,6 +47,9 @@ public interface TypeResolver {
     /**
      * Returns a resolver for the classes {@code loader} itself defines. Classes
      * that {@code loader} would only delegate to a parent loader are not resolved.
+     * A class the loader finds but cannot define, for example because a dependency
+     * is missing, fails with its {@link LinkageError} instead of resolving to
+     * nothing.
      *
      * @param loader class loader, typically a plugin's
      * @return a resolver that loads classes without initializing them
@@ -59,7 +61,7 @@ public interface TypeResolver {
             try {
                 Class<?> type = Class.forName(typeName, false, loader);
                 return type.getClassLoader() == loader ? Optional.of(type) : Optional.empty();
-            } catch (ClassNotFoundException | LinkageError ex) {
+            } catch (ClassNotFoundException ex) {
                 return Optional.empty();
             }
         };

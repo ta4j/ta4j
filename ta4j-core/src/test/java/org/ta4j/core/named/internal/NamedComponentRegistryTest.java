@@ -25,6 +25,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.ta4j.core.named.conflict.ConflictingStrategies;
 import org.ta4j.core.strategy.named.NamedStrategy;
+import org.ta4j.core.strategy.named.NamedStrategyFixture;
 
 class NamedComponentRegistryTest {
 
@@ -177,6 +178,28 @@ class NamedComponentRegistryTest {
                 () -> registry.registerImplementation(ConflictingStrategies.Second.ConflictingStrategy.class));
         assertTrue(registry.unregisterImplementation(ConflictingStrategies.First.ConflictingStrategy.class));
         assertFalse(registry.lookup("ConflictingStrategy").isPresent());
+    }
+
+    @Test
+    public void ownedRegistrationTakesOverAnUnownedRegistrationOfTheSameClass() {
+        NamedComponentRegistry<NamedStrategy> registry = newRegistry();
+        registry.registerImplementation(ConflictingStrategies.First.ConflictingStrategy.class);
+        registry.registerImplementations("plugin", List.of(ConflictingStrategies.First.ConflictingStrategy.class));
+
+        assertEquals(1, registry.unregisterAll("plugin"));
+        assertFalse(registry.lookup("ConflictingStrategy").isPresent());
+        registry.registerImplementation(ConflictingStrategies.First.ConflictingStrategy.class);
+        assertFalse(registry.lookup("ConflictingStrategy").isPresent());
+    }
+
+    @Test
+    public void ownedRegistrationLeavesScannedClassesRegistered() {
+        NamedComponentRegistry<NamedStrategy> registry = newRegistry();
+        registry.initializeRegistry("org.ta4j.core.strategy.named");
+        registry.registerImplementations("plugin", List.of(NamedStrategyFixture.class));
+
+        registry.unregisterAll("plugin");
+        assertEquals(NamedStrategyFixture.class, registry.requireRegistered("NamedStrategyFixture"));
     }
 
     private static NamedComponentRegistry<NamedStrategy> newRegistry() {

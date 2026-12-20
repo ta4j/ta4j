@@ -541,6 +541,18 @@ public class IndicatorSerializationTest {
     }
 
     @Test
+    void shadowedVersionSerializesAndReadsBackAsTheNewest() throws Exception {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3, 4, 5).build();
+        TypeResolver.register(MockPlugins.FIRST_OWNER, TypeResolver.definedBy(MockPlugins.firstVersion()));
+        TypeResolver.register(MockPlugins.SECOND_OWNER, TypeResolver.definedBy(MockPlugins.secondVersion()));
+        Indicator<?> draining = MockPlugins.newPluginIndicator(MockPlugins.firstVersion(), series);
+
+        Indicator<?> restored = IndicatorSerialization.fromJson(series, IndicatorSerialization.toJson(draining));
+
+        assertSame(MockPlugins.secondVersion().loadClass(MockPlugins.INDICATOR), restored.getClass());
+    }
+
+    @Test
     void untrustedDescriptorsOnlyUsePublicConstructorsOfResolvedIndicators() throws Exception {
         BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3, 4, 5).build();
         TypeResolver.register(MockPlugins.FIRST_OWNER, TypeResolver.definedBy(MockPlugins.firstVersion()));

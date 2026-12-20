@@ -27,10 +27,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.ServiceLoader;
 import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
@@ -76,7 +78,9 @@ import java.util.stream.Stream;
  * simple name another owner registered, so two versions can coexist while one
  * drains; lookups return the most recent registration. It never shadows a
  * registration without an owner (built-in, scanned, or explicitly registered
- * classes).
+ * classes). An owner registering a class that is already registered without an
+ * owner, other than by a package scan, takes that registration over, so
+ * unregistering the owner removes it too.
  * </p>
  *
  * @param <T> named component base type owned by this registry
@@ -95,6 +99,7 @@ public final class NamedComponentRegistry<T> {
     private final Map<String, List<Registration<T>>> registry = new ConcurrentHashMap<>();
     private final Set<String> scannedPackages = ConcurrentHashMap.newKeySet();
     private final Set<Class<?>> ownedTypes = Collections.newSetFromMap(new WeakHashMap<>());
+    private final Set<Class<?>> scannedTypes = Collections.newSetFromMap(new WeakHashMap<>());
     private final AtomicBoolean defaultPackagesInitialized = new AtomicBoolean();
     private final Object initializationLock = new Object();
 
@@ -161,9 +166,10 @@ public final class NamedComponentRegistry<T> {
     }
 
     /**
-     * Registers named component implementations on behalf of {@code owner}, all or
-     * nothing. The default packages are scanned first so an owner cannot claim a
-     * built-in name.
+     * Registers named component implementations on behalf of {@code owner}; on
+     * failure nothing is registered. The default packages are scanned first so an
+     * owner cannot claim a built-in name. A listed class already registered without
+     * an owner, other than by a package scan, is taken over by {@code owner}.
      *
      * @param owner token later passed to {@link #unregisterAll(Object)}, compared
      *              with {@link Object#equals(Object)}
@@ -188,12 +194,20 @@ public final class NamedComponentRegistry<T> {
                 List<Registration<T>> entries = pending.computeIfAbsent(key,
                         k -> new ArrayList<>(registry.getOrDefault(k, List.of())));
                 boolean alreadyOwned = false;
+                Registration<T> adopted = null;
                 for (Registration<T> entry : entries) {
-                    if (entry.type() == type && owner.equals(entry.owner())) {
+                    if (entry.type() != type) {
+                        if (entry.owner() == null || owner.equals(entry.owner())) {
+                            throw conflict(key, entry.type());
+                        }
+                    } else if (owner.equals(entry.owner())) {
                         alreadyOwned = true;
-                    } else if (entry.type() != type && (entry.owner() == null || owner.equals(entry.owner()))) {
-                        throw conflict(key, entry.type());
+                    } else if (entry.owner() == null && !scannedTypes.contains(type)) {
+                        adopted = entry;
                     }
+                }
+                if (adopted != null) {
+                    entries.remove(adopted);
                 }
                 if (!alreadyOwned) {
                     entries.add(new Registration<>(type, owner));
@@ -202,6 +216,47 @@ public final class NamedComponentRegistry<T> {
             pending.forEach((key, entries) -> registry.put(key, List.copyOf(entries)));
             ownedTypes.addAll(types);
         }
+    }
+
+    /**
+     * Registers, on behalf of {@code owner}, the types listed by every
+     * {@code providerType} service that {@code loader} itself defines. Providers
+     * visible only through a parent loader are ignored, and every listed type must
+     * be defined by {@code loader} too.
+     *
+     * @param owner        token later passed to {@link #unregisterAll(Object)}
+     * @param loader       class loader whose providers are used
+     * @param providerType service interface
+     * @param listedTypes  extracts the listed types from a provider
+     * @param <P>          service interface type
+     * @return the registered types, in provider order
+     * @throws IllegalArgumentException            when a listed type is defined by
+     *                                             another loader or cannot form a
+     *                                             valid compact label
+     * @throws IllegalStateException               when a simple name conflicts, as
+     *                                             for
+     *                                             {@link #registerImplementations(Object, Collection)}
+     * @throws java.util.ServiceConfigurationError when a provider cannot be loaded
+     *                                             or instantiated
+     * @since 0.31.2
+     */
+    public <P> List<Class<? extends T>> registerProviders(Object owner, ClassLoader loader, Class<P> providerType,
+            Function<? super P, ? extends Collection<Class<? extends T>>> listedTypes) {
+        Objects.requireNonNull(owner, "owner");
+        Objects.requireNonNull(loader, "loader");
+        List<Class<? extends T>> types = ServiceLoader.load(providerType, loader)
+                .stream()
+                .filter(provider -> provider.type().getClassLoader() == loader)
+                .flatMap(provider -> List.copyOf(listedTypes.apply(provider.get())).stream())
+                .toList();
+        for (Class<? extends T> type : types) {
+            if (type.getClassLoader() != loader) {
+                throw new IllegalArgumentException("Provider " + componentNoun + " " + type.getName()
+                        + " is not defined by the given class loader");
+            }
+        }
+        registerImplementations(owner, types);
+        return types;
     }
 
     /**
@@ -465,6 +520,7 @@ public final class NamedComponentRegistry<T> {
                         }
                     }
                     discovered.forEach(this::addUnowned);
+                    scannedTypes.addAll(discovered.values());
                 } catch (RuntimeException ex) {
                     scannedPackages.remove(normalized);
                     throw ex;
