@@ -73,7 +73,7 @@ public final class PluginRegistration implements AutoCloseable {
      * @since 0.31.2
      */
     public List<Class<? extends NamedStrategy>> namedStrategies() {
-        return namedStrategies;
+        return List.copyOf(namedStrategies);
     }
 
     /**
@@ -81,7 +81,7 @@ public final class PluginRegistration implements AutoCloseable {
      * @since 0.31.2
      */
     public List<Class<? extends NamedRule>> namedRules() {
-        return namedRules;
+        return List.copyOf(namedRules);
     }
 
     /**
