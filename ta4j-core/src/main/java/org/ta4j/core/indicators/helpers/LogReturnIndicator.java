@@ -10,6 +10,7 @@ import org.ta4j.core.Indicator;
 import org.ta4j.core.criteria.ReturnRepresentation;
 import org.ta4j.core.indicators.CachedIndicator;
 import org.ta4j.core.indicators.ReturnIndicator;
+import org.ta4j.core.num.DoubleNum;
 import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.Num;
 
@@ -105,22 +106,37 @@ public final class LogReturnIndicator extends CachedIndicator<Num> implements Re
         if (!Num.isFinite(current) || !Num.isFinite(previous) || !current.isPositive() || !previous.isPositive()) {
             return NaN.NaN;
         }
-        Num result = current.dividedBy(previous).log();
-        if (!Num.isFinite(result)) {
-            // The ratio can overflow to infinity or underflow to zero even though
-            // both prices and their logarithms are finite; log(c) - log(p) stays
-            // representable there.
-            Num currentLog = current.log();
-            Num previousLog = previous.log();
-            if (!Num.isFinite(currentLog) || !Num.isFinite(previousLog)) {
-                return NaN.NaN;
-            }
-            result = currentLog.minus(previousLog);
-            if (!Num.isFinite(result)) {
-                return NaN.NaN;
-            }
+        Num ratio = current.dividedBy(previous);
+        // A ratio rounds near one: the whole return can sit below the context
+        // resolution around one, so a ratio that rounds to one answers log(one) =
+        // zero and loses it. The difference of the prices keeps the return, and
+        // the stable log conversion of that difference carries it (#1792).
+        if (ratio.isEqual(current.getNumFactory().one())) {
+            return ReturnRepresentation.LOG
+                    .toRepresentationFromRateOfReturn(current.minus(previous).dividedBy(previous));
+        }
+        Num result = ratio.log();
+        if (!Num.isFinite(result) || isZeroOrSubnormal(ratio)) {
+            // The ratio can overflow to infinity, underflow to a subnormal whose
+            // digits are gone, or underflow to zero even though both prices and
+            // their logarithms are finite; log(c) - log(p) stays representable
+            // there.
+            return current.log().minus(previous.log());
         }
         return result;
+    }
+
+    /**
+     * Returns whether the ratio underflowed to a double that no longer carries the
+     * return: a subnormal has lost digits, and zero has lost everything, although
+     * both price logarithms stay representable.
+     */
+    private static boolean isZeroOrSubnormal(Num ratio) {
+        if (!(ratio instanceof DoubleNum doubleRatio)) {
+            return false;
+        }
+        double value = doubleRatio.doubleValue();
+        return value == 0d || Math.abs(value) < Double.MIN_NORMAL;
     }
 
     /**

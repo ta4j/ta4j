@@ -97,6 +97,12 @@ public enum ReturnRepresentation {
 
     private static final Logger log = LoggerFactory.getLogger(ReturnRepresentation.class);
 
+    /**
+     * Extra digits the exponential carries so a small log return survives the
+     * subtraction of the base.
+     */
+    private static final int EXP1_GUARD_DIGITS = 4;
+
     private final boolean includesBase;
 
     ReturnRepresentation(boolean includesBase) {
@@ -188,7 +194,7 @@ public enum ReturnRepresentation {
         if (includesBase) {
             return toTotalReturnFromLogReturn(logReturn);
         }
-        var rateOfReturn = rateOfReturnFromLog(logReturn);
+        Num rateOfReturn = rateOfReturnFromLog(logReturn);
         if (this == PERCENTAGE) {
             return rateOfReturn.multipliedBy(rateOfReturn.getNumFactory().numOf(100));
         }
@@ -267,12 +273,6 @@ public enum ReturnRepresentation {
         }
         return rateOfReturn.plus(rateOfReturn.getNumFactory().one()).log();
     }
-
-    /**
-     * Extra digits the exponential carries so a small log return survives the
-     * subtraction of the base.
-     */
-    private static final int EXP1_GUARD_DIGITS = 4;
 
     /**
      * Computes {@code exp(logReturn) - 1} without rounding the exponential to the
