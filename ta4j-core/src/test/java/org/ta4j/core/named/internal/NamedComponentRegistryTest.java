@@ -15,6 +15,7 @@ import java.net.URI;
 import java.net.URL;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.List;
@@ -210,6 +211,19 @@ class NamedComponentRegistryTest {
 
         registry.unregisterAll("plugin");
         assertEquals(NamedStrategyFixture.class, registry.requireRegistered("NamedStrategyFixture"));
+    }
+
+    @Test
+    public void failedAtomicActionClearsRegistriesCreatedDuringIt() {
+        List<NamedComponentRegistry<NamedStrategy>> created = new ArrayList<>();
+        assertThrows(IllegalStateException.class, () -> NamedComponentRegistry.atomically(() -> {
+            NamedComponentRegistry<NamedStrategy> registry = newRegistry();
+            registry.registerImplementation(NamedStrategyFixture.class);
+            created.add(registry);
+            throw new IllegalStateException("rejected");
+        }));
+
+        assertTrue(created.getFirst().lookup("NamedStrategyFixture").isEmpty());
     }
 
     private static NamedComponentRegistry<NamedStrategy> newRegistry() {

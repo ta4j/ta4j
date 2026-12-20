@@ -135,24 +135,16 @@ public final class NamedComponentRegistry<T> {
     /**
      * Runs {@code action} while no other thread can change any registry, and
      * restores every registry to its prior state when {@code action} throws,
-     * including registrations made by classes initialized during the action.
+     * including registrations made by classes initialized during the action and
+     * registries created by it.
      *
-     * @param facades classes whose registries must exist before the action starts,
-     *                for example {@code NamedStrategy.class}
-     * @param action  the registrations to make
-     * @param <R>     result type
+     * @param action the registrations to make
+     * @param <R>    result type
      * @return the action's result
      * @since 0.31.2
      */
-    public static <R> R atomically(Collection<Class<?>> facades, Supplier<R> action) {
+    public static <R> R atomically(Supplier<R> action) {
         Objects.requireNonNull(action, "action");
-        for (Class<?> facade : facades) {
-            try {
-                Class.forName(facade.getName(), true, facade.getClassLoader());
-            } catch (ClassNotFoundException ex) {
-                throw new IllegalStateException(ex);
-            }
-        }
         List<NamedComponentRegistry<?>> registries;
         synchronized (INSTANCES) {
             registries = List.copyOf(INSTANCES);
@@ -164,9 +156,23 @@ public final class NamedComponentRegistry<T> {
                 return action.get();
             } catch (RuntimeException | Error ex) {
                 restores.forEach(Runnable::run);
+                List<NamedComponentRegistry<?>> created;
+                synchronized (INSTANCES) {
+                    created = new ArrayList<>(INSTANCES);
+                }
+                created.removeAll(registries);
+                created.forEach(NamedComponentRegistry::clear);
                 throw ex;
             }
         }
+    }
+
+    private void clear() {
+        registry.clear();
+        scannedPackages.clear();
+        ownedTypes.clear();
+        scannedTypes.clear();
+        defaultPackagesInitialized.set(false);
     }
 
     private Runnable snapshot() {
@@ -304,7 +310,7 @@ public final class NamedComponentRegistry<T> {
             Function<? super P, ? extends Collection<Class<? extends T>>> listedTypes) {
         Objects.requireNonNull(owner, "owner");
         Objects.requireNonNull(loader, "loader");
-        return atomically(List.of(), () -> {
+        return atomically(() -> {
             List<Class<? extends T>> types = ServiceLoader.load(providerType, loader)
                     .stream()
                     .filter(provider -> provider.type().getClassLoader() == loader)

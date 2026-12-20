@@ -39,8 +39,8 @@ public final class PluginRegistration implements AutoCloseable {
     private final List<Class<? extends NamedRule>> namedRules;
 
     private PluginRegistration(ClassLoader loader) {
-        Registered registered = NamedComponentRegistry.atomically(List.of(NamedStrategy.class, NamedRule.class),
-                () -> new Registered(NamedStrategy.registerProviders(this, loader),
+        Registered registered = NamedComponentRegistry
+                .atomically(() -> new Registered(NamedStrategy.registerProviders(this, loader),
                         NamedRule.registerProviders(this, loader)));
         namedStrategies = registered.strategies();
         namedRules = registered.rules();
