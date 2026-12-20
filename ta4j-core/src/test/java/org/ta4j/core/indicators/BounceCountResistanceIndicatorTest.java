@@ -8,10 +8,13 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.within;
 import static org.ta4j.core.num.NaN.NaN;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.Random;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
+import org.ta4j.core.Bar;
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.Indicator;
 import org.ta4j.core.indicators.supportresistance.BounceCountResistanceIndicator;
@@ -224,7 +227,21 @@ public class BounceCountResistanceIndicatorTest extends AbstractIndicatorTest<Bo
         var indicator = new BounceCountResistanceIndicator(flaky, numOf(0.5));
         var clean = new BounceCountResistanceIndicator(close, numOf(0.5));
 
-        assertThat(indicator.getValue(150).isNaN()).as("transient value is not a result").isTrue();
+        // like the windowed mode, the calculation that read the transient value returns
+        // what it counted, with bar 120 skipped
+        CachedIndicator<Num> gap = new CachedIndicator<>(series) {
+            @Override
+            protected Num calculate(int index) {
+                return index == 120 ? NaN : close.getValue(index);
+            }
+
+            @Override
+            public int getCountOfUnstableBars() {
+                return 0;
+            }
+        };
+        assertThat(indicator.getValue(150))
+                .isEqualByComparingTo(new BounceCountResistanceIndicator(gap, numOf(0.5)).getValue(150));
         assertThat(indicator.getValue(199)).isEqualByComparingTo(clean.getValue(199));
         assertThat(indicator.getValue(150)).isEqualByComparingTo(clean.getValue(150));
     }
@@ -260,6 +277,99 @@ public class BounceCountResistanceIndicatorTest extends AbstractIndicatorTest<Bo
     }
 
     /**
+     * The still-forming last bar is never committed to the tally: a custom bar that
+     * changes in place without publishing the change while it is last must not
+     * leave its former close in later values.
+     */
+    @Test
+    public void fullHistoryDoesNotCommitTheStillFormingLastBar() {
+        BarSeries series = buildSeries();
+        double[] closes = { 5.0, 6.0, 5.0, 7.0 };
+        UnpublishedBar[] bars = new UnpublishedBar[closes.length];
+        for (int i = 0; i < closes.length; i++) {
+            bars[i] = new UnpublishedBar(i, numOf(closes[i]));
+            series.addBar(bars[i]);
+        }
+        var indicator = new BounceCountResistanceIndicator(series, numOf(0));
+        indicator.getValue(3);
+
+        bars[3].addPrice(numOf(4));
+        series.addBar(new UnpublishedBar(4, numOf(3)));
+
+        assertThat(indicator.getValue(4)).isEqualByComparingTo(numOf(6));
+        assertThat(indicator.getValue(4))
+                .isEqualByComparingTo(new BounceCountResistanceIndicator(series, numOf(0)).getValue(4));
+    }
+
+    /**
+     * A change of a dependency on another series invalidates cached values without
+     * a change of the indicator's own series; the tally must not continue from the
+     * former values.
+     */
+    @Test
+    public void fullHistoryRecountsAfterAChangeOfAnotherSeries() {
+        BarSeries own = buildSeries(0, 0, 0, 0, 0, 0, 0, 0);
+        BarSeries other = buildSeries(5.0, 6.0, 5.0, 6.0, 5.0, 7.0, 5.0, 6.0);
+        ClosePriceIndicator ownClose = new ClosePriceIndicator(own);
+        ClosePriceIndicator otherClose = new ClosePriceIndicator(other);
+        CachedIndicator<Num> sum = new CachedIndicator<>(own, otherClose) {
+            @Override
+            protected Num calculate(int index) {
+                return ownClose.getValue(index).plus(otherClose.getValue(index));
+            }
+
+            @Override
+            public int getCountOfUnstableBars() {
+                return 0;
+            }
+        };
+        var indicator = new BounceCountResistanceIndicator(sum, numOf(0));
+        for (int i = 0; i <= 5; i++) {
+            indicator.getValue(i);
+        }
+
+        // the bounce at bar 3 moves from 6 to 7
+        other.getBar(3).addPrice(numOf(7));
+
+        assertThat(indicator.getValue(6)).isEqualByComparingTo(numOf(7));
+        assertThat(indicator.getBounceIndex(6)).isEqualTo(5);
+    }
+
+    /**
+     * Guards the cost: an ascending walk reads every source value once.
+     */
+    @Test
+    public void fullHistoryWalkReadsEachSourceValueOnce() {
+        BarSeries series = buildSeries(randomWalk(500));
+        ClosePriceIndicator close = new ClosePriceIndicator(series);
+        AtomicInteger reads = new AtomicInteger();
+        Indicator<Num> counting = new Indicator<>() {
+            @Override
+            public Num getValue(int index) {
+                reads.incrementAndGet();
+                return close.getValue(index);
+            }
+
+            @Override
+            public int getCountOfUnstableBars() {
+                return 0;
+            }
+
+            @Override
+            public BarSeries getBarSeries() {
+                return series;
+            }
+        };
+        var indicator = new BounceCountResistanceIndicator(counting, numOf(0.5));
+
+        for (int i = series.getBeginIndex(); i <= series.getEndIndex(); i++) {
+            indicator.getValue(i);
+        }
+
+        assertThat(reads.get()).isEqualTo(series.getBarCount());
+    }
+
+    /**
      * Builds series.
      */
     private BarSeries buildSeries(double... closes) {
@@ -290,6 +400,81 @@ public class BounceCountResistanceIndicatorTest extends AbstractIndicatorTest<Bo
 
     private BounceCountResistanceIndicator freshCount(BarSeries series) {
         return new BounceCountResistanceIndicator(series, numOf(0.5));
+    }
+
+    /**
+     * A bar whose close changes in place without notifying its series.
+     */
+    private static final class UnpublishedBar implements Bar {
+
+        private static final long serialVersionUID = 1L;
+        private final Instant begin;
+        private Num close;
+
+        private UnpublishedBar(int day, Num close) {
+            this.begin = Instant.EPOCH.plus(Duration.ofDays(day));
+            this.close = close;
+        }
+
+        @Override
+        public Duration getTimePeriod() {
+            return Duration.ofDays(1);
+        }
+
+        @Override
+        public Instant getBeginTime() {
+            return begin;
+        }
+
+        @Override
+        public Instant getEndTime() {
+            return begin.plus(getTimePeriod());
+        }
+
+        @Override
+        public Num getOpenPrice() {
+            return close;
+        }
+
+        @Override
+        public Num getHighPrice() {
+            return close;
+        }
+
+        @Override
+        public Num getLowPrice() {
+            return close;
+        }
+
+        @Override
+        public Num getClosePrice() {
+            return close;
+        }
+
+        @Override
+        public Num getVolume() {
+            return close.getNumFactory().one();
+        }
+
+        @Override
+        public Num getAmount() {
+            return close;
+        }
+
+        @Override
+        public long getTrades() {
+            return 0;
+        }
+
+        @Override
+        public void addTrade(Num tradeVolume, Num tradePrice) {
+            close = tradePrice;
+        }
+
+        @Override
+        public void addPrice(Num price) {
+            close = price;
+        }
     }
 
     /**
