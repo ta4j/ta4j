@@ -531,7 +531,7 @@ class ElliottSwingIndicatorTest {
     }
 
     @Test
-    void historyChangedDuringTheCalculationIsTransient() {
+    void historyChangedDuringTheCalculationIsRetried() {
         BarSeries series = new MockBarSeriesBuilder().withData(5, 9, 4, 3, 8, 12, 6, 2, 7, 11).build();
         MutatingPriceIndicator price = new MutatingPriceIndicator(new ClosePriceIndicator(series));
         // detection reads no prices, so only the pivot prices see the change
@@ -544,10 +544,93 @@ class ElliottSwingIndicatorTest {
         // reading the price of the new pivot at 7 gives the consumed bar 1 a new high
         price.mutateOnRead(7, 1, 20);
 
-        assertThat(indicator.getValue(7)).isEmpty();
-        assertThat(indicator.getValue(7)).isNotEmpty()
+        List<ElliottSwing> swings = indicator.getValue(7);
+        assertThat(swings).isNotEmpty()
                 .isEqualTo(new ElliottSwingIndicator(highs, lows, ElliottDegree.MINOR).getValue(7));
-        assertThat(indicator.getValue(7).get(0).toPrice()).isEqualByComparingTo(series.numFactory().numOf(20));
+        assertThat(swings.get(0).toPrice()).isEqualByComparingTo(series.numFactory().numOf(20));
+    }
+
+    @Test
+    void skippedReadAfterADroppedConsumedPointMergesAgain() {
+        BarSeries series = new MockBarSeriesBuilder().withData(5, 9, 4, 12, 3, 8, 2, 14, 10, 11, 12, 13).build();
+        ClosePriceIndicator price = new ClosePriceIndicator(series);
+        // at 8 the detector reports the high at 3 again (drops 5 and 7); at 9 it
+        // reports 7 again
+        DetectedSwingIndicator highs = new DetectedSwingIndicator(price, -1, 1, 1, 3, 3, 5, 5, 7, 3, 7, 7, 7);
+        DetectedSwingIndicator lows = new DetectedSwingIndicator(price, 0, 0, 2, 2, 4, 4, 6, 6, 6, 6, 6, 6);
+        ElliottSwingIndicator indicator = new ElliottSwingIndicator(highs, lows, ElliottDegree.MINOR);
+        indicator.getValue(7);
+
+        // index 8 skipped
+        assertThat(indicator.getValue(9))
+                .isEqualTo(new ElliottSwingIndicator(highs, lows, ElliottDegree.MINOR).getValue(9));
+    }
+
+    @Test
+    void barsAppendedWhileAFoldIsKeptContinueCorrectly() {
+        BarSeries series = randomSeries(new Random(11), 300);
+        ElliottSwingIndicator indicator = new ElliottSwingIndicator(series, 2, ElliottDegree.MINOR);
+        Random random = new Random(12);
+        for (int index = 0; index < 200; index++) {
+            assertThat(indicator.getValue(index)).as("index %s", index).isEqualTo(complete(indicator).getValue(index));
+        }
+        double price = series.getLastBar().getClosePrice().doubleValue();
+        for (int bar = 0; bar < 100; bar++) {
+            price = addRandomBar(series, random, price);
+        }
+        for (int index = 200; index <= series.getEndIndex(); index++) {
+            assertThat(indicator.getValue(index)).as("index %s", index).isEqualTo(complete(indicator).getValue(index));
+        }
+    }
+
+    @Test
+    void repeatedAppendsOnAFullSeriesMatchCompleteMerges() {
+        BarSeries series = randomSeries(new Random(21), 120);
+        series.setMaximumBarCount(120);
+        ElliottSwingIndicator indicator = new ElliottSwingIndicator(series, 2, ElliottDegree.MINOR);
+        Random random = new Random(22);
+        double price = series.getLastBar().getClosePrice().doubleValue();
+        for (int round = 0; round < 60; round++) {
+            price = addRandomBar(series, random, price);
+            for (int index = series.getEndIndex() - 5; index <= series.getEndIndex(); index++) {
+                assertThat(indicator.getValue(index)).as("round %s, index %s", round, index)
+                        .isEqualTo(complete(indicator).getValue(index));
+            }
+        }
+    }
+
+    @Test
+    void descendingAndRandomReadOrdersMatchCompleteMerges() {
+        BarSeries series = randomSeries(new Random(31), 400);
+        ElliottSwingIndicator descending = new ElliottSwingIndicator(series, 2, ElliottDegree.MINOR);
+        for (int index = series.getEndIndex(); index >= 0; index--) {
+            assertThat(descending.getValue(index)).as("index %s", index)
+                    .isEqualTo(complete(descending).getValue(index));
+        }
+        ElliottSwingIndicator randomOrder = ElliottSwingIndicator.zigZag(series, ElliottDegree.MINOR);
+        Random random = new Random(32);
+        for (int read = 0; read < 800; read++) {
+            int index = random.nextInt(series.getBarCount());
+            assertThat(randomOrder.getValue(index)).as("read %s, index %s", read, index)
+                    .isEqualTo(complete(randomOrder).getValue(index));
+        }
+    }
+
+    private static BarSeries randomSeries(final Random random, final int barCount) {
+        BarSeries series = new MockBarSeriesBuilder().build();
+        double price = 100;
+        for (int index = 0; index < barCount; index++) {
+            price = addRandomBar(series, random, price);
+        }
+        return series;
+    }
+
+    private static double addRandomBar(final BarSeries series, final Random random, final double previousClose) {
+        double close = Math.max(1, Math.round(previousClose + random.nextGaussian() * 2));
+        double high = close + random.nextInt(3);
+        double low = close - random.nextInt(3);
+        series.barBuilder().openPrice(close).highPrice(high).lowPrice(low).closePrice(close).volume(0).add();
+        return close;
     }
 
     /** Adds a price to an earlier bar once, while a given bar is read. */

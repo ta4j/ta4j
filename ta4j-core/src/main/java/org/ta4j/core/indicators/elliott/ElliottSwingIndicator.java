@@ -45,6 +45,12 @@ import org.ta4j.core.num.Num;
  * changes an earlier result.
  *
  * <p>
+ * Ascending reads below the end of an unchanged series continue the pivots of
+ * the previous read instead of merging every swing point again. This relies on
+ * the price of a confirmed swing point staying the same while the series' bar
+ * history revision does not change.
+ *
+ * <p>
  * For classic window-based swings use the fractal constructors (backed by
  * {@link RecentFractalSwingHighIndicator} and
  * {@link RecentFractalSwingLowIndicator}). For ZigZag-style swings share a
@@ -305,57 +311,72 @@ public class ElliottSwingIndicator extends CachedIndicator<List<ElliottSwing>> {
      * implementations give no such guarantee and are always merged completely.
      *
      * <p>
-     * When the bar history changes during the calculation, the result is marked
-     * transient and empty, so it is neither cached nor continued.
+     * When the bar history changes during the calculation, the pivots are merged
+     * completely again at the new revision. Only when the retries are exhausted is
+     * the result empty and transient, so it is neither cached nor continued.
      */
     @Override
     protected synchronized List<ElliottSwing> calculate(final int index) {
         final BarSeries series = getBarSeries();
-        if (series == null || index < series.getBeginIndex() || index > series.getEndIndex()) {
-            previousSwings = SwingHistory.EMPTY;
-            previousFold = null;
-            return List.of();
-        }
-
-        final long revision = series.getBarHistoryRevision();
-        final int removedBarsCount = series.getRemovedBarsCount();
-        final boolean continuable = revision >= 0L && swingHighIndicator instanceof AbstractRecentSwingIndicator
-                && swingLowIndicator instanceof AbstractRecentSwingIndicator;
-        final PivotFold previousPivots = previousFold;
+        PivotFold previousPivots = previousFold;
         previousFold = null;
-        PivotFold fold = null;
-        int firstChangedPivot = 0;
-        if (continuable && previousPivots != null && previousPivots.revision == revision
-                && previousPivots.removedBarsCount == removedBarsCount && index > previousPivots.index) {
-            firstChangedPivot = previousPivots.advance(index);
-            if (firstChangedPivot >= 0) {
-                fold = previousPivots;
+        for (int attempt = 0;; attempt++) {
+            if (seriesChangeRetriesExhausted(attempt)) {
+                previousSwings = SwingHistory.EMPTY;
+                return List.of();
             }
-        }
-        if (fold == null) {
-            fold = new PivotFold(swingHighIndicator.getSwingPointIndexesUpTo(index),
-                    swingLowIndicator.getSwingPointIndexesUpTo(index), index, revision, removedBarsCount);
-            firstChangedPivot = 0;
-        }
-        if (revision >= 0L
-                && (series.getBarHistoryRevision() != revision || series.getRemovedBarsCount() != removedBarsCount)) {
-            // The pivots may mix points and prices from before and after the change.
-            previousSwings = SwingHistory.EMPTY;
-            markResultTransient();
-            return List.of();
-        }
-        // The terminal bar may still change without a new revision, and a transient
-        // read is no final answer: neither is continued later.
-        if (continuable && index < series.getEndIndex() && !isResultTransient()) {
-            previousFold = fold;
-        }
+            if (series == null || index < series.getBeginIndex() || index > series.getEndIndex()) {
+                previousSwings = SwingHistory.EMPTY;
+                return List.of();
+            }
 
-        final List<Pivot> pivots = fold.pivots;
+            final long revision = series.getBarHistoryRevision();
+            final int removedBarsCount = series.getRemovedBarsCount();
+            final boolean continuable = revision >= 0L && swingHighIndicator instanceof AbstractRecentSwingIndicator
+                    && swingLowIndicator instanceof AbstractRecentSwingIndicator;
+            PivotFold fold = null;
+            int firstChangedPivot = 0;
+            if (continuable && previousPivots != null && previousPivots.revision == revision
+                    && previousPivots.removedBarsCount == removedBarsCount && index > previousPivots.index) {
+                firstChangedPivot = previousPivots.advance(index);
+                if (firstChangedPivot >= 0) {
+                    fold = previousPivots;
+                }
+            }
+            // advance may have changed the fold, and a retry merges completely
+            previousPivots = null;
+            if (fold == null) {
+                fold = new PivotFold(swingHighIndicator.getSwingPointIndexesUpTo(index),
+                        swingLowIndicator.getSwingPointIndexesUpTo(index), index, revision, removedBarsCount);
+                firstChangedPivot = 0;
+            }
+            if (revision >= 0L && (series.getBarHistoryRevision() != revision
+                    || series.getRemovedBarsCount() != removedBarsCount)) {
+                // The pivots may mix points and prices from before and after the change.
+                continue;
+            }
+            final SwingHistory swings = swings(fold.pivots, firstChangedPivot);
+            // The terminal bar may still change without a new revision, and a transient
+            // read is no final answer: neither is continued later.
+            if (continuable && index < series.getEndIndex() && !isResultTransient()) {
+                previousFold = fold;
+            }
+            previousSwings = swings;
+            return swings;
+        }
+    }
+
+    /**
+     * Builds the swings between the pivots, sharing the unchanged swings of the
+     * previous result.
+     *
+     * @param firstChangedPivot pivots before this position are unchanged since the
+     *                          previous result
+     */
+    private SwingHistory swings(final List<Pivot> pivots, final int firstChangedPivot) {
         if (pivots.size() < 2) {
-            previousSwings = SwingHistory.EMPTY;
-            return List.of();
+            return SwingHistory.EMPTY;
         }
-
         final SwingHistory previous = previousSwings == null ? SwingHistory.EMPTY : previousSwings;
         final int swingCount = pivots.size() - 1;
         // A continued fold leaves the pivots before the first changed one, and so the
@@ -377,7 +398,6 @@ public class ElliottSwingIndicator extends CachedIndicator<List<ElliottSwing>> {
             final Pivot to = pivots.get(i + 1);
             swings = swings.append(new ElliottSwing(from.index, to.index, from.price, to.price, degree));
         }
-        previousSwings = swings;
         return swings;
     }
 
@@ -482,6 +502,11 @@ public class ElliottSwingIndicator extends CachedIndicator<List<ElliottSwing>> {
                     || lastLow >= 0 && (lows.isEmpty() || lows.get(0) != lastLow)) {
                 return -1;
             }
+            // A consumed point that was dropped and confirmed again later carries a new
+            // confirmation index, and the points dropped with it are gone.
+            if (!stillConfirmed(swingHighIndicator, lastHigh) || !stillConfirmed(swingLowIndicator, lastLow)) {
+                return -1;
+            }
             final int consumed = Math.max(lastHigh, lastLow);
             if (firstHigh < highs.size() && highs.get(firstHigh) <= consumed
                     || firstLow < lows.size() && lows.get(firstLow) <= consumed) {
@@ -491,6 +516,18 @@ public class ElliottSwingIndicator extends CachedIndicator<List<ElliottSwing>> {
             merge(highs, firstHigh, lows, firstLow);
             index = newIndex;
             return firstChanged;
+        }
+
+        /**
+         * Whether a consumed swing point is still confirmed as of {@link #index}, the
+         * index it was consumed at.
+         */
+        private boolean stillConfirmed(final RecentSwingIndicator source, final int consumedPoint) {
+            if (consumedPoint < 0) {
+                return true;
+            }
+            final List<Integer> confirmed = source.getSwingPointIndexesBetween(consumedPoint, index);
+            return !confirmed.isEmpty() && confirmed.get(0) == consumedPoint;
         }
 
         private void merge(final List<Integer> highs, final int firstHigh, final List<Integer> lows,
