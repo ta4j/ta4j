@@ -389,7 +389,7 @@ public final class RuleSerialization {
      * @param type descriptor type name, simple or fully qualified
      * @return the registered type, or {@code null} if none matches exactly
      */
-    private static Class<? extends Rule> registeredNamedRule(String type) {
+    static Class<? extends Rule> registeredNamedRule(String type) {
         // Nested types describe with binary names but register under simple names,
         // and a simple name may itself contain '$', so every '$' boundary is tried.
         String candidate = type.substring(type.lastIndexOf('.') + 1);

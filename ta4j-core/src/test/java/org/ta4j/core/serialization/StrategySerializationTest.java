@@ -1790,4 +1790,45 @@ public class StrategySerializationTest {
         assertThat(restored.getEntryRule().getClass()).isSameAs(toggle);
     }
 
+    @Test
+    public void registeredNamedRuleKeepsItsLabelWhenAResolverDefinesAnIndicatorOfTheSameName() throws Exception {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3, 4, 5).build();
+        try (URLClassLoader indicatorLoader = MockPlugins.compile(MockPlugins.newRoot("toggle-indicator"),
+                Map.of(MockPlugins.PACKAGE + ".Toggle", """
+                        package %s;
+
+                        import org.ta4j.core.BarSeries;
+                        import org.ta4j.core.indicators.CachedIndicator;
+                        import org.ta4j.core.num.Num;
+
+                        public class Toggle extends CachedIndicator<Num> {
+                            public Toggle(BarSeries series) {
+                                super(series);
+                            }
+
+                            @Override
+                            protected Num calculate(int index) {
+                                return getBarSeries().numFactory().one();
+                            }
+
+                            @Override
+                            public int getCountOfUnstableBars() {
+                                return 0;
+                            }
+                        }
+                        """.formatted(MockPlugins.PACKAGE)), "", MockPlugins.class.getClassLoader(), "")) {
+            Class<? extends NamedRule> toggle = MockPlugins.firstVersion()
+                    .loadClass(MockPlugins.PACKAGE + ".Toggle")
+                    .asSubclass(NamedRule.class);
+            NamedRule.registerImplementation(MockPlugins.FIRST_OWNER, toggle);
+            TypeResolver.register(MockPlugins.SECOND_OWNER, TypeResolver.definedBy(indicatorLoader));
+            Rule entry = toggle.getConstructor().newInstance();
+
+            Strategy restored = StrategySerialization.fromJson(series,
+                    StrategySerialization.toJson(new BaseStrategy("toggle", entry, entry)));
+
+            assertThat(restored.getEntryRule().getClass()).isSameAs(toggle);
+        }
+    }
+
 }
