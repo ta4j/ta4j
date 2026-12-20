@@ -21,7 +21,7 @@ import org.ta4j.core.strategy.named.NamedStrategyProvider;
  * {@link NamedStrategyProvider} and {@link NamedRuleProvider} services the
  * loader defines. The returned handle owns all of it, so a second version of
  * the same plugin registered through its own loader coexists with the first and
- * shadows its names until the first is closed.
+ * shadows its names until the second handle is closed.
  *
  * <pre>{@code
  * PluginRegistration plugin = PluginRegistration.register(pluginLoader);

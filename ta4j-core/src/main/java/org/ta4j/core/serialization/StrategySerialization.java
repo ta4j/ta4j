@@ -1003,7 +1003,9 @@ public final class StrategySerialization {
         if (instance.isPresent()) {
             return instance.get();
         }
-        if (resolved.origin() == Origin.TYPE_RESOLVER) {
+        if (resolved.origin() == Origin.TYPE_RESOLVER
+                || (resolved.origin() == Origin.NAMED_REGISTRY && !DescriptorTrust.isCore(ruleType)
+                        && ruleType == RegisteredTypeResolvers.resolve(type, Rule.class))) {
             return tryDescriptorConstructor(resolved, series, descriptor, false)
                     .orElseGet(() -> RuleSerialization.fromDescriptor(series, descriptor, parentContext));
         }

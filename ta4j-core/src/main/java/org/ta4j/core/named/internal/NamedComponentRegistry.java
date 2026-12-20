@@ -292,6 +292,17 @@ public final class NamedComponentRegistry<T> {
         registry.put(key, List.of(new Registration<>(type, null)));
     }
 
+    private void addScanned(String key, Class<? extends T> type) {
+        List<Registration<T>> entries = registry.getOrDefault(key, List.of());
+        if (entries.stream().anyMatch(entry -> entry.type() == type && entry.owner() == null)) {
+            return;
+        }
+        List<Registration<T>> withBaseline = new ArrayList<>(entries.size() + 1);
+        withBaseline.add(new Registration<>(type, null));
+        withBaseline.addAll(entries);
+        registry.put(key, List.copyOf(withBaseline));
+    }
+
     private int removeMatching(String key, Predicate<Registration<T>> match) {
         List<Registration<T>> entries = registry.get(key);
         if (entries == null) {
@@ -519,7 +530,7 @@ public final class NamedComponentRegistry<T> {
                             checkConflict(entry.getKey(), existing.type(), entry.getValue());
                         }
                     }
-                    discovered.forEach(this::addUnowned);
+                    discovered.forEach(this::addScanned);
                     scannedTypes.addAll(discovered.values());
                 } catch (RuntimeException ex) {
                     scannedPackages.remove(normalized);

@@ -7,6 +7,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import java.net.URLClassLoader;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -27,6 +28,7 @@ import org.ta4j.core.named.NamedAssetRegistry;
 import org.ta4j.core.num.DecimalNumFactory;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
 import org.ta4j.core.num.DoubleNumFactory;
+import org.ta4j.core.num.Num;
 import org.ta4j.core.indicators.averages.SMAIndicator;
 import org.ta4j.core.indicators.averages.EMAIndicator;
 import org.ta4j.core.indicators.RSIIndicator;
@@ -1724,4 +1726,50 @@ public class StrategySerializationTest {
         assertThat(restored.getEntryRule().getClass()).isSameAs(gateType);
         assertThat(restored.getEntryRule().isSatisfied(3)).isTrue();
     }
+
+    @Test
+    public void resolverBackedNamedRulesKeepTypedConstructorInference() throws Exception {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3, 4, 5).build();
+        try (URLClassLoader loader = MockPlugins.compile(MockPlugins.newRoot("threshold"),
+                Map.of("acme.threshold.Threshold", """
+                        package acme.threshold;
+
+                        import org.ta4j.core.BarSeries;
+                        import org.ta4j.core.TradingRecord;
+                        import org.ta4j.core.num.Num;
+                        import org.ta4j.core.rules.named.NamedRule;
+
+                        public class Threshold extends NamedRule {
+                            private final Num amount;
+
+                            public Threshold(Num amount) {
+                                super(Threshold.class, amount.toString());
+                                this.amount = amount;
+                            }
+
+                            public Threshold(BarSeries series, String... parameters) {
+                                this(series.numFactory().numOf(parameters[0]));
+                            }
+
+                            @Override
+                            public boolean isSatisfied(int index, TradingRecord tradingRecord) {
+                                return amount.isPositive();
+                            }
+                        }
+                        """), "", MockPlugins.class.getClassLoader(), "")) {
+            @SuppressWarnings("unchecked")
+            Class<? extends NamedRule> threshold = (Class<? extends NamedRule>) loader
+                    .loadClass("acme.threshold.Threshold");
+            NamedRule.registerImplementation(MockPlugins.FIRST_OWNER, threshold);
+            TypeResolver.register(MockPlugins.FIRST_OWNER, TypeResolver.definedBy(loader));
+            Rule entry = threshold.getConstructor(Num.class).newInstance(series.numFactory().numOf(2));
+            Strategy strategy = new BaseStrategy("threshold", entry, entry);
+
+            Strategy restored = StrategySerialization.fromJson(series, StrategySerialization.toJson(strategy));
+
+            assertThat(restored.getEntryRule().getClass()).isSameAs(threshold);
+            assertThat(restored.getEntryRule().isSatisfied(2)).isTrue();
+        }
+    }
+
 }

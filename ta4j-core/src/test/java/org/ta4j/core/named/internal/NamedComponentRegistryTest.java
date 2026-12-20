@@ -202,6 +202,16 @@ class NamedComponentRegistryTest {
         assertEquals(NamedStrategyFixture.class, registry.requireRegistered("NamedStrategyFixture"));
     }
 
+    @Test
+    public void scanAfterOwnedRegistrationKeepsTheScannedBaseline() {
+        NamedComponentRegistry<NamedStrategy> registry = newRegistry();
+        registry.registerImplementations("plugin", List.of(NamedStrategyFixture.class));
+        registry.initializeRegistry("org.ta4j.core.strategy.named");
+
+        registry.unregisterAll("plugin");
+        assertEquals(NamedStrategyFixture.class, registry.requireRegistered("NamedStrategyFixture"));
+    }
+
     private static NamedComponentRegistry<NamedStrategy> newRegistry() {
         return new NamedComponentRegistry<>(NamedStrategy.class, "strategy", "NamedStrategy", NamedStrategy.class);
     }

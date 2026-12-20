@@ -441,15 +441,17 @@ public final class IndicatorSerialization {
                 if (bulkConsumed) {
                     return Optional.empty();
                 }
-                Indicator<?>[] remaining = components.subList(componentIndex, components.size())
-                        .toArray(Indicator[]::new);
-                for (Indicator<?> component : remaining) {
+                List<Indicator<?>> remaining = components.subList(componentIndex, components.size());
+                Object array = Array.newInstance(parameterType.getComponentType(), remaining.size());
+                for (int j = 0; j < remaining.size(); j++) {
+                    Indicator<?> component = remaining.get(j);
                     if (!parameterType.getComponentType().isInstance(component)) {
                         return Optional.empty();
                     }
                     componentSpecificity += indicatorParameterSpecificity(parameterType.getComponentType());
+                    Array.set(array, j, component);
                 }
-                args[i] = remaining;
+                args[i] = array;
                 componentIndex = components.size();
                 bulkConsumed = true;
             } else if (List.class.isAssignableFrom(parameterType)) {

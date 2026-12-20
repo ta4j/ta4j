@@ -936,7 +936,11 @@ public final class RuleSerialization {
                     return paramType.isAssignableFrom(indicator);
                 }
             } else if (rule.origin() != Origin.CLASS_LOOKUP || !DescriptorTrust.isCore(rule.type())) {
-                return paramType.isAssignableFrom(rule.type());
+                if (paramType.isAssignableFrom(rule.type()) || rule.origin() == Origin.NAMED_REGISTRY) {
+                    return paramType.isAssignableFrom(rule.type());
+                }
+                Class<? extends Indicator> indicator = RegisteredTypeResolvers.resolve(childType, Indicator.class);
+                return indicator != null && paramType.isAssignableFrom(indicator);
             }
         }
 

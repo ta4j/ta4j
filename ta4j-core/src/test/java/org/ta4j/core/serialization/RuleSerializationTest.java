@@ -13,7 +13,6 @@ import java.time.Instant;
 import java.util.Collections;
 import java.util.List;
 import java.net.URLClassLoader;
-import java.util.Optional;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -1451,20 +1450,30 @@ public class RuleSerializationTest {
     void ruleChildrenSkipNewerResolversOfTheWrongKind() throws Exception {
         BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3, 4, 5).build();
         String signal = MockPlugins.PACKAGE + ".Signal";
-        TypeResolver.register(MockPlugins.FIRST_OWNER, TypeResolver.definedBy(MockPlugins.firstVersion()));
-        TypeResolver.register(MockPlugins.SECOND_OWNER,
-                name -> signal.equals(name) ? Optional.of(BooleanRule.class) : Optional.empty());
-        @SuppressWarnings("unchecked")
-        Indicator<Num> plugin = (Indicator<Num>) MockPlugins.firstVersion()
-                .loadClass(signal)
-                .getConstructor(Indicator.class)
-                .newInstance(new ClosePriceIndicator(series));
-        Rule rule = new OverIndicatorRule(plugin, new ClosePriceIndicator(series));
-        ComponentDescriptor descriptor = ComponentSerialization.parse(RuleSerialization.describe(rule).toString());
+        try (URLClassLoader ruleLoader = MockPlugins.compile(MockPlugins.newRoot("signal-rule"), Map.of(signal, """
+                package %s;
 
-        Rule restored = RuleSerialization.fromDescriptor(series, descriptor);
+                public class Signal extends org.ta4j.core.rules.AbstractRule {
+                    @Override
+                    public boolean isSatisfied(int index, org.ta4j.core.TradingRecord tradingRecord) {
+                        return true;
+                    }
+                }
+                """.formatted(MockPlugins.PACKAGE)), "", MockPlugins.class.getClassLoader(), "")) {
+            TypeResolver.register(MockPlugins.FIRST_OWNER, TypeResolver.definedBy(MockPlugins.firstVersion()));
+            TypeResolver.register(MockPlugins.SECOND_OWNER, TypeResolver.definedBy(ruleLoader));
+            @SuppressWarnings("unchecked")
+            Indicator<Num> plugin = (Indicator<Num>) MockPlugins.firstVersion()
+                    .loadClass(signal)
+                    .getConstructor(Indicator.class)
+                    .newInstance(new ClosePriceIndicator(series));
+            Rule rule = new OverIndicatorRule(plugin, new ClosePriceIndicator(series));
+            ComponentDescriptor descriptor = ComponentSerialization.parse(RuleSerialization.describe(rule).toString());
 
-        assertEquals(rule.isSatisfied(3), restored.isSatisfied(3));
+            Rule restored = RuleSerialization.fromDescriptor(series, descriptor);
+
+            assertEquals(rule.isSatisfied(3), restored.isSatisfied(3));
+        }
     }
 
     @Test

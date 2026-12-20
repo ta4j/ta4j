@@ -4,6 +4,7 @@
 package org.ta4j.core.serialization;
 
 import java.lang.reflect.Constructor;
+import java.net.URLClassLoader;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -550,6 +551,49 @@ public class IndicatorSerializationTest {
         Indicator<?> restored = IndicatorSerialization.fromJson(series, IndicatorSerialization.toJson(draining));
 
         assertSame(MockPlugins.secondVersion().loadClass(MockPlugins.INDICATOR), restored.getClass());
+    }
+
+    @Test
+    void pluginVarargsConstructorsReceiveArraysOfTheirComponentType() throws Exception {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3, 4, 5).build();
+        try (URLClassLoader loader = MockPlugins.compile(MockPlugins.newRoot("varargs"), Map.of("acme.varargs.Pair", """
+                package acme.varargs;
+
+                import org.ta4j.core.indicators.CachedIndicator;
+                import org.ta4j.core.indicators.helpers.ClosePriceIndicator;
+                import org.ta4j.core.num.Num;
+
+                public class Pair extends CachedIndicator<Num> {
+                    private final ClosePriceIndicator first;
+                    private final ClosePriceIndicator second;
+
+                    public Pair(ClosePriceIndicator... parts) {
+                        super(parts[0]);
+                        this.first = parts[0];
+                        this.second = parts[1];
+                    }
+
+                    @Override
+                    protected Num calculate(int index) {
+                        return first.getValue(index).plus(second.getValue(index));
+                    }
+
+                    @Override
+                    public int getCountOfUnstableBars() {
+                        return 0;
+                    }
+                }
+                """), "", MockPlugins.class.getClassLoader(), "")) {
+            TypeResolver.register(MockPlugins.FIRST_OWNER, TypeResolver.definedBy(loader));
+            Indicator<?> pair = (Indicator<?>) loader.loadClass("acme.varargs.Pair")
+                    .getConstructor(ClosePriceIndicator[].class)
+                    .newInstance((Object) new ClosePriceIndicator[] { new ClosePriceIndicator(series),
+                            new ClosePriceIndicator(series) });
+
+            Indicator<?> restored = IndicatorSerialization.fromJson(series, IndicatorSerialization.toJson(pair));
+
+            assertEquals(pair.getValue(3), restored.getValue(3));
+        }
     }
 
     @Test
