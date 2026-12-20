@@ -2210,4 +2210,47 @@ public class PivotPointIndicatorTest {
         long previousPeriod = indicator.getPreviousPeriodForTesting(januaryBar, decemberIndex);
         assertEquals(365L, previousPeriod);
     }
+
+    @Test
+    public void shouldSkipHolidaysAndWeekendsAcrossYearBoundary() {
+        // Friday 2021-12-31 -> Monday 2022-01-03 (day of year 365 -> 3)
+        assertFirstSessionUsesPreviousSession("2021-12-31", "2022-01-03");
+        // Friday 2024-12-27 (leap year) -> Thursday 2025-01-02
+        assertFirstSessionUsesPreviousSession("2024-12-27", "2025-01-02");
+        // within one year: Friday -> Monday
+        assertFirstSessionUsesPreviousSession("2024-06-07", "2024-06-10");
+    }
+
+    private static void assertFirstSessionUsesPreviousSession(String previousSession, String firstSession) {
+        BarSeries series = new MockBarSeriesBuilder().withName("SessionGap").build();
+        addSessionBar(series, LocalDate.parse(previousSession).minusDays(1), 12, 500, 400, 450);
+        addSessionBar(series, LocalDate.parse(previousSession), 12, 110, 95, 105);
+        addSessionBar(series, LocalDate.parse(previousSession), 13, 120, 100, 101);
+        addSessionBar(series, LocalDate.parse(firstSession), 12, 130, 90, 100);
+        addSessionBar(series, LocalDate.parse(firstSession), 13, 140, 80, 100);
+
+        PivotPointIndicator pivotPoint = new PivotPointIndicator(series, DAY);
+        StandardReversalIndicator resistance1 = new StandardReversalIndicator(pivotPoint, RESISTANCE_1);
+        // previous session only: high 120, low 95, close 101
+        Num expectedPivot = series.numFactory().numOf(120 + 95 + 101).dividedBy(series.numFactory().numOf(3));
+        Num expectedResistance1 = expectedPivot.multipliedBy(series.numFactory().two())
+                .minus(series.numFactory().numOf(95));
+        for (int i = 3; i <= 4; i++) {
+            assertEquals(List.of(2, 1), pivotPoint.getBarsOfPreviousPeriod(i));
+            assertNumEquals(expectedPivot, pivotPoint.getValue(i));
+            assertNumEquals(expectedResistance1, resistance1.getValue(i));
+        }
+    }
+
+    private static void addSessionBar(BarSeries series, LocalDate date, int hour, double high, double low,
+            double close) {
+        series.barBuilder()
+                .endTime(date.atTime(hour, 0).toInstant(ZoneOffset.UTC))
+                .openPrice(close)
+                .highPrice(high)
+                .lowPrice(low)
+                .closePrice(close)
+                .volume(1)
+                .add();
+    }
 }
