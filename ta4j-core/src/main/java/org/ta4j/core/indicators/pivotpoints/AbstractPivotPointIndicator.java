@@ -3,6 +3,7 @@
  */
 package org.ta4j.core.indicators.pivotpoints;
 
+import java.time.ZonedDateTime;
 import java.time.temporal.IsoFields;
 import java.util.ArrayList;
 import java.util.List;
@@ -20,6 +21,12 @@ import org.ta4j.core.num.Num;
  * This class provides common functionality for determining which bars belong to
  * the previous period (day, week, month, year) based on the configured
  * {@link TimeLevel}.
+ * <p>
+ * All bars of a period share the previous period, so the pivot is computed at
+ * the first bar of each period and reused for the others. Period boundaries
+ * come from {@link #getPeriod(Bar)}: a bar starts a new period when its period
+ * differs from that of the bar before it, or when it ends two period lengths or
+ * more after that bar, because period identifiers repeat every year.
  *
  * @since 0.20
  */
@@ -74,6 +81,22 @@ public abstract class AbstractPivotPointIndicator extends CachedIndicator<Num> {
     }
 
     /**
+     * {@link #calculate(int)} reads the value cached at the first bar of the
+     * period, but that value is computed from the same previous period, not
+     * accumulated over history. After a head advance the start of a period is
+     * clamped to the begin index, so every value is recomputed from the retained
+     * bars, and {@link #minimumCacheableIndexAfterHeadAdvance(int)} discards the
+     * periods that depended on evicted bars. The recursive default therefore stays
+     * off.
+     *
+     * @return {@code false}
+     */
+    @Override
+    protected boolean hasRecursiveDependencies() {
+        return false;
+    }
+
+    /**
      * Calculates the pivot point value from the bars of the previous period.
      * <p>
      * The result is reused for every bar of the current period, so it must depend
@@ -87,6 +110,11 @@ public abstract class AbstractPivotPointIndicator extends CachedIndicator<Num> {
 
     /**
      * Calculates the indices of the bars of the previous period.
+     * <p>
+     * The pivot and its reversal levels call this method only for the first bar of
+     * each period and reuse the result for the other bars, with period boundaries
+     * taken from {@link #getPeriod(Bar)}. An override must therefore return the
+     * same list for every bar of a period.
      *
      * @param index index of the current bar
      * @return list of indices of the bars of the previous period
@@ -122,6 +150,10 @@ public abstract class AbstractPivotPointIndicator extends CachedIndicator<Num> {
     /**
      * Gets the period identifier for the given bar based on the configured time
      * level.
+     * <p>
+     * The identifiers define the period boundaries: consecutive bars with the same
+     * identifier that end less than two period lengths apart belong to the same
+     * period and share its pivot.
      *
      * @param bar the bar to get the period for
      * @return the period identifier (day of year, week number, month, or year)
@@ -205,24 +237,48 @@ public abstract class AbstractPivotPointIndicator extends CachedIndicator<Num> {
     }
 
     private int firstIndexAfterAffectedCalendarPeriods(int firstRetainedIndex) {
-        int endIndex = getBarSeries().getEndIndex();
+        BarSeries series = getBarSeries();
+        int endIndex = series.getEndIndex();
         if (firstRetainedIndex >= endIndex) {
             return Integer.MAX_VALUE;
         }
         int index = firstRetainedIndex;
-        long firstPeriod = getPeriod(getBarSeries().getBar(index));
-        while (index < endIndex && getPeriod(getBarSeries().getBar(index + 1)) == firstPeriod) {
+        while (index < endIndex && !startsPeriod(series.getBar(index), series.getBar(index + 1))) {
             index++;
         }
         if (index == endIndex) {
             return Integer.MAX_VALUE;
         }
         index++;
-        long followingPeriod = getPeriod(getBarSeries().getBar(index));
-        while (index < endIndex && getPeriod(getBarSeries().getBar(index + 1)) == followingPeriod) {
+        while (index < endIndex && !startsPeriod(series.getBar(index), series.getBar(index + 1))) {
             index++;
         }
         return index == endIndex ? Integer.MAX_VALUE : index + 1;
+    }
+
+    /**
+     * Reports whether a bar starts a new period relative to the bar before it.
+     * Period identifiers repeat every year, so two bars that end two period lengths
+     * or more apart never share a period, even with the same identifier. Two
+     * lengths leave room for periods that an overridden {@link #getPeriod(Bar)}
+     * takes in another time zone, such as a day of 25 hours.
+     *
+     * @param previous the bar before {@code current}
+     * @param current  the bar to check
+     * @return {@code true} if {@code current} is the first bar of its period
+     */
+    private boolean startsPeriod(Bar previous, Bar current) {
+        if (getPeriod(previous) != getPeriod(current)) {
+            return true;
+        }
+        ZonedDateTime previousEnd = previous.getZonedEndTime();
+        ZonedDateTime twoLengthsLater = switch (timeLevel) {
+        case DAY -> previousEnd.plusDays(2);
+        case WEEK -> previousEnd.plusWeeks(2);
+        case MONTH -> previousEnd.plusMonths(2);
+        default -> previousEnd.plusYears(2);
+        };
+        return !current.getZonedEndTime().isBefore(twoLengthsLater);
     }
 
     /**
@@ -239,7 +295,7 @@ public abstract class AbstractPivotPointIndicator extends CachedIndicator<Num> {
         protected Integer calculate(int index) {
             BarSeries series = getBarSeries();
             if (index <= series.getBeginIndex()
-                    || getPeriod(series.getBar(index - 1)) != getPeriod(series.getBar(index))) {
+                    || AbstractPivotPointIndicator.this.startsPeriod(series.getBar(index - 1), series.getBar(index))) {
                 return index;
             }
             return getValue(index - 1);

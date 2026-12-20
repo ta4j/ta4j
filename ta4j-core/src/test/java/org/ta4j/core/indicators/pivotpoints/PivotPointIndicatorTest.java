@@ -2324,7 +2324,11 @@ public class PivotPointIndicatorTest {
         addSessionBar(series, LocalDate.of(2024, 5, 2), 13, 140, 80, 100);
         PivotPointIndicator pivotPoint = new PivotPointIndicator(series, DAY);
         StandardReversalIndicator resistance1 = new StandardReversalIndicator(pivotPoint, RESISTANCE_1);
-        assertNumEquals((120 + 95 + 101) / 3d, pivotPoint.getValue(3));
+        // caches both indicators for the whole second period before the replacement
+        for (int i = 2; i <= 3; i++) {
+            assertNumEquals((120 + 95 + 101) / 3d, pivotPoint.getValue(i));
+            assertNumEquals(2 * (120 + 95 + 101) / 3d - 95, resistance1.getValue(i));
+        }
 
         Bar replaced = series.getBar(0);
         series.replaceBar(0,
@@ -2342,5 +2346,34 @@ public class PivotPointIndicatorTest {
             assertNumEquals((150 + 95 + 101) / 3d, pivotPoint.getValue(i));
             assertNumEquals(2 * (150 + 95 + 101) / 3d - 95, resistance1.getValue(i));
         }
+    }
+
+    @Test
+    public void shouldNotJoinWeeksWithTheSameNumberOfDifferentYears() {
+        BarSeries series = new MockBarSeriesBuilder().withName("YearGap").build();
+        // 2019-W52
+        addSessionBar(series, LocalDate.of(2019, 12, 23), 12, 110, 90, 100);
+        addSessionBar(series, LocalDate.of(2019, 12, 27), 12, 120, 95, 105);
+        // 2020-W01
+        addSessionBar(series, LocalDate.of(2020, 1, 1), 12, 130, 100, 110);
+        addSessionBar(series, LocalDate.of(2020, 1, 3), 12, 140, 105, 115);
+        // 2021-W01 directly after 2020-W01: the previous week 2020-W53 has no bars
+        addSessionBar(series, LocalDate.of(2021, 1, 4), 12, 150, 110, 120);
+        addSessionBar(series, LocalDate.of(2021, 1, 8), 12, 160, 115, 125);
+        // 2021-W02: its previous week holds only the two bars of 2021-W01
+        addSessionBar(series, LocalDate.of(2021, 1, 11), 12, 170, 120, 130);
+
+        PivotPointIndicator pivotPoint = new PivotPointIndicator(series, WEEK);
+        StandardReversalIndicator resistance1 = new StandardReversalIndicator(pivotPoint, RESISTANCE_1);
+        for (int i = 2; i <= 3; i++) {
+            assertNumEquals((120 + 90 + 105) / 3d, pivotPoint.getValue(i));
+        }
+        for (int i = 4; i <= 5; i++) {
+            assertTrue(pivotPoint.getValue(i).isNaN());
+            assertTrue(resistance1.getValue(i).isNaN());
+        }
+        assertNumEquals((160 + 110 + 125) / 3d, pivotPoint.getValue(6));
+        assertNumEquals(2 * (160 + 110 + 125) / 3d - 110, resistance1.getValue(6));
+        assertEquals(List.of(5, 4), pivotPoint.getBarsOfPreviousPeriod(6));
     }
 }
