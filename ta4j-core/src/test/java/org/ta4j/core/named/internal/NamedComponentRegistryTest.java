@@ -13,12 +13,16 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
 import java.net.URL;
+import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
 
@@ -29,6 +33,8 @@ import org.ta4j.core.strategy.named.NamedStrategy;
 import org.ta4j.core.strategy.named.NamedStrategyFixture;
 
 class NamedComponentRegistryTest {
+
+    private static final Object OWNER = new Object();
 
     private static final String CONFLICT_PACKAGE = "org.ta4j.core.named.conflict";
 
@@ -214,16 +220,56 @@ class NamedComponentRegistryTest {
     }
 
     @Test
+    public void atomicActionLetsOtherThreadsRegisterWhileItRuns() {
+        NamedComponentRegistry<NamedStrategy> registry = newRegistry();
+
+        NamedComponentRegistry.atomically(OWNER, NamedStrategyFixture.class.getClassLoader(),
+                () -> CompletableFuture.runAsync(() -> registry.registerImplementation(NamedStrategyFixture.class))
+                        .orTimeout(30, TimeUnit.SECONDS)
+                        .join());
+
+        assertEquals(Optional.of(NamedStrategyFixture.class), registry.lookup("NamedStrategyFixture"));
+    }
+
+    @Test
+    public void failedAtomicActionKeepsOwnedClassesFromRegisteringThemselves() {
+        NamedComponentRegistry<NamedStrategy> registry = newRegistry();
+        assertThrows(IllegalStateException.class,
+                () -> NamedComponentRegistry.atomically(OWNER, NamedStrategyFixture.class.getClassLoader(), () -> {
+                    registry.registerImplementations(OWNER, List.of(NamedStrategyFixture.class));
+                    throw new IllegalStateException("rejected");
+                }));
+
+        registry.registerImplementation(NamedStrategyFixture.class);
+
+        assertTrue(registry.lookup("NamedStrategyFixture").isEmpty());
+    }
+
+    @Test
     public void failedAtomicActionClearsRegistriesCreatedDuringIt() {
         List<NamedComponentRegistry<NamedStrategy>> created = new ArrayList<>();
-        assertThrows(IllegalStateException.class, () -> NamedComponentRegistry.atomically(() -> {
-            NamedComponentRegistry<NamedStrategy> registry = newRegistry();
-            registry.registerImplementation(NamedStrategyFixture.class);
-            created.add(registry);
-            throw new IllegalStateException("rejected");
-        }));
+        assertThrows(IllegalStateException.class,
+                () -> NamedComponentRegistry.atomically(OWNER, NamedStrategyFixture.class.getClassLoader(), () -> {
+                    NamedComponentRegistry<NamedStrategy> registry = newRegistry();
+                    registry.registerImplementation(NamedStrategyFixture.class);
+                    created.add(registry);
+                    throw new IllegalStateException("rejected");
+                }));
 
         assertTrue(created.getFirst().lookup("NamedStrategyFixture").isEmpty());
+    }
+
+    @Test
+    public void failedAtomicActionKeepsRegistrationsOfOtherLoadersClasses() throws Exception {
+        NamedComponentRegistry<NamedStrategy> registry = newRegistry();
+        try (URLClassLoader plugin = new URLClassLoader(new URL[0], null)) {
+            assertThrows(IllegalStateException.class, () -> NamedComponentRegistry.atomically(OWNER, plugin, () -> {
+                registry.registerImplementation(NamedStrategyFixture.class);
+                throw new IllegalStateException("rejected");
+            }));
+        }
+
+        assertEquals(Optional.of(NamedStrategyFixture.class), registry.lookup("NamedStrategyFixture"));
     }
 
     private static NamedComponentRegistry<NamedStrategy> newRegistry() {

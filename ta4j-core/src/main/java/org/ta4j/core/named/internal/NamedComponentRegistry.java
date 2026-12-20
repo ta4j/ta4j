@@ -22,6 +22,8 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Enumeration;
+import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -90,7 +92,6 @@ import java.util.stream.Stream;
 public final class NamedComponentRegistry<T> {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(NamedComponentRegistry.class);
-    // Shared so atomically(...) can hold every registry with one monitor.
     private static final Object LOCK = new Object();
     private static final Set<NamedComponentRegistry<?>> INSTANCES = Collections
             .synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
@@ -133,63 +134,87 @@ public final class NamedComponentRegistry<T> {
     }
 
     /**
-     * Runs {@code action} while no other thread can change any registry, and
-     * restores every registry to its prior state when {@code action} throws,
-     * including registrations made by classes initialized during the action and
-     * registries created by it.
+     * Runs {@code action} and, when it throws, removes from every registry the
+     * registrations it made for classes {@code scope} defines, unowned or on behalf
+     * of {@code owner}, and restores those it replaced. This includes registrations
+     * made by classes initialized during the action and in registries created by
+     * it. Registrations of other classes, or made by other owners in the meantime,
+     * are kept. Classes an owner registered stay barred from registering themselves
+     * without an owner, so a constructor that finishes after the rollback cannot
+     * restore one.
      *
-     * @param action the registrations to make
+     * @param owner  the owner the action registers for
+     * @param scope  class loader whose classes the action registers
+     * @param action the registrations to make; runs without holding the registry
+     *               lock, so plugin classes can initialize while it runs
      * @param <R>    result type
      * @return the action's result
      * @since 0.31.2
      */
-    public static <R> R atomically(Supplier<R> action) {
+    public static <R> R atomically(Object owner, ClassLoader scope, Supplier<R> action) {
+        Objects.requireNonNull(owner, "owner");
+        Objects.requireNonNull(scope, "scope");
         Objects.requireNonNull(action, "action");
-        List<NamedComponentRegistry<?>> registries;
-        synchronized (INSTANCES) {
-            registries = List.copyOf(INSTANCES);
-        }
-        registries.forEach(NamedComponentRegistry::ensureDefaultRegistryInitialized);
+        instances().forEach(NamedComponentRegistry::ensureDefaultRegistryInitialized);
+        Map<NamedComponentRegistry<?>, Map<String, List<?>>> snapshots = new IdentityHashMap<>();
         synchronized (LOCK) {
-            List<Runnable> restores = registries.stream().map(NamedComponentRegistry::snapshot).toList();
-            try {
-                return action.get();
-            } catch (RuntimeException | Error ex) {
-                restores.forEach(Runnable::run);
-                List<NamedComponentRegistry<?>> created;
-                synchronized (INSTANCES) {
-                    created = new ArrayList<>(INSTANCES);
+            for (NamedComponentRegistry<?> registry : instances()) {
+                snapshots.put(registry, Map.copyOf(registry.registry));
+            }
+        }
+        try {
+            return action.get();
+        } catch (RuntimeException | Error ex) {
+            synchronized (LOCK) {
+                for (NamedComponentRegistry<?> registry : instances()) {
+                    registry.revert(owner, scope, snapshots.getOrDefault(registry, Map.of()));
                 }
-                created.removeAll(registries);
-                created.forEach(NamedComponentRegistry::clear);
-                throw ex;
+            }
+            throw ex;
+        }
+    }
+
+    private static List<NamedComponentRegistry<?>> instances() {
+        synchronized (INSTANCES) {
+            return List.copyOf(INSTANCES);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private void revert(Object owner, ClassLoader scope, Map<String, List<?>> snapshot) {
+        Set<String> keys = new HashSet<>(registry.keySet());
+        keys.addAll(snapshot.keySet());
+        for (String key : keys) {
+            List<Registration<T>> before = (List<Registration<T>>) snapshot.getOrDefault(key, List.of());
+            List<Registration<T>> now = registry.getOrDefault(key, List.of());
+            Predicate<Registration<T>> reverted = entry -> (entry.owner() == null || owner.equals(entry.owner()))
+                    && !scannedTypes.contains(entry.type()) && definedWithin(entry.type(), scope);
+            List<Registration<T>> restored = new ArrayList<>();
+            for (Registration<T> entry : before) {
+                if (reverted.test(entry) || now.contains(entry)) {
+                    restored.add(entry);
+                }
+            }
+            for (Registration<T> entry : now) {
+                if (!reverted.test(entry) && !before.contains(entry)) {
+                    restored.add(entry);
+                }
+            }
+            if (restored.isEmpty()) {
+                registry.remove(key);
+            } else {
+                registry.put(key, List.copyOf(restored));
             }
         }
     }
 
-    private void clear() {
-        registry.clear();
-        scannedPackages.clear();
-        ownedTypes.clear();
-        scannedTypes.clear();
-        defaultPackagesInitialized.set(false);
-    }
-
-    private Runnable snapshot() {
-        Map<String, List<Registration<T>>> registrations = Map.copyOf(registry);
-        Set<String> packages = Set.copyOf(scannedPackages);
-        List<Class<?>> owned = List.copyOf(ownedTypes);
-        List<Class<?>> scanned = List.copyOf(scannedTypes);
-        return () -> {
-            registry.keySet().retainAll(registrations.keySet());
-            registry.putAll(registrations);
-            scannedPackages.clear();
-            scannedPackages.addAll(packages);
-            ownedTypes.clear();
-            ownedTypes.addAll(owned);
-            scannedTypes.clear();
-            scannedTypes.addAll(scanned);
-        };
+    private static boolean definedWithin(Class<?> type, ClassLoader scope) {
+        for (ClassLoader loader = type.getClassLoader(); loader != null; loader = loader.getParent()) {
+            if (loader == scope) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -310,7 +335,7 @@ public final class NamedComponentRegistry<T> {
             Function<? super P, ? extends Collection<Class<? extends T>>> listedTypes) {
         Objects.requireNonNull(owner, "owner");
         Objects.requireNonNull(loader, "loader");
-        return atomically(() -> {
+        return atomically(owner, loader, () -> {
             List<Class<? extends T>> types = ServiceLoader.load(providerType, loader)
                     .stream()
                     .filter(provider -> provider.type().getClassLoader() == loader)

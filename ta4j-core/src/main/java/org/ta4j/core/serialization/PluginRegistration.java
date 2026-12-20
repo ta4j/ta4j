@@ -39,26 +39,29 @@ public final class PluginRegistration implements AutoCloseable {
     private final List<Class<? extends NamedRule>> namedRules;
 
     private PluginRegistration(ClassLoader loader) {
-        Registered registered = NamedComponentRegistry
-                .atomically(() -> new Registered(NamedStrategy.registerProviders(this, loader),
-                        NamedRule.registerProviders(this, loader)));
+        Registered registered = NamedComponentRegistry.atomically(this, loader, () -> {
+            Registered named = new Registered(NamedStrategy.registerProviders(this, loader),
+                    NamedRule.registerProviders(this, loader));
+            try {
+                TypeResolver.register(this, TypeResolver.definedBy(loader));
+            } catch (RuntimeException | Error ex) {
+                TypeResolver.unregisterAll(this);
+                throw ex;
+            }
+            return named;
+        });
         namedStrategies = registered.strategies();
         namedRules = registered.rules();
-        try {
-            TypeResolver.register(this, TypeResolver.definedBy(loader));
-        } catch (RuntimeException | Error ex) {
-            close();
-            throw ex;
-        }
     }
 
     private record Registered(List<Class<? extends NamedStrategy>> strategies, List<Class<? extends NamedRule>> rules) {
     }
 
     /**
-     * Registers the components {@code loader} defines. On failure every registry is
-     * left as it was, including registrations made by plugin classes initialized
-     * while the providers were read.
+     * Registers the components {@code loader} defines. On failure every
+     * registration of the plugin's classes made meanwhile is undone, including
+     * those made by plugin classes initialized while the providers were read; other
+     * registrations are kept.
      *
      * @param loader the plugin's class loader
      * @return the handle that unregisters the plugin when closed

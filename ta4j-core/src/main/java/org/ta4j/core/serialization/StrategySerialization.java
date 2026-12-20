@@ -1035,8 +1035,8 @@ public final class StrategySerialization {
             return resolved.type() == RegisteredTypeResolvers.resolve(type, Rule.class);
         } catch (IllegalStateException ex) {
             // The named registration already chose the class; a failing resolver must not
-            // block it.
-            return false;
+            // block typed-constructor inference for it.
+            return true;
         }
     }
 

@@ -1727,36 +1727,38 @@ public class StrategySerializationTest {
         assertThat(restored.getEntryRule().isSatisfied(3)).isTrue();
     }
 
+    private static final String THRESHOLD_SOURCE = """
+            package acme.threshold;
+
+            import org.ta4j.core.BarSeries;
+            import org.ta4j.core.TradingRecord;
+            import org.ta4j.core.num.Num;
+            import org.ta4j.core.rules.named.NamedRule;
+
+            public class Threshold extends NamedRule {
+                private final Num amount;
+
+                public Threshold(Num amount) {
+                    super(Threshold.class, amount.toString());
+                    this.amount = amount;
+                }
+
+                public Threshold(BarSeries series, String... parameters) {
+                    this(series.numFactory().numOf(parameters[0]));
+                }
+
+                @Override
+                public boolean isSatisfied(int index, TradingRecord tradingRecord) {
+                    return amount.isPositive();
+                }
+            }
+            """;
+
     @Test
     public void resolverBackedNamedRulesKeepTypedConstructorInference() throws Exception {
         BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3, 4, 5).build();
         try (URLClassLoader loader = MockPlugins.compile(MockPlugins.newRoot("threshold"),
-                Map.of("acme.threshold.Threshold", """
-                        package acme.threshold;
-
-                        import org.ta4j.core.BarSeries;
-                        import org.ta4j.core.TradingRecord;
-                        import org.ta4j.core.num.Num;
-                        import org.ta4j.core.rules.named.NamedRule;
-
-                        public class Threshold extends NamedRule {
-                            private final Num amount;
-
-                            public Threshold(Num amount) {
-                                super(Threshold.class, amount.toString());
-                                this.amount = amount;
-                            }
-
-                            public Threshold(BarSeries series, String... parameters) {
-                                this(series.numFactory().numOf(parameters[0]));
-                            }
-
-                            @Override
-                            public boolean isSatisfied(int index, TradingRecord tradingRecord) {
-                                return amount.isPositive();
-                            }
-                        }
-                        """), "", MockPlugins.class.getClassLoader(), "")) {
+                Map.of("acme.threshold.Threshold", THRESHOLD_SOURCE), "", MockPlugins.class.getClassLoader(), "")) {
             @SuppressWarnings("unchecked")
             Class<? extends NamedRule> threshold = (Class<? extends NamedRule>) loader
                     .loadClass("acme.threshold.Threshold");
@@ -1775,19 +1777,22 @@ public class StrategySerializationTest {
     @Test
     public void failingResolverDoesNotBlockARegisteredNamedRule() throws Exception {
         BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3, 4, 5).build();
-        Class<? extends NamedRule> toggle = MockPlugins.firstVersion()
-                .loadClass(MockPlugins.PACKAGE + ".Toggle")
-                .asSubclass(NamedRule.class);
-        NamedRule.registerImplementation(MockPlugins.FIRST_OWNER, toggle);
-        Rule entry = toggle.getConstructor().newInstance();
-        String json = StrategySerialization.toJson(new BaseStrategy("toggle", entry, entry));
-        TypeResolver.register(MockPlugins.FIRST_OWNER, name -> {
-            throw new NoClassDefFoundError(name);
-        });
+        try (URLClassLoader loader = MockPlugins.compile(MockPlugins.newRoot("threshold-failing-resolver"),
+                Map.of("acme.threshold.Threshold", THRESHOLD_SOURCE), "", MockPlugins.class.getClassLoader(), "")) {
+            Class<? extends NamedRule> threshold = loader.loadClass("acme.threshold.Threshold")
+                    .asSubclass(NamedRule.class);
+            NamedRule.registerImplementation(MockPlugins.FIRST_OWNER, threshold);
+            Rule entry = threshold.getConstructor(Num.class).newInstance(series.numFactory().numOf(2));
+            String json = StrategySerialization.toJson(new BaseStrategy("threshold", entry, entry));
+            TypeResolver.register(MockPlugins.FIRST_OWNER, name -> {
+                throw new NoClassDefFoundError(name);
+            });
 
-        Strategy restored = StrategySerialization.fromJson(series, json);
+            Strategy restored = StrategySerialization.fromJson(series, json);
 
-        assertThat(restored.getEntryRule().getClass()).isSameAs(toggle);
+            assertThat(restored.getEntryRule().getClass()).isSameAs(threshold);
+            assertThat(restored.getEntryRule().isSatisfied(2)).isTrue();
+        }
     }
 
     @Test
