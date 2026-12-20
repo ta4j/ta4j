@@ -203,30 +203,20 @@ public class BaseBar implements Bar {
      * indexes. Shared bars use registrations as both weak map keys and values,
      * avoiding a separate identity-key allocation.
      */
-    private static final class RetainingSeriesRegistration extends WeakReference<BaseBarSeries> {
+    private static class RetainingSeriesRegistration extends WeakReference<BaseBarSeries> {
 
         private final int identityHash;
-        /**
-         * The bar of a shared registration (weak, so a pending queue entry never keeps
-         * the bar alive); {@code null} for the single-owner registration, which is not
-         * enqueued.
-         */
-        private final WeakReference<BaseBar> bar;
         private int firstIndex;
         private NavigableMap<Integer, Boolean> additionalIndexes;
 
         private RetainingSeriesRegistration(final BaseBarSeries series, final int index) {
-            super(series);
-            this.identityHash = System.identityHashCode(series);
-            this.bar = null;
-            this.firstIndex = index;
+            this(series, index, null);
         }
 
         private RetainingSeriesRegistration(final BaseBarSeries series, final int index,
-                final WeakReference<BaseBar> bar) {
-            super(series, RegistrationReclaimer.QUEUE);
+                final ReferenceQueue<BaseBarSeries> queue) {
+            super(series, queue);
             this.identityHash = System.identityHashCode(series);
-            this.bar = bar;
             this.firstIndex = index;
         }
 
@@ -284,49 +274,97 @@ public class BaseBar implements Bar {
     }
 
     /**
+     * Registration of a bar retained by several series. Only these are enqueued on
+     * the reclaimer queue and carry the bar, so the single-owner registration of
+     * every unshared bar stays as small as before.
+     */
+    @SuppressFBWarnings(value = "EQ_DOESNT_OVERRIDE_EQUALS", justification = "A registration is identified by its series alone; the bar reference only lets the reclaimer find the bar.")
+    private static final class SharedRetainingSeriesRegistration extends RetainingSeriesRegistration {
+
+        /**
+         * The bar (weak, so a pending queue entry never keeps the bar alive).
+         */
+        private final WeakReference<BaseBar> bar;
+
+        private SharedRetainingSeriesRegistration(final BaseBarSeries series, final int index,
+                final WeakReference<BaseBar> bar) {
+            super(series, index, RegistrationReclaimer.queue());
+            this.bar = bar;
+        }
+    }
+
+    /**
      * Compacts shared bars whose retaining series were collected. One daemon
      * thread, started with the first shared bar, waits on the queue of all shared
      * registrations, so a bar returns to the single-owner registration even if it
      * is never used again; nothing runs on the read path.
      *
      * <p>
-     * The thread runs for the rest of the JVM's life: an entry can arrive at any
-     * time after the last shared bar was created, so it cannot stop when idle. In a
-     * redeployable class loader it therefore keeps ta4j's loader reachable after
-     * undeploy, like other library threads; a JVM that never shares a bar between
-     * series never starts it.
+     * The thread runs for the rest of the JVM's life unless it is interrupted: an
+     * entry can arrive at any time after the last shared bar was created, so it
+     * cannot stop when idle. In a redeployable class loader it therefore keeps
+     * ta4j's loader reachable after undeploy, like other library threads; a JVM
+     * that never shares a bar between series never starts it. After an interrupt,
+     * or if it could not be started, shared bars are still compacted when a series
+     * attaches or detaches them.
      */
     private static final class RegistrationReclaimer {
         private static final Logger LOG = LoggerFactory.getLogger(RegistrationReclaimer.class);
-        private static final ReferenceQueue<BaseBarSeries> QUEUE = new ReferenceQueue<>();
-
-        static {
-            final Thread thread = new Thread(RegistrationReclaimer::run, "ta4j-retained-bar-reclaimer");
-            thread.setDaemon(true);
-            // no context class loader, so the thread does not pin an application's loader
-            thread.setContextClassLoader(null);
-            thread.start();
-        }
+        /**
+         * The queue of all shared registrations, or {@code null} if the thread could
+         * not be started: registrations are then not enqueued (nothing would drain
+         * them) and a shared bar is compacted when it is attached or detached again.
+         */
+        private static final ReferenceQueue<BaseBarSeries> QUEUE = startReclaimer();
+        /** Cleared when the thread ends, so no entry is queued that nothing drains. */
+        private static volatile boolean running = QUEUE != null;
 
         private RegistrationReclaimer() {
         }
 
-        private static void run() {
+        /**
+         * @return the queue for a new shared registration, or {@code null} while no
+         *         reclaimer drains it
+         */
+        private static ReferenceQueue<BaseBarSeries> queue() {
+            return running ? QUEUE : null;
+        }
+
+        private static ReferenceQueue<BaseBarSeries> startReclaimer() {
+            final ReferenceQueue<BaseBarSeries> queue = new ReferenceQueue<>();
+            try {
+                // no inherited thread locals: they would stay reachable for the JVM's life
+                final Thread thread = new Thread(null, () -> run(queue), "ta4j-retained-bar-reclaimer", 0, false);
+                thread.setDaemon(true);
+                // no context class loader, so the thread does not pin an application's loader
+                thread.setContextClassLoader(null);
+                thread.start();
+                return queue;
+            } catch (RuntimeException | OutOfMemoryError e) {
+                // for example a container thread limit: sharing bars must keep working
+                LOG.warn("Could not start the retained-bar reclaimer; shared bars are compacted when they are"
+                        + " attached or detached", e);
+                return null;
+            }
+        }
+
+        private static void run(final ReferenceQueue<BaseBarSeries> queue) {
             while (true) {
                 try {
-                    final Reference<? extends BaseBarSeries> cleared = QUEUE.remove();
-                    if (cleared instanceof RetainingSeriesRegistration registration && registration.bar != null) {
+                    if (queue.remove() instanceof SharedRetainingSeriesRegistration registration) {
                         final BaseBar bar = registration.bar.get();
                         if (bar != null) {
                             bar.reclaimRetainingSeries(registration);
                         }
                     }
                 } catch (InterruptedException e) {
-                    // the queue serves every shared bar of the JVM: keep draining it
-                    Thread.interrupted();
-                } catch (RuntimeException | Error e) {
-                    // the only reclaimer: if it ended, cleared registrations would stay in the
-                    // queue for good
+                    // only an explicit interrupt stops the thread; entries already queued stay
+                    // until their bar is attached or detached again
+                    running = false;
+                    Thread.currentThread().interrupt();
+                    return;
+                } catch (RuntimeException e) {
+                    // the only reclaimer: keep draining the queue
                     LOG.warn("Could not compact a retained bar registration", e);
                 }
             }
@@ -524,8 +562,8 @@ public class BaseBar implements Bar {
                 if (registration != null) {
                     registration.attach(index);
                 } else {
-                    final RetainingSeriesRegistration newRegistration = new RetainingSeriesRegistration(series, index,
-                            retainingBarReference);
+                    final RetainingSeriesRegistration newRegistration = new SharedRetainingSeriesRegistration(series,
+                            index, retainingBarReference);
                     retainingSeries.put(newRegistration, newRegistration);
                 }
                 return;
@@ -562,11 +600,11 @@ public class BaseBar implements Bar {
             final BaseBarSeries series, final int index) {
         final WeakReference<BaseBar> barReference = new WeakReference<>(this);
         final Map<RetainingSeriesRegistration, RetainingSeriesRegistration> registrations = new HashMap<>(4);
-        final RetainingSeriesRegistration existing = new RetainingSeriesRegistration(owner,
+        final RetainingSeriesRegistration existing = new SharedRetainingSeriesRegistration(owner,
                 ownerRegistration.firstIndex(), barReference);
         existing.additionalIndexes = ownerRegistration.additionalIndexes;
         registrations.put(existing, existing);
-        final RetainingSeriesRegistration added = new RetainingSeriesRegistration(series, index, barReference);
+        final RetainingSeriesRegistration added = new SharedRetainingSeriesRegistration(series, index, barReference);
         registrations.put(added, added);
         retainingSeriesOwner = null;
         retainingBarReference = barReference;
@@ -604,9 +642,11 @@ public class BaseBar implements Bar {
     }
 
     /**
-     * Drops the registrations of collected series. The reclaimer does the same in
-     * the background; this keeps a bar that is used again consistent before the
-     * reclaimer reached it.
+     * Drops the registrations of collected series when a series attaches or
+     * detaches the bar. The reclaimer does the same in the background; this keeps
+     * the registrations consistent before the reclaimer reached them, or without it
+     * if it could not be started. Mutations skip cleared registrations instead of
+     * scanning for them.
      */
     private void purgeClearedRetainingSeries() {
         if (retainingSeries == null) {
@@ -1102,7 +1142,6 @@ public class BaseBar implements Bar {
      */
     private ConcurrentBarSeries[] concurrentRetainingSeries() {
         synchronized (this) {
-            purgeClearedRetainingSeries();
             if (retainingSeries == null) {
                 final BaseBarSeries owner = retainingSeriesOwner == null ? null : retainingSeriesOwner.get();
                 return owner instanceof ConcurrentBarSeries concurrentOwner
@@ -1145,7 +1184,7 @@ public class BaseBar implements Bar {
             final BaseBarSeries origin, final ConcurrentBarSeries[] leases, final Throwable failure) {
         final List<RetainedSeriesMutation> mutations;
         synchronized (this) {
-            purgeClearedRetainingSeries();
+            // cleared registrations are skipped below; attach and detach purge them
             if (retainingSeriesOwner == null && retainingSeries == null) {
                 mutations = List.of();
             } else {

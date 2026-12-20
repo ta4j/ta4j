@@ -18,6 +18,7 @@ import org.openjdk.jmh.annotations.State;
 import org.openjdk.jmh.annotations.Warmup;
 import org.openjdk.jmh.infra.Blackhole;
 import org.ta4j.core.BarSeries;
+import org.ta4j.core.BaseBar;
 import org.ta4j.core.indicators.averages.SMAIndicator;
 import org.ta4j.core.indicators.helpers.ClosePriceIndicator;
 
@@ -32,7 +33,16 @@ import org.ta4j.core.indicators.helpers.ClosePriceIndicator;
  * {@value #WINDOW}-bar windows from a shared parent with {@code getSubSeries},
  * reads an SMA on each and drops it, as in a walk-forward analysis: the
  * parent's bars are shared and later compacted. Scored per window.</li>
+ * <li>{@code singleOwnerMutation} and {@code sharedBarMutation} - change the
+ * close price of one bar per operation, on a series that owns its bars alone
+ * and on one whose bars a live {@code getSubSeries} window also retains. A
+ * mutation notifies every retaining series. Scored per mutation.</li>
  * </ul>
+ *
+ * <p>
+ * The heap of a single-owner bar is not measurable with JMH: compare the
+ * retained heap of a large single-owner series after garbage collection
+ * instead.
  *
  * <p>
  * Indicator reads on a single-owner or shared series are covered by
@@ -61,6 +71,51 @@ public class SharedBarJmhBenchmark {
         public void setUp() {
             series = CachedIndicatorBenchmark.buildSeries(BAR_COUNT);
         }
+    }
+
+    /** A series whose bars are retained by nothing else. */
+    @State(Scope.Thread)
+    public static class SingleOwner {
+
+        BarSeries series;
+        int next;
+
+        @Setup(Level.Trial)
+        public void setUp() {
+            series = CachedIndicatorBenchmark.buildSeries(BAR_COUNT);
+        }
+    }
+
+    /** A series whose bars a live window also retains. */
+    @State(Scope.Thread)
+    public static class SharedOwners {
+
+        BarSeries series;
+        BarSeries window;
+        int next;
+
+        @Setup(Level.Trial)
+        public void setUp() {
+            series = CachedIndicatorBenchmark.buildSeries(BAR_COUNT);
+            window = series.getSubSeries(0, BAR_COUNT);
+        }
+    }
+
+    @Benchmark
+    public void singleOwnerMutation(SingleOwner state, Blackhole blackhole) {
+        blackhole.consume(mutate(state.series, state.next++));
+    }
+
+    @Benchmark
+    public void sharedBarMutation(SharedOwners state, Blackhole blackhole) {
+        blackhole.consume(mutate(state.series, state.next++));
+        blackhole.consume(state.window);
+    }
+
+    private static long mutate(BarSeries series, int counter) {
+        BaseBar bar = (BaseBar) series.getBar(Math.floorMod(counter, BAR_COUNT));
+        bar.addPrice(bar.getClosePrice());
+        return series.getBarHistoryRevision();
     }
 
     @Benchmark
