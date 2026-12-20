@@ -314,7 +314,7 @@ class NamedComponentRegistryTest {
     }
 
     @Test
-    public void defaultScanOfARegistryCreatedDuringAFailedAtomicActionRunsAgain() {
+    public void defaultScanOfARegistryCreatedDuringAFailedAtomicActionRunsAgain() throws Exception {
         List<NamedComponentRegistry<NamedStrategy>> created = new ArrayList<>();
         assertThrows(IllegalStateException.class,
                 () -> NamedComponentRegistry.atomically(OWNER, NamedStrategyFixture.class.getClassLoader(), () -> {
@@ -325,6 +325,10 @@ class NamedComponentRegistryTest {
                     throw new IllegalStateException("rejected");
                 }));
 
+        Class<? extends NamedStrategy> probe = Class
+                .forName("org.ta4j.core.strategy.named.NamedStrategyTest$ScanOnlyStrategyProbe")
+                .asSubclass(NamedStrategy.class);
+        assertFalse(created.getFirst().unregisterImplementation(probe));
         assertTrue(created.getFirst().lookup("ScanOnlyStrategyProbe").isPresent());
     }
 
