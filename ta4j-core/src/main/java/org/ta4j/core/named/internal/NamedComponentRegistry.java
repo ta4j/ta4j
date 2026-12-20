@@ -159,7 +159,8 @@ public final class NamedComponentRegistry<T> {
         Map<NamedComponentRegistry<?>, Snapshot> snapshots = new IdentityHashMap<>();
         synchronized (LOCK) {
             for (NamedComponentRegistry<?> registry : instances()) {
-                snapshots.put(registry, new Snapshot(Map.copyOf(registry.registry), Set.copyOf(registry.scannedTypes)));
+                snapshots.put(registry, new Snapshot(Map.copyOf(registry.registry), Set.copyOf(registry.scannedTypes),
+                        Set.copyOf(registry.scannedPackages)));
             }
         }
         try {
@@ -180,8 +181,9 @@ public final class NamedComponentRegistry<T> {
         }
     }
 
-    private record Snapshot(Map<String, List<?>> registrations, Set<Class<?>> scannedTypes) {
-        static final Snapshot EMPTY = new Snapshot(Map.of(), Set.of());
+    private record Snapshot(Map<String, List<?>> registrations, Set<Class<?>> scannedTypes,
+            Set<String> scannedPackages) {
+        static final Snapshot EMPTY = new Snapshot(Map.of(), Set.of(), Set.of());
     }
 
     @SuppressWarnings("unchecked")
@@ -211,6 +213,9 @@ public final class NamedComponentRegistry<T> {
                 registry.put(key, List.copyOf(restored));
             }
         }
+        // Packages scanned meanwhile are rescanned on demand; rescanning is idempotent.
+        scannedPackages.retainAll(snapshot.scannedPackages());
+        scannedTypes.removeIf(type -> type.getClassLoader() == scope && !snapshot.scannedTypes().contains(type));
     }
 
     private static <T> boolean adoptedByAnotherOwner(Registration<T> entry, Object owner, List<Registration<T>> now) {
