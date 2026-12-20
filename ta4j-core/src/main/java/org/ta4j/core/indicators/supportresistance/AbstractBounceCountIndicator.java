@@ -35,6 +35,14 @@ public abstract class AbstractBounceCountIndicator extends CachedIndicator<Num> 
     private final Num bucketSize;
     private transient Map<Integer, Integer> bounceIndexCache;
     private transient int lastPrunedCacheBeginIndex;
+    /**
+     * Running tally of the full-history mode ({@code lookbackCount <= 0}): every
+     * value there tallies the same bars from the first retained bar on, so the next
+     * value only has to add the bars after the last one counted. It never contains
+     * the still-forming last bar of the series. Guarded by {@link #tallyLock}.
+     */
+    private transient Tally fullHistoryTally;
+    private final transient Object tallyLock = new Object();
 
     /**
      * Constructor using {@link ClosePriceIndicator}.
@@ -113,10 +121,16 @@ public abstract class AbstractBounceCountIndicator extends CachedIndicator<Num> 
             return NaN;
         }
 
+        if (lookbackCount <= 0 && series.getBarHistoryRevision() >= 0L) {
+            return valueOfFullHistory(series, index);
+        }
         int startIndex = computeStartIndex(index, series);
-        List<PriceBucket> buckets = tallyBounces(startIndex, index);
-        PriceBucket bestBucket = selectBestBucket(buckets);
-
+        Tally tally = new Tally(startIndex, seedPreviousIndex(startIndex));
+        if (tally.previousIndex >= 0) {
+            tally.previousValue = priceIndicator.getValue(tally.previousIndex);
+        }
+        tallyBounces(tally, index);
+        PriceBucket bestBucket = selectBestBucket(tally.buckets);
         if (bestBucket == null) {
             bounceIndexCache().put(index, -1);
             return NaN;
@@ -165,18 +179,84 @@ public abstract class AbstractBounceCountIndicator extends CachedIndicator<Num> 
     }
 
     /**
-     * Implements tally bounces.
+     * Returns the value of the full history up to {@code index} and records its
+     * bounce index, continuing the running tally when it still describes the
+     * series. A changed or removed bar at or before the last counted bar, an
+     * invalidated cache entry of that bar, or a query at or before it restarts the
+     * tally at the first retained bar.
+     *
+     * <p>
+     * The last bar of the series may still change, so it is never committed: the
+     * tally is advanced through the bar before it, and the last bar is counted on a
+     * copy. A calculation that read a transient source value returns its value but
+     * commits nothing, like the windowed mode.
      */
-    private List<PriceBucket> tallyBounces(int startIndex, int endIndex) {
-        List<PriceBucket> buckets = new ArrayList<>();
+    private Num valueOfFullHistory(BarSeries series, int index) {
+        boolean terminal = index == series.getEndIndex();
+        if (terminal && index > series.getBeginIndex()) {
+            // commits the tally through the previous bar and caches that bar, so the
+            // cache check below sees it
+            getValue(index - 1);
+        }
+        synchronized (tallyLock) {
+            Tally tally = fullHistoryTally;
+            // the revision the bars are read at: a change after it shows in the next
+            // snapshot
+            BarSeries.BarSeriesChangeSnapshot snapshot = series
+                    .getBarSeriesChangeSnapshot(tally == null ? -1L : tally.revision);
+            long revision = snapshot.revision();
+            if (tally != null) {
+                boolean changedBeforeEnd = snapshot.earliestChangedIndex() >= 0
+                        && snapshot.earliestChangedIndex() <= tally.endIndex;
+                // a dropped cache entry also covers changes of a dependency on another
+                // series, which the own series' snapshot does not show
+                boolean invalidated = tally.endIndex >= tally.startIndex && !isCached(tally.endIndex);
+                if (revision < 0L || changedBeforeEnd || invalidated || tally.startIndex != series.getBeginIndex()
+                        || index <= tally.endIndex) {
+                    tally = null;
+                }
+            }
+            if (tally == null) {
+                tally = new Tally(series.getBeginIndex(), -1);
+            }
+            // kept only after a complete advance: a source that throws or returns a
+            // transient value must not leave a half-advanced tally behind
+            fullHistoryTally = null;
+            tallyBounces(tally, terminal ? index - 1 : index);
+            if (!isResultTransient()) {
+                tally.revision = revision;
+                fullHistoryTally = tally;
+            }
+            Tally counted = tally;
+            if (terminal) {
+                counted = tally.copy();
+                tallyBounces(counted, index);
+            }
+            PriceBucket bestBucket = selectBestBucket(counted.buckets);
+            // read inside the monitor: another thread may advance the same buckets
+            // afterwards
+            if (bestBucket == null) {
+                bounceIndexCache().put(index, -1);
+                return NaN;
+            }
+            bounceIndexCache().put(index, bestBucket.getLastIndex());
+            return bestBucket.getRepresentativePrice();
+        }
+    }
+
+    /**
+     * Adds the bars after {@code tally.endIndex} through {@code endIndex} to the
+     * tally.
+     */
+    private void tallyBounces(Tally tally, int endIndex) {
         Num zero = getBarSeries().numFactory().zero();
-
-        int seededIndex = seedPreviousIndex(startIndex);
-        Num previousValue = seededIndex >= 0 ? priceIndicator.getValue(seededIndex) : null;
-        int previousIndex = seededIndex;
-        Integer previousDirection = null;
-
-        for (int i = startIndex; i <= endIndex; i++) {
+        // the loop runs on locals, written back once
+        Num previousValue = tally.previousValue;
+        int previousIndex = tally.previousIndex;
+        Integer previousDirection = tally.previousDirection;
+        int startIndex = tally.startIndex;
+        List<PriceBucket> buckets = tally.buckets;
+        for (int i = tally.endIndex + 1; i <= endIndex; i++) {
             Num value = priceIndicator.getValue(i);
             if (!Num.isFinite(value)) {
                 continue;
@@ -212,8 +292,10 @@ public abstract class AbstractBounceCountIndicator extends CachedIndicator<Num> 
             previousValue = value;
             previousIndex = i;
         }
-
-        return buckets;
+        tally.previousValue = previousValue;
+        tally.previousIndex = previousIndex;
+        tally.previousDirection = previousDirection;
+        tally.endIndex = Math.max(tally.endIndex, endIndex);
     }
 
     /**
@@ -296,6 +378,42 @@ public abstract class AbstractBounceCountIndicator extends CachedIndicator<Num> 
      */
     protected abstract boolean shouldRecordBounce(int previousDirection, int newDirection);
 
+    /**
+     * Bounce tally from {@code startIndex} through {@code endIndex}: the buckets so
+     * far and the last finite price with its direction.
+     */
+    private static final class Tally {
+        private final int startIndex;
+        private final List<PriceBucket> buckets = new ArrayList<>();
+        private int endIndex;
+        private Num previousValue;
+        private int previousIndex;
+        private Integer previousDirection;
+        private long revision;
+
+        private Tally(int startIndex, int seededIndex) {
+            this.startIndex = startIndex;
+            this.endIndex = startIndex - 1;
+            this.previousIndex = seededIndex;
+        }
+
+        /**
+         * Returns an independent copy whose buckets can be advanced without changing
+         * this tally.
+         */
+        private Tally copy() {
+            Tally copy = new Tally(startIndex, previousIndex);
+            for (PriceBucket bucket : buckets) {
+                copy.buckets.add(bucket.copy());
+            }
+            copy.endIndex = endIndex;
+            copy.previousValue = previousValue;
+            copy.previousDirection = previousDirection;
+            copy.revision = revision;
+            return copy;
+        }
+    }
+
     private static final class PriceBucket {
         private final Num anchorPrice;
         private Num representativePrice;
@@ -312,6 +430,16 @@ public abstract class AbstractBounceCountIndicator extends CachedIndicator<Num> 
             this.count = 1;
             this.lastIndex = initialIndex;
             this.numFactory = numFactory;
+        }
+
+        /**
+         * Returns an independent copy of this bucket.
+         */
+        private PriceBucket copy() {
+            PriceBucket copy = new PriceBucket(anchorPrice, lastIndex, numFactory);
+            copy.representativePrice = representativePrice;
+            copy.count = count;
+            return copy;
         }
 
         /**

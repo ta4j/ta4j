@@ -87,6 +87,24 @@ public class TrendLineIndicatorConfigurationTest extends AbstractIndicatorTest<I
     }
 
     @Test
+    public void shouldReadOnlyTheSwingsOfTheWindow() {
+        final BarSeries series = seriesFromLows(9d, 7d, 11d, 6d, 10d, 5d, 12d, 8d);
+        final StaticSwingIndicator causalSwings = new StaticSwingIndicator(new LowPriceIndicator(series),
+                List.of(1, 3, 5, 7));
+        final TrendLineSupportIndicator causal = TrendLineSupportIndicator.causal(causalSwings, 3);
+        final StaticSwingIndicator anchoredSwings = new StaticSwingIndicator(new LowPriceIndicator(series),
+                List.of(1, 3, 5, 7));
+        final TrendLineSupportIndicator anchored = new TrendLineSupportIndicator(anchoredSwings, 3, 0.40d, 0.15d, 0.15d,
+                0.15d, 0.15d);
+
+        causal.getValue(6);
+        anchored.getValue(series.getEndIndex());
+
+        assertThat(causalSwings.requestedLowerBounds).isNotEmpty().containsOnly(4);
+        assertThat(anchoredSwings.requestedLowerBounds).isNotEmpty().containsOnly(5);
+    }
+
+    @Test
     public void shouldReturnSegmentWhenQueriedBeforeGetValue() {
         final var builder = new MockBarSeriesBuilder().withNumFactory(numFactory);
         final var series = builder.build();
@@ -340,6 +358,7 @@ public class TrendLineIndicatorConfigurationTest extends AbstractIndicatorTest<I
 
         private final List<Integer> swingIndexes;
         private final Indicator<Num> priceIndicator;
+        private final List<Integer> requestedLowerBounds = new ArrayList<>();
 
         private StaticSwingIndicator(Indicator<Num> priceIndicator, List<Integer> swingIndexes) {
             super(priceIndicator);
@@ -378,6 +397,12 @@ public class TrendLineIndicatorConfigurationTest extends AbstractIndicatorTest<I
                 }
             }
             return result;
+        }
+
+        @Override
+        public List<Integer> getSwingPointIndexesBetween(int fromIndex, int index) {
+            requestedLowerBounds.add(fromIndex);
+            return RecentSwingIndicator.super.getSwingPointIndexesBetween(fromIndex, index);
         }
 
         @Override

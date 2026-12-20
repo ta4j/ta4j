@@ -73,6 +73,33 @@ public interface RecentSwingIndicator extends Indicator<Num> {
     List<Integer> getSwingPointIndexesUpTo(int index);
 
     /**
+     * Returns the confirmed swing point indexes discoverable with the data
+     * available up to {@code index} that are not before {@code fromIndex}.
+     *
+     * <p>
+     * Equals {@link #getSwingPointIndexesUpTo(int)} without the swings before
+     * {@code fromIndex}. Callers that only need a recent window should prefer this
+     * method: an implementation can then return the window without copying every
+     * earlier swing. The default implementation filters
+     * {@link #getSwingPointIndexesUpTo(int)}.
+     *
+     * @param fromIndex the minimum swing point index (inclusive)
+     * @param index     the maximum index to evaluate (inclusive)
+     * @return immutable list of swing point indexes in chronological order, all of
+     *         which lie between {@code fromIndex} and {@code index}; empty when
+     *         {@code fromIndex} is greater than {@code index}
+     * @since 0.31.2
+     */
+    default List<Integer> getSwingPointIndexesBetween(int fromIndex, int index) {
+        final List<Integer> swingPointIndexes = getSwingPointIndexesUpTo(index);
+        int first = 0;
+        while (first < swingPointIndexes.size() && swingPointIndexes.get(first) < fromIndex) {
+            first++;
+        }
+        return List.copyOf(swingPointIndexes.subList(first, swingPointIndexes.size()));
+    }
+
+    /**
      * Returns all confirmed swing point indexes discoverable with the current bar
      * series data.
      *
