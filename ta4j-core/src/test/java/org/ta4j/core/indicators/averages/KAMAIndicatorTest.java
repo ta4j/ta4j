@@ -92,6 +92,17 @@ public class KAMAIndicatorTest extends AbstractIndicatorTest<Indicator<Num>, Num
     }
 
     @Test
+    public void flatWindowDoesNotTurnLaterValuesIntoNaN() {
+        var series = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(10, 11, 12, 12, 12, 13).build();
+        var kama = new KAMAIndicator(new ClosePriceIndicator(series), 2, 2, 30);
+
+        assertNumEquals(11.6914, kama.getValue(3));
+        // the closes of bars 2 to 4 are equal
+        assertNumEquals(11.8285, kama.getValue(4));
+        assertNumEquals(12.3492, kama.getValue(5));
+    }
+
+    @Test
     public void getValueOnDeepIndicesShouldNotCauseStackOverflow() {
         var series = new MockBarSeriesBuilder().withNumFactory(numFactory).withDefaultData().build();
         series.setMaximumBarCount(5000);
