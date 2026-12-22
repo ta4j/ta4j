@@ -1933,6 +1933,10 @@ public class StrategySerializationTest {
             assertThat(after.isSatisfied(2)).isTrue();
             String withParameter = json.replace("\"components\"", "\"parameters\":{\"level\":3},\"components\"");
             assertThrows(RuntimeException.class, () -> StrategySerialization.fromJson(series, withParameter));
+            String withMetadata = json.replace("\"components\"",
+                    "\"parameters\":{\"__customName\":\"Pair\"},\"components\"");
+            assertThat(StrategySerialization.fromJson(series, withMetadata).getEntryRule().getClass())
+                    .isSameAs(before.getClass());
             String ambiguous = json.replace("\"components\":[", "\"components\":[{\"type\":\"acme.composite.Leaf\"},");
             assertThrows(RuntimeException.class, () -> StrategySerialization.fromJson(series, ambiguous));
         }

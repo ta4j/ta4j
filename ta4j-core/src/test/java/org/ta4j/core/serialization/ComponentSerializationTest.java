@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.google.gson.JsonParseException;
 import java.net.URLClassLoader;
+import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
@@ -495,6 +496,52 @@ public class ComponentSerializationTest {
             assertThat(ComponentSerialization.parse("""
                     {"type":"acme.plugin.OddStrategy","rules":[{"type":"A"}],"components":[{"type":"B"}]}
                     """).getComponents()).extracting(ComponentDescriptor::getType).containsExactly("B");
+        } finally {
+            MockPlugins.unregisterAll();
+        }
+    }
+
+    @Test
+    public void mixedPayloadOfAResolvedStrategyPrefersRules() throws Exception {
+        String strategySource = """
+                package acme.plugin;
+
+                import org.ta4j.core.BaseStrategy;
+                import org.ta4j.core.rules.BooleanRule;
+
+                public class %1$s extends BaseStrategy {
+                    public %1$s() {
+                        super(BooleanRule.TRUE, BooleanRule.FALSE);
+                    }
+                }
+                """;
+        ClassLoader parent = MockPlugins.class.getClassLoader();
+        try (URLClassLoader rules = MockPlugins.compile(MockPlugins.newRoot("same-name-rule"),
+                Map.of("acme.plugin.OddStrategy", """
+                        package acme.plugin;
+
+                        import org.ta4j.core.rules.BooleanRule;
+
+                        public class OddStrategy extends BooleanRule {
+                            public OddStrategy() {
+                                super(true);
+                            }
+                        }
+                        """), "", parent, "");
+                URLClassLoader strategies = MockPlugins
+                        .compile(MockPlugins.newRoot("rule-named-strategy"),
+                                Map.of("acme.plugin.OddRule", strategySource.formatted("OddRule"),
+                                        "acme.plugin.OddStrategy", strategySource.formatted("OddStrategy")),
+                                "", parent, "")) {
+            TypeResolver.register(MockPlugins.FIRST_OWNER, TypeResolver.definedBy(strategies));
+            TypeResolver.register(MockPlugins.SECOND_OWNER, TypeResolver.definedBy(rules));
+
+            for (String type : List.of("OddRule", "OddStrategy")) {
+                assertThat(ComponentSerialization.parse("""
+                        {"type":"acme.plugin.%s","rules":[{"type":"A"}],"components":[{"type":"B"}]}
+                        """.formatted(type)).getComponents()).extracting(ComponentDescriptor::getType)
+                        .containsExactly("A");
+            }
         } finally {
             MockPlugins.unregisterAll();
         }

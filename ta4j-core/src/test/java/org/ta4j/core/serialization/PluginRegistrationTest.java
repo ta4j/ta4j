@@ -11,6 +11,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.lang.ref.WeakReference;
+import java.lang.reflect.Constructor;
 import java.net.URLClassLoader;
 import java.util.ArrayList;
 import java.util.List;
@@ -222,6 +223,11 @@ class PluginRegistrationTest {
             loader.loadClass(MockPlugins.STRATEGY)
                     .getConstructor(BarSeries.class, String[].class)
                     .newInstance(series, new String[] { "0" });
+            Constructor<?> unlisted = loader.loadClass(MockPlugins.PACKAGE + ".HiddenStrategy")
+                    .getDeclaredConstructor(BarSeries.class, String[].class);
+            unlisted.setAccessible(true);
+            unlisted.newInstance(series, new String[] { "0" });
+            assertTrue(NamedStrategy.lookup("HiddenStrategy").isPresent());
             try (PluginRegistration plugin = PluginRegistration.register(loader)) {
                 assertSame(plugin.namedRules().getFirst(), NamedRule.fromLabel(series, "PluginNamedRule").getClass());
                 Strategy strategy = new BaseStrategy("Plugin", MockPlugins.newPluginRule(loader, series),

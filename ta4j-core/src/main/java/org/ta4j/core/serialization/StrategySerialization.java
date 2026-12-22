@@ -1013,7 +1013,7 @@ public final class StrategySerialization {
             } catch (RuleSerializationException ex) {
                 // Inference ignores the factories of child rules, which a composite may need.
                 // The composite constructor takes no parameters and would drop them silently.
-                if (!descriptor.getParameters().isEmpty()) {
+                if (!descriptor.getParameters().keySet().stream().allMatch(key -> key.startsWith("__"))) {
                     throw ex;
                 }
                 return instantiateComposite(series, descriptor, parentContext, ruleType, true).orElseThrow(() -> ex);

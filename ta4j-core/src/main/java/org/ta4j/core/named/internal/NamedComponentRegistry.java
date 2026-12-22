@@ -168,7 +168,7 @@ public final class NamedComponentRegistry<T> {
         }
         boolean registered = false;
         try {
-            Batch batch = new Batch(owner, loader, new ArrayList<>());
+            Batch batch = new Batch(owner, loader, new LinkedHashMap<>());
             Batch enclosing = CURRENT_BATCH.get();
             R result;
             CURRENT_BATCH.set(batch);
@@ -182,7 +182,11 @@ public final class NamedComponentRegistry<T> {
                 }
             }
             synchronized (LOCK) {
-                List<Runnable> publications = batch.registrations().stream().map(Supplier::get).toList();
+                List<Runnable> publications = batch.typesByRegistry()
+                        .entrySet()
+                        .stream()
+                        .map(staged -> staged.getKey().publication(batch, staged.getValue()))
+                        .toList();
                 publish.run();
                 publications.forEach(Runnable::run);
             }
@@ -213,7 +217,8 @@ public final class NamedComponentRegistry<T> {
         }
     }
 
-    private record Batch(Object owner, ClassLoader loader, List<Supplier<Runnable>> registrations) {
+    private record Batch(Object owner, ClassLoader loader,
+            Map<NamedComponentRegistry<?>, List<Class<?>>> typesByRegistry) {
     }
 
     private static boolean definedByProviderLoader(Class<?> type) {
@@ -376,14 +381,18 @@ public final class NamedComponentRegistry<T> {
                         + " is not defined by the given class loader");
             }
         }
-        batch.registrations().add(() -> {
-            Runnable publication = validated(owner, types);
-            return () -> {
-                publication.run();
-                dropUnowned(loader);
-            };
-        });
+        batch.typesByRegistry().computeIfAbsent(this, key -> new ArrayList<>()).addAll(types);
         return types;
+    }
+
+    private Runnable publication(Batch batch, List<Class<?>> staged) {
+        List<Class<? extends T>> types = new ArrayList<>();
+        staged.forEach(type -> types.add(type.asSubclass(componentType)));
+        Runnable publication = validated(batch.owner(), types);
+        return () -> {
+            publication.run();
+            dropUnowned(batch.loader());
+        };
     }
 
     /**

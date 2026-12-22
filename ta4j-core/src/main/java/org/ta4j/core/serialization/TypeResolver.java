@@ -22,9 +22,10 @@ import java.util.Optional;
  * with one message.
  * <p>
  * Registering a resolver is an explicit opt-in, so its types also resolve from
- * untrusted descriptors, like a registered {@code NamedRule}; untrusted
- * reconstruction still only uses public constructors. A resolver must not
- * initialize the classes it returns; {@link #definedBy(ClassLoader)} does not.
+ * untrusted descriptors, like a registered {@code NamedRule}. Untrusted
+ * reconstruction of a resolved type only uses public constructors, unless the
+ * type is also a registered {@code NamedRule}. A resolver must not initialize
+ * the classes it returns; {@link #definedBy(ClassLoader)} does not.
  * Reconstructing a class does initialize it, so one that registers itself as a
  * named strategy or rule stays registered after its resolver is removed.
  * <p>

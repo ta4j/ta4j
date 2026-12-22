@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -262,6 +263,52 @@ class NamedComponentRegistryTest {
                     reader.getFirst().get(30, TimeUnit.SECONDS));
             assertEquals(Optional.of(loader.loadClass(MockPlugins.STRATEGY)), registry.lookup("PluginStrategy"));
             assertTrue(registry.lookup("NamedStrategyFixture").isPresent());
+        }
+    }
+
+    @Test
+    public void registrationsStagedTogetherConflictWithEachOther() throws Exception {
+        NamedComponentRegistry<NamedStrategy> registry = newRegistry();
+        String nested = """
+                    public static class %s {
+                        public static class Same extends NamedStrategy {
+                            public Same() {
+                                super("Same", BooleanRule.TRUE, BooleanRule.FALSE);
+                            }
+                        }
+                    }
+                """;
+        try (URLClassLoader loader = MockPlugins.compile(MockPlugins.newRoot("same-simple-name"),
+                Map.of("acme.plugin.Provider", """
+                        package acme.plugin;
+
+                        import java.util.List;
+                        import org.ta4j.core.rules.BooleanRule;
+                        import org.ta4j.core.strategy.named.NamedStrategy;
+                        import org.ta4j.core.strategy.named.NamedStrategyProvider;
+
+                        public class Provider implements NamedStrategyProvider {
+                            public List<Class<? extends NamedStrategy>> namedStrategies() {
+                                return List.of();
+                            }
+                        """ + nested.formatted("First") + nested.formatted("Second") + "}"), "acme.plugin.Provider",
+                MockPlugins.class.getClassLoader(), "")) {
+            List<Class<? extends NamedStrategy>> types = new ArrayList<>();
+            for (String outer : List.of("First", "Second")) {
+                types.add(loader.loadClass("acme.plugin.Provider$" + outer + "$Same").asSubclass(NamedStrategy.class));
+            }
+
+            assertThrows(IllegalStateException.class,
+                    () -> NamedComponentRegistry.registerTogether(OWNER, loader, () -> {
+                        for (Class<? extends NamedStrategy> type : types) {
+                            registry.registerProviders(OWNER, loader, NamedStrategyProvider.class,
+                                    provider -> List.of(type));
+                        }
+                        return null;
+                    }, () -> {
+                    }));
+
+            assertTrue(registry.lookup("Same").isEmpty());
         }
     }
 
