@@ -7,6 +7,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import java.net.URLClassLoader;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -17,14 +18,17 @@ import org.junit.jupiter.api.Test;
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.BaseStrategy;
 import org.ta4j.core.BaseTradingRecord;
+import org.ta4j.core.Indicator;
 import org.ta4j.core.Rule;
 import org.ta4j.core.Strategy;
 import org.ta4j.core.TradingRecord;
 import org.ta4j.core.Trade.TradeType;
+import org.ta4j.core.mocks.MockPlugins;
 import org.ta4j.core.named.NamedAssetRegistry;
 import org.ta4j.core.num.DecimalNumFactory;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
 import org.ta4j.core.num.DoubleNumFactory;
+import org.ta4j.core.num.Num;
 import org.ta4j.core.indicators.averages.SMAIndicator;
 import org.ta4j.core.indicators.averages.EMAIndicator;
 import org.ta4j.core.indicators.RSIIndicator;
@@ -68,6 +72,7 @@ public class StrategySerializationTest {
         NamedStrategy.unregisterImplementation(ToggleNamedStrategy.class);
         NamedStrategy.unregisterImplementation(MultiLevelToggleNamedStrategy.class);
         NamedStrategy.unregisterImplementation(AutoScanNamedStrategy.class);
+        MockPlugins.unregisterAll();
     }
 
     @Test
@@ -1667,5 +1672,298 @@ public class StrategySerializationTest {
                         .withParameters(Map.of("satisfied", false))
                         .build())
                 .build();
+    }
+
+    @Test
+    public void pluginStrategyRoundTripsThroughStrategySerialization() throws Exception {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3).build();
+        NamedStrategy.registerProviders(MockPlugins.FIRST_OWNER, MockPlugins.firstVersion());
+
+        Strategy strategy = NamedStrategy.fromLabel(series, "PluginStrategy_7");
+        Strategy restored = StrategySerialization.fromJson(series, StrategySerialization.toJson(strategy));
+
+        assertThat(restored.getClass()).isSameAs(MockPlugins.firstVersion().loadClass(MockPlugins.STRATEGY));
+        assertThat(restored.getName()).isEqualTo("PluginStrategy_7");
+    }
+
+    @Test
+    public void untrustedDescriptorsNeedAPublicConstructorForUnregisteredResolvedStrategies() {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3).build();
+        TypeResolver.register(MockPlugins.FIRST_OWNER, TypeResolver.definedBy(MockPlugins.firstVersion()));
+        String json = """
+                {"type":"acme.plugin.HiddenStrategy","label":"HiddenStrategy_1","parameters":{"unstableBars":0}}
+                """;
+
+        assertThrows(RuntimeException.class, () -> StrategySerialization.fromJson(series, json));
+        assertThat(StrategySerialization.fromTrustedJson(series, json).getName()).isEqualTo("HiddenStrategy_1");
+    }
+
+    @Test
+    public void untrustedStrategyChildrenSkipNonPublicDescriptorConstructorsOfResolvedRules() {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3).build();
+        TypeResolver.register(MockPlugins.FIRST_OWNER, TypeResolver.definedBy(MockPlugins.firstVersion()));
+        String json = """
+                {"type":"BaseStrategy","label":"Plugin","parameters":{"unstableBars":0},"rules":[{"type":"acme.plugin.Condition","label":"entry"},{"type":"acme.plugin.Condition","label":"exit"}]}
+                """;
+
+        assertThrows(RuntimeException.class, () -> StrategySerialization.fromJson(series, json));
+        assertThat(StrategySerialization.fromTrustedJson(series, json).getName()).isEqualTo("Plugin");
+    }
+
+    @Test
+    public void resolvedRulesWhoseNameLacksRuleRoundTripInStrategies() throws Exception {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3, 4, 5).build();
+        TypeResolver.register(MockPlugins.FIRST_OWNER, TypeResolver.definedBy(MockPlugins.firstVersion()));
+        Class<?> gateType = MockPlugins.firstVersion().loadClass(MockPlugins.PACKAGE + ".Gate");
+        Rule gate = (Rule) gateType.getConstructor(Indicator.class, Indicator.class)
+                .newInstance(MockPlugins.newPluginIndicator(MockPlugins.firstVersion(), series),
+                        new ClosePriceIndicator(series));
+        Strategy strategy = new BaseStrategy("Gated", gate, new SerializableRule(false));
+
+        Strategy restored = StrategySerialization.fromJson(series, StrategySerialization.toJson(strategy));
+
+        assertThat(gate.isSatisfied(3)).isTrue();
+        assertThat(restored.getEntryRule().getClass()).isSameAs(gateType);
+        assertThat(restored.getEntryRule().isSatisfied(3)).isTrue();
+    }
+
+    private static final String THRESHOLD_SOURCE = """
+            package acme.threshold;
+
+            import org.ta4j.core.BarSeries;
+            import org.ta4j.core.TradingRecord;
+            import org.ta4j.core.num.Num;
+            import org.ta4j.core.rules.named.NamedRule;
+
+            public class Threshold extends NamedRule {
+                private final Num amount;
+
+                public Threshold(Num amount) {
+                    super(Threshold.class, amount.toString());
+                    this.amount = amount;
+                }
+
+                public Threshold(BarSeries series, String... parameters) {
+                    this(series.numFactory().numOf(parameters[0]));
+                }
+
+                @Override
+                public boolean isSatisfied(int index, TradingRecord tradingRecord) {
+                    return amount.isPositive();
+                }
+            }
+            """;
+
+    @Test
+    public void resolverBackedNamedRulesKeepTypedConstructorInference() throws Exception {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3, 4, 5).build();
+        try (URLClassLoader loader = MockPlugins.compile(MockPlugins.newRoot("threshold"),
+                Map.of("acme.threshold.Threshold", THRESHOLD_SOURCE), "", MockPlugins.class.getClassLoader(), "")) {
+            @SuppressWarnings("unchecked")
+            Class<? extends NamedRule> threshold = (Class<? extends NamedRule>) loader
+                    .loadClass("acme.threshold.Threshold");
+            NamedRule.registerImplementation(MockPlugins.FIRST_OWNER, threshold);
+            TypeResolver.register(MockPlugins.FIRST_OWNER, TypeResolver.definedBy(loader));
+            Rule entry = threshold.getConstructor(Num.class).newInstance(series.numFactory().numOf(2));
+            Strategy strategy = new BaseStrategy("threshold", entry, entry);
+
+            Strategy restored = StrategySerialization.fromJson(series, StrategySerialization.toJson(strategy));
+
+            assertThat(restored.getEntryRule().getClass()).isSameAs(threshold);
+            assertThat(restored.getEntryRule().isSatisfied(2)).isTrue();
+        }
+    }
+
+    @Test
+    public void newerResolverForAnotherVersionKeepsTypedConstructorInference() throws Exception {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3, 4, 5).build();
+        try (URLClassLoader first = MockPlugins.compile(MockPlugins.newRoot("threshold-v1"),
+                Map.of("acme.threshold.Threshold", THRESHOLD_SOURCE), "", MockPlugins.class.getClassLoader(), "");
+                URLClassLoader second = MockPlugins.compile(MockPlugins.newRoot("threshold-v2"),
+                        Map.of("acme.threshold.Threshold", THRESHOLD_SOURCE), "", MockPlugins.class.getClassLoader(),
+                        "")) {
+            Class<? extends NamedRule> threshold = first.loadClass("acme.threshold.Threshold")
+                    .asSubclass(NamedRule.class);
+            NamedRule.registerImplementation(MockPlugins.FIRST_OWNER, threshold);
+            TypeResolver.register(MockPlugins.FIRST_OWNER, TypeResolver.definedBy(first));
+            TypeResolver.register(MockPlugins.SECOND_OWNER, TypeResolver.definedBy(second));
+            Rule entry = threshold.getConstructor(Num.class).newInstance(series.numFactory().numOf(2));
+
+            Strategy restored = StrategySerialization.fromJson(series,
+                    StrategySerialization.toJson(new BaseStrategy("threshold", entry, entry)));
+
+            assertThat(restored.getEntryRule().getClass()).isSameAs(threshold);
+            assertThat(restored.getEntryRule().isSatisfied(2)).isTrue();
+        }
+    }
+
+    @Test
+    public void failingResolverDoesNotBlockARegisteredNamedRule() throws Exception {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3, 4, 5).build();
+        try (URLClassLoader loader = MockPlugins.compile(MockPlugins.newRoot("threshold-failing-resolver"),
+                Map.of("acme.threshold.Threshold", THRESHOLD_SOURCE), "", MockPlugins.class.getClassLoader(), "")) {
+            Class<? extends NamedRule> threshold = loader.loadClass("acme.threshold.Threshold")
+                    .asSubclass(NamedRule.class);
+            NamedRule.registerImplementation(MockPlugins.FIRST_OWNER, threshold);
+            Rule entry = threshold.getConstructor(Num.class).newInstance(series.numFactory().numOf(2));
+            String json = StrategySerialization.toJson(new BaseStrategy("threshold", entry, entry));
+            TypeResolver.register(MockPlugins.FIRST_OWNER, name -> {
+                throw new NoClassDefFoundError(name);
+            });
+
+            Strategy restored = StrategySerialization.fromJson(series, json);
+
+            assertThat(restored.getEntryRule().getClass()).isSameAs(threshold);
+            assertThat(restored.getEntryRule().isSatisfied(2)).isTrue();
+        }
+    }
+
+    @Test
+    public void registeredNamedRuleKeepsItsLabelWhenAResolverDefinesAnIndicatorOfTheSameName() throws Exception {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3, 4, 5).build();
+        try (URLClassLoader indicatorLoader = MockPlugins.compile(MockPlugins.newRoot("toggle-indicator"),
+                Map.of(MockPlugins.PACKAGE + ".Toggle", """
+                        package %s;
+
+                        import org.ta4j.core.BarSeries;
+                        import org.ta4j.core.indicators.CachedIndicator;
+                        import org.ta4j.core.num.Num;
+
+                        public class Toggle extends CachedIndicator<Num> {
+                            public Toggle(BarSeries series) {
+                                super(series);
+                            }
+
+                            @Override
+                            protected Num calculate(int index) {
+                                return getBarSeries().numFactory().one();
+                            }
+
+                            @Override
+                            public int getCountOfUnstableBars() {
+                                return 0;
+                            }
+                        }
+                        """.formatted(MockPlugins.PACKAGE)), "", MockPlugins.class.getClassLoader(), "")) {
+            Class<? extends NamedRule> toggle = MockPlugins.firstVersion()
+                    .loadClass(MockPlugins.PACKAGE + ".Toggle")
+                    .asSubclass(NamedRule.class);
+            NamedRule.registerImplementation(MockPlugins.FIRST_OWNER, toggle);
+            TypeResolver.register(MockPlugins.SECOND_OWNER, TypeResolver.definedBy(indicatorLoader));
+            Rule entry = toggle.getConstructor().newInstance();
+
+            Strategy restored = StrategySerialization.fromJson(series,
+                    StrategySerialization.toJson(new BaseStrategy("toggle", entry, entry)));
+
+            assertThat(restored.getEntryRule().getClass()).isSameAs(toggle);
+        }
+    }
+
+    @Test
+    public void resolverForARegisteredCompositeKeepsItsChildrensFactories() throws Exception {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3).build();
+        try (URLClassLoader loader = MockPlugins.compile(MockPlugins.newRoot("composite"),
+                Map.of("acme.composite.Pair", """
+                        package acme.composite;
+
+                        import org.ta4j.core.BarSeries;
+                        import org.ta4j.core.Rule;
+                        import org.ta4j.core.TradingRecord;
+                        import org.ta4j.core.rules.named.NamedRule;
+
+                        public class Pair extends NamedRule {
+                            private final Rule first;
+                            private final Rule second;
+
+                            public Pair(Rule first, Rule second) {
+                                super(Pair.class);
+                                this.first = first;
+                                this.second = second;
+                            }
+
+                            public Pair(Rule first, NamedRule second, Rule third) {
+                                this(first, second);
+                            }
+
+                            public Pair(NamedRule first, Rule second, Rule third) {
+                                this(first, second);
+                            }
+
+                            @Override
+                            public boolean isSatisfied(int index, TradingRecord tradingRecord) {
+                                return first.isSatisfied(index) && second.isSatisfied(index);
+                            }
+                        }
+                        """, "acme.composite.Both", """
+                        package acme.composite;
+
+                        import org.ta4j.core.Rule;
+                        import org.ta4j.core.TradingRecord;
+                        import org.ta4j.core.rules.AbstractRule;
+
+                        public class Both extends AbstractRule {
+                            private final Rule first;
+                            private final Rule second;
+
+                            public Both(Rule first, Rule second) {
+                                this.first = first;
+                                this.second = second;
+                            }
+
+                            @Override
+                            public boolean isSatisfied(int index, TradingRecord tradingRecord) {
+                                return first.isSatisfied(index) && second.isSatisfied(index);
+                            }
+                        }
+                        """, "acme.composite.Leaf", """
+                        package acme.composite;
+
+                        import org.ta4j.core.BarSeries;
+                        import org.ta4j.core.TradingRecord;
+                        import org.ta4j.core.rules.named.NamedRule;
+                        import org.ta4j.core.serialization.ComponentDescriptor;
+
+                        public class Leaf extends NamedRule {
+                            private Leaf(Thread unmatched) {
+                                super(Leaf.class);
+                            }
+
+                            public static Leaf fromDescriptor(BarSeries series, ComponentDescriptor descriptor) {
+                                return new Leaf(null);
+                            }
+
+                            @Override
+                            public boolean isSatisfied(int index, TradingRecord tradingRecord) {
+                                return true;
+                            }
+                        }
+                        """), "", MockPlugins.class.getClassLoader(), "")) {
+            for (String name : List.of("Pair", "Leaf")) {
+                NamedRule.registerImplementation(MockPlugins.FIRST_OWNER,
+                        loader.loadClass("acme.composite." + name).asSubclass(NamedRule.class));
+            }
+            String json = """
+                    {"type":"BaseStrategy","label":"Pairs","parameters":{"unstableBars":0},"rules":[{"type":"acme.composite.Pair","label":"entry","components":[{"type":"acme.composite.Leaf"},{"type":"acme.composite.Leaf"}]},{"type":"acme.composite.Leaf","label":"exit"}]}
+                    """;
+            Rule before = StrategySerialization.fromJson(series, json).getEntryRule();
+            TypeResolver.register(MockPlugins.FIRST_OWNER, TypeResolver.definedBy(loader));
+
+            Rule after = StrategySerialization.fromJson(series, json).getEntryRule();
+
+            assertThat(after.getClass()).isSameAs(before.getClass());
+            assertThat(after.isSatisfied(2)).isTrue();
+            String withParameter = json.replace("\"components\"", "\"parameters\":{\"level\":3},\"components\"");
+            assertThrows(RuntimeException.class, () -> StrategySerialization.fromJson(series, withParameter));
+            String withMetadata = json.replace("\"components\"",
+                    "\"parameters\":{\"__customName\":\"Entry pair\"},\"components\"");
+            assertThat(StrategySerialization.fromJson(series, withMetadata).getEntryRule().getClass())
+                    .isSameAs(before.getClass());
+            Rule named = StrategySerialization
+                    .fromJson(series, withMetadata.replace("composite.Pair", "composite.Both"))
+                    .getEntryRule();
+            assertThat(named.getName()).isEqualTo("Entry pair");
+            String ambiguous = json.replace("\"components\":[", "\"components\":[{\"type\":\"acme.composite.Leaf\"},");
+            assertThrows(RuntimeException.class, () -> StrategySerialization.fromJson(series, ambiguous));
+        }
     }
 }

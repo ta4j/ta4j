@@ -159,7 +159,9 @@ public final class ComponentSerialization {
                     return false;
                 }
                 // If it's an Indicator, it is an indicator
-                return org.ta4j.core.Indicator.class.isAssignableFrom(typeClass);
+                // unless a resolver also offers a rule of that name, which needs its label
+                return org.ta4j.core.Indicator.class.isAssignableFrom(typeClass)
+                        && RegisteredTypeResolvers.resolve(descriptor.getType(), org.ta4j.core.Rule.class) == null;
             }
 
             // Fall back to naming convention (endsWith per library convention)
@@ -251,6 +253,12 @@ public final class ComponentSerialization {
             return builder.build();
         }
 
+        private static boolean resolvesTo(String type, Class<?> kind) {
+            Class<?> typeClass = ComponentDescriptor.typeOnly(type).getTypeClass();
+            return typeClass != null && kind.isAssignableFrom(typeClass)
+                    || RegisteredTypeResolvers.resolve(type, kind) != null;
+        }
+
         /**
          * Resolves which JSON array contains child components for deserialization.
          * <p>
@@ -272,6 +280,14 @@ public final class ComponentSerialization {
 
             // Type-based precedence for mixed payloads (rules + components both present)
             if (type != null) {
+                if (object.has(FIELD_RULES) && object.has(FIELD_COMPONENTS)) {
+                    boolean strategy = resolvesTo(type, org.ta4j.core.Strategy.class);
+                    boolean ruleOrIndicator = resolvesTo(type, org.ta4j.core.Rule.class)
+                            || resolvesTo(type, org.ta4j.core.Indicator.class);
+                    if (strategy != ruleOrIndicator) {
+                        return object.get(strategy ? FIELD_RULES : FIELD_COMPONENTS);
+                    }
+                }
                 if (type.endsWith("Strategy")) {
                     if (object.has(FIELD_RULES)) {
                         return object.get(FIELD_RULES);
