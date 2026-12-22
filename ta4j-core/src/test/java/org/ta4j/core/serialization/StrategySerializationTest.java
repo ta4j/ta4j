@@ -1894,6 +1894,27 @@ public class StrategySerializationTest {
                                 return first.isSatisfied(index) && second.isSatisfied(index);
                             }
                         }
+                        """, "acme.composite.Both", """
+                        package acme.composite;
+
+                        import org.ta4j.core.Rule;
+                        import org.ta4j.core.TradingRecord;
+                        import org.ta4j.core.rules.AbstractRule;
+
+                        public class Both extends AbstractRule {
+                            private final Rule first;
+                            private final Rule second;
+
+                            public Both(Rule first, Rule second) {
+                                this.first = first;
+                                this.second = second;
+                            }
+
+                            @Override
+                            public boolean isSatisfied(int index, TradingRecord tradingRecord) {
+                                return first.isSatisfied(index) && second.isSatisfied(index);
+                            }
+                        }
                         """, "acme.composite.Leaf", """
                         package acme.composite;
 
@@ -1934,9 +1955,13 @@ public class StrategySerializationTest {
             String withParameter = json.replace("\"components\"", "\"parameters\":{\"level\":3},\"components\"");
             assertThrows(RuntimeException.class, () -> StrategySerialization.fromJson(series, withParameter));
             String withMetadata = json.replace("\"components\"",
-                    "\"parameters\":{\"__customName\":\"Pair\"},\"components\"");
+                    "\"parameters\":{\"__customName\":\"Entry pair\"},\"components\"");
             assertThat(StrategySerialization.fromJson(series, withMetadata).getEntryRule().getClass())
                     .isSameAs(before.getClass());
+            Rule named = StrategySerialization
+                    .fromJson(series, withMetadata.replace("composite.Pair", "composite.Both"))
+                    .getEntryRule();
+            assertThat(named.getName()).isEqualTo("Entry pair");
             String ambiguous = json.replace("\"components\":[", "\"components\":[{\"type\":\"acme.composite.Leaf\"},");
             assertThrows(RuntimeException.class, () -> StrategySerialization.fromJson(series, ambiguous));
         }

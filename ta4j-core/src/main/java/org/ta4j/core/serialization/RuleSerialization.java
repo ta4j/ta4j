@@ -330,30 +330,32 @@ public final class RuleSerialization {
             }
             Rule rule = match.constructor.newInstance(match.arguments);
 
-            // Restore custom name if present
-            // Custom names can be stored either as:
-            // 1. The label (for top-level rules)
-            // 2. The "__customName" parameter (for child rules, where label is used for
-            // matching)
-            String customName = null;
-            Map<String, Object> params = descriptor.getParameters();
-            if (params.containsKey("__customName")) {
-                customName = String.valueOf(params.get("__customName"));
-            } else {
-                String label = descriptor.getLabel();
-                if (label != null && !isSimpleIdentifier(label)) {
-                    // Label is not a simple identifier, so it's likely a custom name
-                    customName = label;
-                }
-            }
-
-            if (customName != null) {
-                rule.setName(customName);
-            }
-
+            restoreCustomName(rule, descriptor);
             return rule;
         } catch (InstantiationException | IllegalAccessException | InvocationTargetException | LinkageError ex) {
             throw new IllegalStateException("Failed to construct rule: " + ruleType.getName(), ex);
+        }
+    }
+
+    static void restoreCustomName(Rule rule, ComponentDescriptor descriptor) {
+        // Custom names can be stored either as:
+        // 1. The label (for top-level rules)
+        // 2. The "__customName" parameter (for child rules, where label is used for
+        // matching)
+        String customName = null;
+        Map<String, Object> params = descriptor.getParameters();
+        if (params.containsKey("__customName")) {
+            customName = String.valueOf(params.get("__customName"));
+        } else {
+            String label = descriptor.getLabel();
+            if (label != null && !isSimpleIdentifier(label)) {
+                // Label is not a simple identifier, so it's likely a custom name
+                customName = label;
+            }
+        }
+
+        if (customName != null) {
+            rule.setName(customName);
         }
     }
 

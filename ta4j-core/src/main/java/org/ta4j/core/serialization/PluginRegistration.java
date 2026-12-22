@@ -57,7 +57,8 @@ public final class PluginRegistration implements AutoCloseable {
      * together once every provider is read and validated; on failure nothing is
      * registered. From then on only listed strategies and rules have compact
      * labels: a plugin class that registers itself without being listed, before or
-     * after this call, is dropped.
+     * after this call, is dropped. Labels an earlier package scan gave the loader's
+     * classes are kept, and closing the handle does not remove them either.
      *
      * @param loader the plugin's class loader
      * @return the handle that unregisters the plugin when closed
@@ -95,7 +96,8 @@ public final class PluginRegistration implements AutoCloseable {
      * Unregisters everything {@link #register(ClassLoader)} registered. Strategies
      * and rules already built keep working; descriptors and labels naming the
      * plugin's types resolve again to an older registration of the same name, if
-     * any. Closing twice does nothing.
+     * any. Closing twice does nothing. The handle still lists the plugin's classes,
+     * so release it too before expecting the class loader to be collected.
      *
      * @since 0.31.2
      */

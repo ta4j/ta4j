@@ -46,6 +46,7 @@ import org.ta4j.core.rules.OverIndicatorRule;
 import org.ta4j.core.rules.StopGainRule;
 import org.ta4j.core.rules.StopLossRule;
 import org.ta4j.core.rules.UnderIndicatorRule;
+import org.ta4j.core.rules.named.NamedRule;
 import org.ta4j.core.serialization.DescriptorTrust.Origin;
 import org.ta4j.core.serialization.DescriptorTrust.ResolvedType;
 import org.ta4j.core.strategy.named.NamedStrategy;
@@ -1016,7 +1017,12 @@ public final class StrategySerialization {
                 if (!descriptor.getParameters().keySet().stream().allMatch(key -> key.startsWith("__"))) {
                     throw ex;
                 }
-                return instantiateComposite(series, descriptor, parentContext, ruleType, true).orElseThrow(() -> ex);
+                Rule rule = instantiateComposite(series, descriptor, parentContext, ruleType, true)
+                        .orElseThrow(() -> ex);
+                if (!(rule instanceof NamedRule)) {
+                    RuleSerialization.restoreCustomName(rule, descriptor);
+                }
+                return rule;
             }
         }
 
