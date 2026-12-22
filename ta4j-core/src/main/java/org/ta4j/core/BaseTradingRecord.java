@@ -1172,40 +1172,74 @@ public class BaseTradingRecord implements TradingRecord {
 
         @Override
         public Num calculate(Position position, int finalIndex) {
-            Num result = modeled.calculate(position, finalIndex);
-            for (IndexedHoldingCost cost : costs) {
-                if (cost.index() > finalIndex) {
-                    break;
+            int visible = 0;
+            while (visible < costs.size() && costs.get(visible).index() <= finalIndex) {
+                visible++;
+            }
+            return plusCosts(modeled.calculate(position, finalIndex), 0, visible);
+        }
+
+        /**
+         * Folds the recorded costs into each modeled cost exactly as
+         * {@link #calculate(Position, int)} does, one settlement at a time in index
+         * order. Adding a running total instead would disagree with the scalar overload
+         * at finite precision, where addition is not associative. When the modeled cost
+         * of an index is the same as that of the previous index, the fold of the
+         * previous index is continued with the newly visible settlements, which is the
+         * same sequence of additions, so a constant modeled cost (such as
+         * {@link ZeroCostModel}) stays linear in the range length.
+         */
+        @Override
+        public Num[] calculate(Position position, int firstIndex, int finalIndex) {
+            Num[] result = modeled.calculate(position, firstIndex, finalIndex);
+            Num previousModeled = null;
+            Num previousFolded = null;
+            int previousVisible = 0;
+            int visible = 0;
+            for (int offset = 0; offset < result.length; offset++) {
+                int index = firstIndex + offset;
+                while (visible < costs.size() && costs.get(visible).index() <= index) {
+                    visible++;
                 }
-                result = result.plus(cost.cost());
+                Num current = result[offset];
+                Num folded = previousModeled != null && sameModeledCost(previousModeled, current)
+                        ? plusCosts(previousFolded, previousVisible, visible)
+                        : plusCosts(current, 0, visible);
+                previousModeled = current;
+                previousFolded = folded;
+                previousVisible = visible;
+                result[offset] = folded;
             }
             return result;
         }
 
-        @Override
-        public Num[] calculate(Position position, int firstIndex, int finalIndex) {
-            Num[] result = modeled.calculate(position, firstIndex, finalIndex);
-            Num cumulative = position.getEntry().getPricePerAsset().getNumFactory().zero();
-            int next = 0;
-            for (int offset = 0; offset < result.length; offset++) {
-                int index = firstIndex + offset;
-                while (next < costs.size() && costs.get(next).index() <= index) {
-                    cumulative = cumulative.plus(costs.get(next++).cost());
-                }
-                if (!cumulative.isZero()) {
-                    result[offset] = result[offset].plus(cumulative);
-                }
+        private Num plusCosts(Num result, int from, int to) {
+            for (int i = from; i < to; i++) {
+                result = result.plus(costs.get(i).cost());
             }
             return result;
+        }
+
+        /**
+         * Whether a fold that started from {@code previous} is the same sequence of
+         * additions as one starting from {@code current}: the same representation
+         * (scale included) and, for decimals, the same {@link MathContext}.
+         */
+        private static boolean sameModeledCost(Num previous, Num current) {
+            if (previous == current) {
+                return true;
+            }
+            if (current == null || previous.getClass() != current.getClass()
+                    || !Objects.equals(previous.getDelegate(), current.getDelegate())) {
+                return false;
+            }
+            return !(previous instanceof DecimalNum previousDecimal)
+                    || previousDecimal.getMathContext().equals(((DecimalNum) current).getMathContext());
         }
 
         @Override
         public Num calculate(Position position) {
-            Num result = modeled.calculate(position);
-            for (IndexedHoldingCost cost : costs) {
-                result = result.plus(cost.cost());
-            }
-            return result;
+            return plusCosts(modeled.calculate(position), 0, costs.size());
         }
 
         @Override

@@ -35,11 +35,13 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.IntFunction;
 
 import org.junit.jupiter.api.Test;
 import org.ta4j.core.Trade.TradeType;
 import org.ta4j.core.analysis.AnalysisContext;
 import org.ta4j.core.analysis.AnalysisWindow;
+import org.ta4j.core.analysis.CumulativePnL;
 import org.ta4j.core.analysis.OpenPositionHandling;
 import org.ta4j.core.analysis.cost.CostModel;
 import org.ta4j.core.analysis.cost.FixedTransactionCostModel;
@@ -634,6 +636,98 @@ class BaseTradingRecordTest {
                 assertEquals(numFactory.numOf(21), record.getPositions().getFirst().getProfit());
             }
         }
+    }
+
+    @Test
+    void recordedCostRangeAgreesWithIndexedCostsAtFinitePrecision() {
+        NumFactory nums = DecimalNumFactory.getInstance(new MathContext(2, RoundingMode.HALF_UP));
+        CostModel modeled = modeledHoldingCost(index -> nums.numOf(99), nums.numOf(99), nums);
+        BaseTradingRecord record = new BaseTradingRecord(TradeType.BUY, ExecutionMatchPolicy.FIFO, new ZeroCostModel(),
+                modeled, null, null);
+        record.enter(0, nums.hundred(), nums.one());
+        record.recordHoldingCost(1, nums.numOf("0.6"));
+        record.recordHoldingCost(2, nums.numOf("-0.4"));
+
+        Position open = record.getCurrentPosition();
+        assertEquals(nums.hundred(), open.getHoldingCost(4));
+        for (int firstIndex : new int[] { 0, 2, 3 }) {
+            Num[] range = open.getHoldingCostModel().calculate(open, firstIndex, 4);
+            for (int offset = 0; offset < range.length; offset++) {
+                assertEquals(open.getHoldingCost(firstIndex + offset), range[offset],
+                        "first index " + firstIndex + ", offset " + offset);
+            }
+        }
+
+        record.exit(4, nums.hundred(), nums.one());
+        Position closed = record.getPositions().getFirst();
+        Num[] range = closed.getHoldingCostModel().calculate(closed, 0, 4);
+        assertEquals(closed.getHoldingCost(4), range[4]);
+        assertEquals(closed.getHoldingCost(), range[4]);
+    }
+
+    @Test
+    void recordedCostRangeAgreesWithIndexedCostsForDoubles() {
+        NumFactory nums = DoubleNumFactory.getInstance();
+        CostModel modeled = modeledHoldingCost(index -> nums.numOf(1e16), nums.numOf(1e16), nums);
+        BaseTradingRecord record = new BaseTradingRecord(TradeType.BUY, ExecutionMatchPolicy.FIFO, new ZeroCostModel(),
+                modeled, null, null);
+        record.enter(0, nums.hundred(), nums.one());
+        record.recordHoldingCost(1, nums.one());
+        record.recordHoldingCost(2, nums.one());
+
+        Position open = record.getCurrentPosition();
+        Num[] range = open.getHoldingCostModel().calculate(open, 0, 3);
+        for (int index = 0; index < range.length; index++) {
+            assertEquals(nums.numOf(1e16), open.getHoldingCost(index), "scalar at " + index);
+            assertEquals(nums.numOf(1e16), range[index], "range at " + index);
+        }
+    }
+
+    @Test
+    void cumulativePnLSeesTheIndexedRecordedCostsAtFinitePrecision() {
+        NumFactory nums = DecimalNumFactory.getInstance(new MathContext(2, RoundingMode.HALF_UP));
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(nums).withData(100, 100, 100, 100, 100).build();
+        // A modeled cost that changes at index 3, so the range both continues the
+        // previous fold and starts a new one.
+        CostModel modeled = modeledHoldingCost(index -> nums.numOf(index < 3 ? 99 : 98), nums.numOf(98), nums);
+        BaseTradingRecord record = new BaseTradingRecord(TradeType.BUY, ExecutionMatchPolicy.FIFO, new ZeroCostModel(),
+                modeled, null, null);
+        record.enter(0, nums.hundred(), nums.one());
+        record.recordHoldingCost(1, nums.numOf("0.6"));
+        record.recordHoldingCost(2, nums.numOf("-0.4"));
+
+        Position open = record.getCurrentPosition();
+        CumulativePnL pnl = new CumulativePnL(series, record, 4);
+        assertEquals(nums.numOf(-100), pnl.getValue(2));
+        assertEquals(nums.numOf(-99), pnl.getValue(3));
+        assertEquals(nums.numOf(-99), pnl.getValue(4));
+        for (int index = 1; index <= 4; index++) {
+            assertEquals(open.getHoldingCost(index).negate(), pnl.getValue(index), "index " + index);
+        }
+    }
+
+    private static CostModel modeledHoldingCost(IntFunction<Num> byIndex, Num total, NumFactory nums) {
+        return new CostModel() {
+            @Override
+            public Num calculate(Position position, int finalIndex) {
+                return byIndex.apply(finalIndex);
+            }
+
+            @Override
+            public Num calculate(Position position) {
+                return total;
+            }
+
+            @Override
+            public Num calculate(Num price, Num amount) {
+                return nums.zero();
+            }
+
+            @Override
+            public boolean equals(CostModel otherModel) {
+                return otherModel == this;
+            }
+        };
     }
 
     @Test
