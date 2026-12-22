@@ -475,4 +475,28 @@ public class ComponentSerializationTest {
             MockPlugins.unregisterAll();
         }
     }
+
+    @Test
+    public void mixedPayloadOfAResolvedRuleNamedLikeAStrategyPrefersComponents() throws Exception {
+        try (URLClassLoader loader = MockPlugins.compile(MockPlugins.newRoot("strategy-named-rule"),
+                Map.of("acme.plugin.OddStrategy", """
+                        package acme.plugin;
+
+                        import org.ta4j.core.rules.BooleanRule;
+
+                        public class OddStrategy extends BooleanRule {
+                            public OddStrategy() {
+                                super(true);
+                            }
+                        }
+                        """), "", MockPlugins.class.getClassLoader(), "")) {
+            TypeResolver.register(MockPlugins.FIRST_OWNER, TypeResolver.definedBy(loader));
+
+            assertThat(ComponentSerialization.parse("""
+                    {"type":"acme.plugin.OddStrategy","rules":[{"type":"A"}],"components":[{"type":"B"}]}
+                    """).getComponents()).extracting(ComponentDescriptor::getType).containsExactly("B");
+        } finally {
+            MockPlugins.unregisterAll();
+        }
+    }
 }

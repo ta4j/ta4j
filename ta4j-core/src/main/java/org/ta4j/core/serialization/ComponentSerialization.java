@@ -274,6 +274,13 @@ public final class ComponentSerialization {
 
             // Type-based precedence for mixed payloads (rules + components both present)
             if (type != null) {
+                if (object.has(FIELD_RULES) && object.has(FIELD_COMPONENTS)) {
+                    Class<?> typeClass = ComponentDescriptor.typeOnly(type).getTypeClass();
+                    if (typeClass != null && (org.ta4j.core.Rule.class.isAssignableFrom(typeClass)
+                            || org.ta4j.core.Indicator.class.isAssignableFrom(typeClass))) {
+                        return object.get(FIELD_COMPONENTS);
+                    }
+                }
                 if (type.endsWith("Strategy")) {
                     if (object.has(FIELD_RULES)) {
                         return object.get(FIELD_RULES);
@@ -287,12 +294,6 @@ public final class ComponentSerialization {
                     }
                     if (object.has(FIELD_RULES)) {
                         return object.get(FIELD_RULES);
-                    }
-                } else if (object.has(FIELD_RULES) && object.has(FIELD_COMPONENTS)) {
-                    Class<?> typeClass = ComponentDescriptor.typeOnly(type).getTypeClass();
-                    if (typeClass != null && (org.ta4j.core.Rule.class.isAssignableFrom(typeClass)
-                            || org.ta4j.core.Indicator.class.isAssignableFrom(typeClass))) {
-                        return object.get(FIELD_COMPONENTS);
                     }
                 }
             }

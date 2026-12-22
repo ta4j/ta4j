@@ -1012,11 +1012,15 @@ public final class StrategySerialization {
                 return RuleSerialization.construct(series, descriptor, parentContext, resolved);
             } catch (RuleSerializationException ex) {
                 // Inference ignores the factories of child rules, which a composite may need.
-                return instantiateComposite(series, descriptor, parentContext, ruleType).orElseThrow(() -> ex);
+                // The composite constructor takes no parameters and would drop them silently.
+                if (!descriptor.getParameters().isEmpty()) {
+                    throw ex;
+                }
+                return instantiateComposite(series, descriptor, parentContext, ruleType, true).orElseThrow(() -> ex);
             }
         }
 
-        Optional<Rule> composite = instantiateComposite(series, descriptor, parentContext, ruleType);
+        Optional<Rule> composite = instantiateComposite(series, descriptor, parentContext, ruleType, false);
         if (composite.isPresent()) {
             return composite.get();
         }
@@ -1030,13 +1034,19 @@ public final class StrategySerialization {
     }
 
     private static Optional<Rule> instantiateComposite(BarSeries series, ComponentDescriptor descriptor,
-            RuleSerialization.ReconstructionContext parentContext, Class<? extends Rule> ruleType) {
+            RuleSerialization.ReconstructionContext parentContext, Class<? extends Rule> ruleType,
+            boolean onlyIfUnambiguous) {
         if (descriptor.getComponents().isEmpty()) {
             return Optional.empty();
         }
         List<Rule> components = new ArrayList<>(descriptor.getComponents().size());
         for (ComponentDescriptor component : descriptor.getComponents()) {
             components.add(instantiateRule(series, component, parentContext));
+        }
+        if (onlyIfUnambiguous && Arrays.stream(ruleType.getDeclaredConstructors())
+                .filter(constructor -> isCompositeConstructor(constructor, components))
+                .count() != 1) {
+            return Optional.empty();
         }
         return tryCompositeConstructor(ruleType, components);
     }
@@ -1085,18 +1095,7 @@ public final class StrategySerialization {
     private static Optional<Rule> tryCompositeConstructor(Class<? extends Rule> ruleType, List<Rule> components) {
         Constructor<?>[] constructors = ruleType.getDeclaredConstructors();
         for (Constructor<?> constructor : constructors) {
-            Class<?>[] parameterTypes = constructor.getParameterTypes();
-            if (parameterTypes.length != components.size() || !DescriptorTrust.mayInvoke(constructor)) {
-                continue;
-            }
-            boolean matches = true;
-            for (Class<?> parameterType : parameterTypes) {
-                if (!Rule.class.isAssignableFrom(parameterType)) {
-                    matches = false;
-                    break;
-                }
-            }
-            if (!matches) {
+            if (!isCompositeConstructor(constructor, components)) {
                 continue;
             }
             try {
@@ -1107,6 +1106,19 @@ public final class StrategySerialization {
             }
         }
         return Optional.empty();
+    }
+
+    private static boolean isCompositeConstructor(Constructor<?> constructor, List<Rule> components) {
+        Class<?>[] parameterTypes = constructor.getParameterTypes();
+        if (parameterTypes.length != components.size() || !DescriptorTrust.mayInvoke(constructor)) {
+            return false;
+        }
+        for (int i = 0; i < parameterTypes.length; i++) {
+            if (!Rule.class.isAssignableFrom(parameterTypes[i]) || !parameterTypes[i].isInstance(components.get(i))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static Optional<Rule> tryDescriptorConstructor(ResolvedType<Rule> resolved, BarSeries series,

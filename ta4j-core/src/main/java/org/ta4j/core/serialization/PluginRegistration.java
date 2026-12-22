@@ -56,7 +56,8 @@ public final class PluginRegistration implements AutoCloseable {
      * Registers the components {@code loader} defines. They become resolvable
      * together once every provider is read and validated; on failure nothing is
      * registered. From then on only listed strategies and rules have compact
-     * labels: a plugin class that registers itself without being listed is ignored.
+     * labels: a plugin class that registers itself without being listed, before or
+     * after this call, is dropped.
      *
      * @param loader the plugin's class loader
      * @return the handle that unregisters the plugin when closed
@@ -100,10 +101,8 @@ public final class PluginRegistration implements AutoCloseable {
      */
     @Override
     public void close() {
-        if (closed.compareAndSet(false, true)) {
-            NamedRule.unregisterAll(this);
-            NamedStrategy.unregisterAll(this);
-            TypeResolver.unregisterAll(this);
-        }
+        NamedComponentRegistry.exclusively(() -> closed.compareAndSet(false, true)
+                ? NamedRule.unregisterAll(this) + NamedStrategy.unregisterAll(this) + TypeResolver.unregisterAll(this)
+                : 0);
     }
 }

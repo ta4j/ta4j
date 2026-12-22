@@ -16,12 +16,14 @@ import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
 
@@ -243,6 +245,7 @@ class NamedComponentRegistryTest {
     public void discoveredTypesBecomeVisibleOnlyOncePublished() throws Exception {
         NamedComponentRegistry<NamedStrategy> registry = newRegistry();
         try (URLClassLoader loader = MockPlugins.newFirstVersionLoader()) {
+            List<CompletableFuture<Optional<Class<? extends NamedStrategy>>>> reader = new ArrayList<>();
             NamedComponentRegistry.registerTogether(OWNER, loader, () -> {
                 registerStrategies(registry, loader);
                 assertTrue(registry.lookup("PluginStrategy").isEmpty());
@@ -250,8 +253,13 @@ class NamedComponentRegistryTest {
                         .orTimeout(30, TimeUnit.SECONDS)
                         .join();
                 return null;
-            }, () -> assertTrue(registry.lookup("PluginStrategy").isEmpty()));
+            }, () -> {
+                reader.add(CompletableFuture.supplyAsync(() -> registry.lookup("PluginStrategy")));
+                assertThrows(TimeoutException.class, () -> reader.getFirst().get(200, TimeUnit.MILLISECONDS));
+            });
 
+            assertEquals(Optional.of(loader.loadClass(MockPlugins.STRATEGY)),
+                    reader.getFirst().get(30, TimeUnit.SECONDS));
             assertEquals(Optional.of(loader.loadClass(MockPlugins.STRATEGY)), registry.lookup("PluginStrategy"));
             assertTrue(registry.lookup("NamedStrategyFixture").isPresent());
         }

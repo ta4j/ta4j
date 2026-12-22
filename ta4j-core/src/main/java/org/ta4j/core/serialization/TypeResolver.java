@@ -25,6 +25,8 @@ import java.util.Optional;
  * untrusted descriptors, like a registered {@code NamedRule}; untrusted
  * reconstruction still only uses public constructors. A resolver must not
  * initialize the classes it returns; {@link #definedBy(ClassLoader)} does not.
+ * Reconstructing a class does initialize it, so one that registers itself as a
+ * named strategy or rule stays registered after its resolver is removed.
  * <p>
  * To load and unload a whole plugin, use {@link PluginRegistration}, which
  * registers {@link #definedBy(ClassLoader)} together with the plugin's named

@@ -8,6 +8,8 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 
+import org.ta4j.core.named.internal.NamedComponentRegistry;
+
 final class RegisteredTypeResolvers {
 
     private static volatile List<Registration> newestFirst = List.of();
@@ -42,7 +44,7 @@ final class RegisteredTypeResolvers {
         if (!isResolvableName(typeName)) {
             return null;
         }
-        for (Registration registration : newestFirst) {
+        for (Registration registration : published()) {
             Class<?> resolved = registration.resolve(typeName);
             if (resolved != null && expectedType.isAssignableFrom(resolved)) {
                 return resolved.asSubclass(expectedType);
@@ -60,12 +62,16 @@ final class RegisteredTypeResolvers {
         if (!isResolvableName(typeName)) {
             return false;
         }
-        for (Registration registration : newestFirst) {
+        for (Registration registration : published()) {
             if (registration.resolve(typeName) == type) {
                 return true;
             }
         }
         return false;
+    }
+
+    private static List<Registration> published() {
+        return NamedComponentRegistry.exclusively(() -> newestFirst);
     }
 
     private static boolean isResolvableName(String typeName) {

@@ -113,10 +113,12 @@ class PluginRegistrationTest {
     void unlistedSelfRegisteringClassesGetNoLabelAndDoNotOutliveThePlugin() throws Exception {
         BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3).build();
         try (URLClassLoader loader = eagerPlugin("unlisted", "return List.of();")) {
-            Class<?> eager;
+            Class<?> eager = loader.loadClass("acme.eager.Eager");
+            eager.getConstructor(BarSeries.class, String[].class).newInstance(series, new String[0]);
+            assertSame(eager, NamedStrategy.lookup("Eager").orElseThrow());
             try (PluginRegistration plugin = PluginRegistration.register(loader)) {
                 assertEquals(List.of(), plugin.namedStrategies());
-                eager = loader.loadClass("acme.eager.Eager");
+                assertFalse(NamedStrategy.lookup("Eager").isPresent());
                 eager.getConstructor(BarSeries.class, String[].class).newInstance(series, new String[0]);
                 assertFalse(NamedStrategy.lookup("Eager").isPresent());
             }

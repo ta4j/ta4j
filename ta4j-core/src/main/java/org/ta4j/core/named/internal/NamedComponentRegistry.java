@@ -87,8 +87,8 @@ import java.util.stream.Stream;
  * <p>
  * Once a class loader's providers are registered, its classes enter a registry
  * only on behalf of an owner: registrations without one, and package scans,
- * skip them. A class the plugin does not list therefore cannot register itself
- * and outlive the plugin.
+ * skip them, and earlier registrations without one are removed. A class the
+ * plugin does not list therefore cannot register itself and outlive the plugin.
  * </p>
  *
  * @param <T> named component base type owned by this registry
@@ -194,6 +194,22 @@ public final class NamedComponentRegistry<T> {
                     PROVIDER_LOADERS.computeIfPresent(loader, (key, count) -> count == 1 ? null : count - 1);
                 }
             }
+        }
+    }
+
+    /**
+     * Runs {@code action} without any plugin becoming visible or disappearing
+     * meanwhile, so readers never see one half registered. The action must not run
+     * plugin code, which could wait for a class another thread is initializing.
+     *
+     * @param action short read or update of registration state
+     * @param <R>    result type
+     * @return the action's result
+     * @since 0.31.2
+     */
+    public static <R> R exclusively(Supplier<R> action) {
+        synchronized (LOCK) {
+            return action.get();
         }
     }
 
@@ -360,7 +376,13 @@ public final class NamedComponentRegistry<T> {
                         + " is not defined by the given class loader");
             }
         }
-        batch.registrations().add(() -> validated(owner, types));
+        batch.registrations().add(() -> {
+            Runnable publication = validated(owner, types);
+            return () -> {
+                publication.run();
+                dropUnowned(loader);
+            };
+        });
         return types;
     }
 
@@ -381,6 +403,13 @@ public final class NamedComponentRegistry<T> {
                 removed += removeMatching(key, entry -> owner.equals(entry.owner()));
             }
             return removed;
+        }
+    }
+
+    private void dropUnowned(ClassLoader loader) {
+        for (String key : List.copyOf(registry.keySet())) {
+            removeMatching(key, entry -> entry.owner() == null && entry.type().getClassLoader() == loader
+                    && definedByProviderLoader(entry.type()) && !scannedTypes.contains(entry.type()));
         }
     }
 
@@ -466,7 +495,7 @@ public final class NamedComponentRegistry<T> {
             return Optional.empty();
         }
         ensureDefaultRegistryInitialized();
-        List<Registration<T>> entries = registry.get(simpleName);
+        List<Registration<T>> entries = exclusively(() -> registry.get(simpleName));
         return entries == null ? Optional.empty() : Optional.of(entries.getLast().type());
     }
 

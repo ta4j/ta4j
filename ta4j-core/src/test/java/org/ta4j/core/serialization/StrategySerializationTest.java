@@ -1881,6 +1881,14 @@ public class StrategySerializationTest {
                                 this.second = second;
                             }
 
+                            public Pair(Rule first, NamedRule second, Rule third) {
+                                this(first, second);
+                            }
+
+                            public Pair(NamedRule first, Rule second, Rule third) {
+                                this(first, second);
+                            }
+
                             @Override
                             public boolean isSatisfied(int index, TradingRecord tradingRecord) {
                                 return first.isSatisfied(index) && second.isSatisfied(index);
@@ -1923,6 +1931,10 @@ public class StrategySerializationTest {
 
             assertThat(after.getClass()).isSameAs(before.getClass());
             assertThat(after.isSatisfied(2)).isTrue();
+            String withParameter = json.replace("\"components\"", "\"parameters\":{\"level\":3},\"components\"");
+            assertThrows(RuntimeException.class, () -> StrategySerialization.fromJson(series, withParameter));
+            String ambiguous = json.replace("\"components\":[", "\"components\":[{\"type\":\"acme.composite.Leaf\"},");
+            assertThrows(RuntimeException.class, () -> StrategySerialization.fromJson(series, ambiguous));
         }
     }
 }
