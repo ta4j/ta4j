@@ -649,11 +649,7 @@ public class BaseTradingRecord implements TradingRecord {
         Num price = trade.getPricePerAsset();
         lock.writeLock().lock();
         try {
-            nextTradeIndex = Math.max(nextTradeIndex, index + 1);
-            long appliedSequence = sequence >= 0 ? sequence : nextSequence++;
-            if (appliedSequence >= nextSequence) {
-                nextSequence = appliedSequence + 1;
-            }
+            long appliedSequence = sequence >= 0 ? sequence : nextSequence;
 
             ExecutionSide tradeSide = sideOf(trade.getType());
             ExecutionSide openSide = currentOpenSide();
@@ -662,6 +658,10 @@ public class BaseTradingRecord implements TradingRecord {
             } else {
                 positionBook.recordExit(index, trade, appliedSequence);
             }
+            // Advance the counters only once the book has accepted the trade, so a
+            // rejected exit leaves them unchanged.
+            nextTradeIndex = Math.max(nextTradeIndex, index + 1);
+            nextSequence = Math.max(nextSequence, appliedSequence + 1);
 
             if ((numFactory == null || numFactory.one().isNaN()) && price != null && !price.isNaN()) {
                 numFactory = price.getNumFactory();
@@ -1327,26 +1327,51 @@ public class BaseTradingRecord implements TradingRecord {
             }
             Num remaining = trade.getAmount();
             Num remainingFee = feeOf(trade);
-            List<Position> closed = new ArrayList<>();
+            // Work out the close of every lot before changing any of them, so an exit
+            // that fails part way (for example on a share that cannot be represented)
+            // leaves the lots and the closed positions as they were.
+            Iterator<PositionLot> lots = lotsToClose(trade);
+            List<LotClose> closes = new ArrayList<>();
             while (remaining.isPositive()) {
-                PositionLot lot = nextLot(trade);
-                if (lot == null) {
+                if (!lots.hasNext()) {
                     throw new IllegalStateException("No open lots to close");
                 }
+                PositionLot lot = lots.next();
                 Num lotAmount = lot.amount();
                 if (matchPolicy == ExecutionMatchPolicy.SPECIFIC_ID && remaining.isGreaterThan(lotAmount)) {
                     throw new IllegalStateException("Exit amount exceeds matched lot amount");
                 }
                 Num closeAmount = remaining.isGreaterThan(lotAmount) ? lotAmount : remaining;
                 Num exitFeePortion = remainingFee.isZero() ? remainingFee
-                        : remainingFee.multipliedBy(closeAmount).dividedBy(remaining);
-                ClosedPosition closedPosition = closeLot(lot, trade, index, closeAmount, exitFeePortion, sequence);
-                closed.add(closedPosition.position());
-                closedPositions.add(closedPosition);
+                        : proportionalShare(remainingFee, closeAmount, remaining);
+                closes.add(planClose(lot, trade, index, closeAmount, exitFeePortion, sequence));
                 remaining = remaining.minus(closeAmount);
                 remainingFee = remainingFee.minus(exitFeePortion);
             }
+            List<Position> closed = new ArrayList<>(closes.size());
+            for (LotClose close : closes) {
+                close.apply(openLots);
+                closed.add(close.closedPosition().position());
+                closedPositions.add(close.closedPosition());
+            }
             return List.copyOf(closed);
+        }
+
+        /**
+         * Returns the open lots in the order an exit closes them, without changing
+         * them.
+         */
+        private Iterator<PositionLot> lotsToClose(Trade trade) {
+            if (openLots.isEmpty()) {
+                return openLots.iterator();
+            }
+            if (matchPolicy == ExecutionMatchPolicy.LIFO) {
+                return openLots.descendingIterator();
+            }
+            if (matchPolicy == ExecutionMatchPolicy.SPECIFIC_ID) {
+                return List.of(matchSpecificLot(trade)).iterator();
+            }
+            return openLots.iterator();
         }
 
         private boolean hasOpenLots() {
@@ -1563,19 +1588,6 @@ public class BaseTradingRecord implements TradingRecord {
                     holdingCostModel(holdingCostModel, holdingCosts));
         }
 
-        private PositionLot nextLot(Trade trade) {
-            if (openLots.isEmpty()) {
-                return null;
-            }
-            if (matchPolicy == ExecutionMatchPolicy.LIFO) {
-                return openLots.peekLast();
-            }
-            if (matchPolicy == ExecutionMatchPolicy.SPECIFIC_ID) {
-                return matchSpecificLot(trade);
-            }
-            return openLots.peekFirst();
-        }
-
         private PositionLot matchSpecificLot(Trade trade) {
             String correlationId = trade.getCorrelationId();
             String key = correlationId != null && !correlationId.isBlank() ? correlationId : trade.getOrderId();
@@ -1604,25 +1616,75 @@ public class BaseTradingRecord implements TradingRecord {
             }
         }
 
-        private ClosedPosition closeLot(PositionLot lot, Trade trade, int index, Num closeAmount, Num exitFeePortion,
+        private LotClose planClose(PositionLot lot, Trade trade, int index, Num closeAmount, Num exitFeePortion,
                 long exitSequence) {
             Num lotAmount = lot.amount();
-            Num entryFeePortion = lot.fee().isZero() ? lot.fee()
-                    : lot.fee().multipliedBy(closeAmount).dividedBy(lotAmount);
-            List<IndexedHoldingCost> closedCosts = List.copyOf(lot.takeHoldingCosts(closeAmount));
-            if (closeAmount.isEqual(lotAmount)) {
-                openLots.remove(lot);
+            Num entryFeePortion = lot.fee().isZero() ? lot.fee() : proportionalShare(lot.fee(), closeAmount, lotAmount);
+            boolean closesLot = closeAmount.isEqual(lotAmount);
+            List<IndexedHoldingCost> closedCosts;
+            List<IndexedHoldingCost> retainedCosts;
+            if (closesLot || lot.holdingCosts.isEmpty()) {
+                closedCosts = List.copyOf(lot.holdingCosts);
+                retainedCosts = closesLot ? List.of() : lot.holdingCosts;
             } else {
-                lot.reduce(closeAmount, entryFeePortion);
+                closedCosts = new ArrayList<>(lot.holdingCosts.size());
+                retainedCosts = new ArrayList<>(lot.holdingCosts.size());
+                lot.splitHoldingCosts(closeAmount, closedCosts, retainedCosts);
+                closedCosts = List.copyOf(closedCosts);
             }
             Trade entry = recordedTrade(lot.entryIndex(), lot.entryTime(), lot.entryPrice(), closeAmount,
                     entryFeePortion, lot.side(), lot.orderId(), lot.correlationId());
             Trade exit = recordedTrade(index, timeOf(trade), trade.getPricePerAsset(), closeAmount, exitFeePortion,
                     sideOf(trade.getType()), trade.getOrderId(), trade.getCorrelationId());
-            return new ClosedPosition(
+            ClosedPosition closedPosition = new ClosedPosition(
                     new Position(entry, exit, RecordedTradeCostModel.INSTANCE,
                             holdingCostModel(holdingCostModel, closedCosts)),
                     lot.entrySequence(), exitSequence, closedCosts);
+            Num retainedAmount = closesLot ? null : lotAmount.minus(closeAmount);
+            Num retainedFee = closesLot ? null : lot.fee().minus(entryFeePortion);
+            return new LotClose(lot, closesLot, retainedAmount, retainedFee, retainedCosts, closedPosition);
+        }
+
+        /**
+         * The close of one lot, worked out before any lot is changed, so applying it
+         * only removes the lot or assigns what it retains.
+         */
+        private record LotClose(PositionLot lot, boolean closesLot, Num retainedAmount, Num retainedFee,
+                List<IndexedHoldingCost> retainedCosts, ClosedPosition closedPosition) {
+
+            private void apply(Deque<PositionLot> openLots) {
+                if (closesLot) {
+                    openLots.remove(lot);
+                } else {
+                    lot.amount = retainedAmount;
+                    lot.fee = retainedFee;
+                    lot.holdingCosts = retainedCosts;
+                }
+            }
+        }
+
+        /**
+         * Returns {@code value * part / whole}. When both amounts ({@code part} and
+         * {@code whole}) are {@link DecimalNum}s with unlimited precision, the share is
+         * computed without rounding and must fit the context that the plain arithmetic
+         * would give the result; otherwise an {@link ArithmeticException} is thrown.
+         * Any other combination keeps the plain, rounding arithmetic. A value such as a
+         * 2-digit fee of 84 then splits into 56 and 28 over 2 of 3 units, where
+         * multiplying first in the 2-digit context would round 168 to 170.
+         */
+        private static Num proportionalShare(Num value, Num part, Num whole) {
+            if (!hasUnlimitedPrecision(part) || !hasUnlimitedPrecision(whole) || !(value instanceof DecimalNum)) {
+                return value.multipliedBy(part).dividedBy(whole);
+            }
+            BigDecimal exact = value.bigDecimalValue().multiply(part.bigDecimalValue()).divide(whole.bigDecimalValue());
+            Num resultContextZero = contextZero((DecimalNum) value).plus(contextZero((DecimalNum) part))
+                    .plus(contextZero((DecimalNum) whole));
+            return narrowExactly(DecimalNum.valueOf(exact, MathContext.UNLIMITED),
+                    ((DecimalNum) resultContextZero).getMathContext());
+        }
+
+        private static boolean hasUnlimitedPrecision(Num value) {
+            return value instanceof DecimalNum decimal && decimal.getMathContext().getPrecision() == 0;
         }
 
         private static Num feeOf(Trade trade) {
@@ -1750,25 +1812,27 @@ public class BaseTradingRecord implements TradingRecord {
                 return correlationId;
             }
 
-            private List<IndexedHoldingCost> takeHoldingCosts(Num closeAmount) {
-                if (holdingCosts.isEmpty() || closeAmount.isEqual(amount)) {
-                    return holdingCosts;
-                }
-                List<IndexedHoldingCost> closed = new ArrayList<>(holdingCosts.size());
-                Num closedFraction = closeAmount.dividedBy(amount);
-                for (int i = 0; i < holdingCosts.size(); i++) {
-                    IndexedHoldingCost cost = holdingCosts.get(i);
-                    Num share = cost.cost().multipliedBy(closedFraction);
+            /**
+             * Splits the holding costs of this lot between the {@code closeAmount} that is
+             * closed and the rest, without changing the lot.
+             */
+            private void splitHoldingCosts(Num closeAmount, List<IndexedHoldingCost> closed,
+                    List<IndexedHoldingCost> retained) {
+                boolean exactAmounts = hasUnlimitedPrecision(closeAmount) && hasUnlimitedPrecision(amount);
+                Num closedFraction = null;
+                for (IndexedHoldingCost cost : holdingCosts) {
+                    Num share;
+                    if (exactAmounts) {
+                        share = proportionalShare(cost.cost(), closeAmount, amount);
+                    } else {
+                        if (closedFraction == null) {
+                            closedFraction = closeAmount.dividedBy(amount);
+                        }
+                        share = cost.cost().multipliedBy(closedFraction);
+                    }
                     closed.add(new IndexedHoldingCost(cost.index(), share));
-                    holdingCosts.set(i, new IndexedHoldingCost(cost.index(), cost.cost().minus(share)));
+                    retained.add(new IndexedHoldingCost(cost.index(), cost.cost().minus(share)));
                 }
-                return closed;
-            }
-
-            private PositionLot reduce(Num reduceAmount, Num reduceFee) {
-                amount = amount.minus(reduceAmount);
-                fee = fee.minus(reduceFee);
-                return this;
             }
 
             private PositionLot merge(PositionLot other) {
