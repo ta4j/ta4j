@@ -1004,19 +1004,21 @@ public final class StrategySerialization {
             return instance.get();
         }
         if (resolved.origin() == Origin.TYPE_RESOLVER || isResolverBackedNamedRule(resolved)) {
-            return tryDescriptorConstructor(resolved, series, descriptor, false)
-                    .orElseGet(() -> RuleSerialization.fromDescriptor(series, descriptor, parentContext));
+            Optional<Rule> constructed = tryDescriptorConstructor(resolved, series, descriptor, false);
+            if (constructed.isPresent()) {
+                return constructed.get();
+            }
+            try {
+                return RuleSerialization.construct(series, descriptor, parentContext, resolved);
+            } catch (RuleSerializationException ex) {
+                // Inference ignores the factories of child rules, which a composite may need.
+                return instantiateComposite(series, descriptor, parentContext, ruleType).orElseThrow(() -> ex);
+            }
         }
 
-        if (!descriptor.getComponents().isEmpty()) {
-            List<Rule> components = new ArrayList<>(descriptor.getComponents().size());
-            for (ComponentDescriptor component : descriptor.getComponents()) {
-                components.add(instantiateRule(series, component, parentContext));
-            }
-            Optional<Rule> composite = tryCompositeConstructor(ruleType, components);
-            if (composite.isPresent()) {
-                return composite.get();
-            }
+        Optional<Rule> composite = instantiateComposite(series, descriptor, parentContext, ruleType);
+        if (composite.isPresent()) {
+            return composite.get();
         }
 
         Optional<Rule> constructed = tryDescriptorConstructor(resolved, series, descriptor, true);
@@ -1025,6 +1027,18 @@ public final class StrategySerialization {
         }
 
         throw new IllegalArgumentException("Unable to instantiate rule type: " + type);
+    }
+
+    private static Optional<Rule> instantiateComposite(BarSeries series, ComponentDescriptor descriptor,
+            RuleSerialization.ReconstructionContext parentContext, Class<? extends Rule> ruleType) {
+        if (descriptor.getComponents().isEmpty()) {
+            return Optional.empty();
+        }
+        List<Rule> components = new ArrayList<>(descriptor.getComponents().size());
+        for (ComponentDescriptor component : descriptor.getComponents()) {
+            components.add(instantiateRule(series, component, parentContext));
+        }
+        return tryCompositeConstructor(ruleType, components);
     }
 
     private static boolean isResolverBackedNamedRule(ResolvedType<Rule> resolved) {

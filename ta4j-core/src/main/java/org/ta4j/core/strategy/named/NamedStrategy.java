@@ -205,7 +205,9 @@ public abstract class NamedStrategy extends BaseStrategy {
     /**
      * Registers a {@link NamedStrategy} implementation so it can be reconstructed
      * purely from its compact label. Custom strategies should invoke this method
-     * during application startup (typically from a static initializer).
+     * during application startup (typically from a static initializer). Ignored for
+     * classes of a loader whose providers are or were registered; register those
+     * with an owner.
      *
      * @param type strategy subtype
      */

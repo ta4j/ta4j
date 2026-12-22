@@ -305,12 +305,20 @@ public final class RuleSerialization {
             throw new IllegalArgumentException("Rule descriptor missing type: " + descriptor);
         }
 
-        Class<? extends Rule> ruleType = resolveRuleType(type).type();
+        return construct(series, descriptor, parentContext, resolveRuleType(type));
+    }
 
+    /**
+     * Rebuilds a rule of an already resolved type, so a registration change between
+     * two lookups cannot swap the class.
+     */
+    static Rule construct(BarSeries series, ComponentDescriptor descriptor, ReconstructionContext parentContext,
+            ResolvedType<Rule> resolved) {
+        Class<? extends Rule> ruleType = resolved.type();
         try {
             // Infer constructor signature from children and parameters.
             ReconstructionContext context = new ReconstructionContext(series, descriptor, parentContext);
-            DeserializationMatch match = inferConstructor(ruleType, descriptor, context);
+            DeserializationMatch match = inferConstructor(resolved, descriptor, context);
 
             try {
                 match.constructor.setAccessible(true);
@@ -431,7 +439,7 @@ public final class RuleSerialization {
      * components (indicators/rules) and parameters (numbers, strings, etc.) to
      * constructor parameters.
      */
-    private static DeserializationMatch inferConstructor(Class<? extends Rule> ruleType, ComponentDescriptor descriptor,
+    private static DeserializationMatch inferConstructor(ResolvedType<Rule> resolved, ComponentDescriptor descriptor,
             ReconstructionContext context) {
         List<ComponentDescriptor> components = descriptor.getComponents();
         Map<String, Object> parameters = descriptor.getParameters();
@@ -453,10 +461,12 @@ public final class RuleSerialization {
         // 1) highest parameter count
         // 2) most specific parameter types (Num over Number, etc.)
         // 3) stable signature ordering
+        Class<? extends Rule> ruleType = resolved.type();
         Constructor<?>[] constructors = ruleType.getDeclaredConstructors();
         List<Constructor<?>> orderedConstructors = new ArrayList<>(constructors.length);
+        boolean registered = resolved.origin() == Origin.NAMED_REGISTRY || isRegisteredNamedRule(ruleType);
         for (Constructor<?> constructor : constructors) {
-            if (DescriptorTrust.mayInvoke(constructor) || isRegisteredNamedRule(ruleType)) {
+            if (registered || DescriptorTrust.mayInvoke(constructor)) {
                 orderedConstructors.add(constructor);
             }
         }

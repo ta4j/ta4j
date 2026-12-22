@@ -8,11 +8,15 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.lang.ref.WeakReference;
 import java.net.URLClassLoader;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.AfterEach;
@@ -64,45 +68,104 @@ class PluginRegistrationTest {
     }
 
     @Test
-    void failedRegistrationLeavesNothingRegistered() throws Exception {
-        Class<? extends NamedRule> conflicting = MockPlugins.secondVersion()
-                .loadClass(NAMED_RULE)
-                .asSubclass(NamedRule.class);
-        NamedRule.registerImplementation(conflicting);
-        try {
-            assertThrows(IllegalStateException.class, () -> PluginRegistration.register(MockPlugins.firstVersion()));
-
-            assertFalse(NamedStrategy.lookup("PluginStrategy").isPresent());
-            assertThrows(IllegalArgumentException.class, () -> RuleSerialization.resolveRuleType(MockPlugins.RULE));
-        } finally {
-            NamedRule.unregisterImplementation(conflicting);
-        }
-    }
-
-    @Test
-    void failedRegistrationKeepsEarlierRegistrationsOfThePluginsClasses() throws Exception {
+    void failedRegistrationLeavesOnlyEarlierRegistrations() throws Exception {
         BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3).build();
-        Class<? extends NamedRule> conflicting = MockPlugins.secondVersion()
-                .loadClass(NAMED_RULE)
-                .asSubclass(NamedRule.class);
-        try (URLClassLoader loader = MockPlugins.newFirstVersionLoader()) {
-            Class<?> strategy = loader.loadClass(MockPlugins.STRATEGY);
-            strategy.getConstructor(BarSeries.class, String[].class).newInstance(series, new String[] { "0" });
+        try (URLClassLoader loader = MockPlugins.newFirstVersionLoader();
+                URLClassLoader other = MockPlugins.newFirstVersionLoader()) {
+            Class<? extends NamedRule> conflicting = other.loadClass(NAMED_RULE).asSubclass(NamedRule.class);
             NamedRule.registerImplementation(conflicting);
             try {
                 assertThrows(IllegalStateException.class, () -> PluginRegistration.register(loader));
 
+                assertFalse(NamedStrategy.lookup("PluginStrategy").isPresent());
+                assertThrows(IllegalArgumentException.class, () -> RuleSerialization.resolveRuleType(MockPlugins.RULE));
+
+                Class<? extends NamedStrategy> strategy = loader.loadClass(MockPlugins.STRATEGY)
+                        .asSubclass(NamedStrategy.class);
+                strategy.getConstructor(BarSeries.class, String[].class).newInstance(series, new String[] { "0" });
+                assertThrows(IllegalStateException.class, () -> PluginRegistration.register(loader));
+
                 assertSame(strategy, NamedStrategy.lookup("PluginStrategy").orElseThrow());
+                NamedStrategy.unregisterImplementation(strategy);
             } finally {
                 NamedRule.unregisterImplementation(conflicting);
-                NamedStrategy.unregisterImplementation(strategy.asSubclass(NamedStrategy.class));
             }
         }
     }
 
     @Test
-    void failedRegistrationUndoesRegistrationsMadeWhileLoadingProviders() throws Exception {
-        try (URLClassLoader loader = MockPlugins.compile(MockPlugins.newRoot("eager"), Map.of("acme.eager.Eager", """
+    void nothingIsResolvableWhileProvidersAreRead() throws Exception {
+        try (URLClassLoader loader = eagerPlugin("pending", """
+                if (NamedStrategy.lookup("Eager").isPresent()
+                        || org.ta4j.core.serialization.ComponentDescriptor.typeOnly("acme.eager.Eager")
+                                .getTypeClass() != null) {
+                    throw new IllegalStateException("visible too early");
+                }
+                return List.of(Eager.class);
+                """); PluginRegistration plugin = PluginRegistration.register(loader)) {
+            assertSame(plugin.namedStrategies().getFirst(), NamedStrategy.lookup("Eager").orElseThrow());
+            assertSame(plugin.namedStrategies().getFirst(),
+                    ComponentDescriptor.typeOnly("acme.eager.Eager").getTypeClass());
+        }
+    }
+
+    @Test
+    void unlistedSelfRegisteringClassesGetNoLabelAndDoNotOutliveThePlugin() throws Exception {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3).build();
+        try (URLClassLoader loader = eagerPlugin("unlisted", "return List.of();")) {
+            Class<?> eager;
+            try (PluginRegistration plugin = PluginRegistration.register(loader)) {
+                assertEquals(List.of(), plugin.namedStrategies());
+                eager = loader.loadClass("acme.eager.Eager");
+                eager.getConstructor(BarSeries.class, String[].class).newInstance(series, new String[0]);
+                assertFalse(NamedStrategy.lookup("Eager").isPresent());
+            }
+            eager.getConstructor(BarSeries.class, String[].class).newInstance(series, new String[0]);
+            assertFalse(NamedStrategy.lookup("Eager").isPresent());
+        }
+    }
+
+    @Test
+    void overlappingRegistrationsAgreeOnTheNewestVersion() throws Exception {
+        List<PluginRegistration> registered = new ArrayList<>();
+        String property = "ta4j.test.overlap";
+        CountDownLatch reading = new CountDownLatch(1);
+        CountDownLatch proceed = new CountDownLatch(1);
+        System.getProperties().put(property, (Runnable) () -> {
+            reading.countDown();
+            try {
+                assertTrue(proceed.await(30, TimeUnit.SECONDS));
+            } catch (InterruptedException ex) {
+                throw new IllegalStateException(ex);
+            }
+        });
+        try (URLClassLoader slow = eagerPlugin("overlap-slow", """
+                ((Runnable) System.getProperties().get("ta4j.test.overlap")).run();
+                return List.of(Eager.class);
+                """); URLClassLoader fast = eagerPlugin("overlap-fast", "return List.of(Eager.class);")) {
+            CompletableFuture<PluginRegistration> pending = CompletableFuture
+                    .supplyAsync(() -> PluginRegistration.register(slow));
+            assertTrue(reading.await(30, TimeUnit.SECONDS));
+            registered.add(PluginRegistration.register(fast));
+            proceed.countDown();
+            registered.add(pending.get(30, TimeUnit.SECONDS));
+
+            Class<?> newest = slow.loadClass("acme.eager.Eager");
+            assertSame(newest, NamedStrategy.lookup("Eager").orElseThrow());
+            assertSame(newest, ComponentDescriptor.typeOnly("acme.eager.Eager").getTypeClass());
+        } finally {
+            proceed.countDown();
+            System.getProperties().remove(property);
+            registered.forEach(PluginRegistration::close);
+        }
+    }
+
+    /**
+     * A plugin whose strategy registers itself when initialized, which happens
+     * before {@code providerBody} runs.
+     */
+    private static URLClassLoader eagerPlugin(String root, String providerBody) throws Exception {
+        return MockPlugins.compile(MockPlugins.newRoot(root), Map.of("acme.eager.Eager", """
                 package acme.eager;
 
                 import org.ta4j.core.BarSeries;
@@ -114,20 +177,11 @@ class PluginRegistrationTest {
                         NamedStrategy.registerImplementation(Eager.class);
                     }
 
+                    static void initialize() {
+                    }
+
                     public Eager(BarSeries series, String... parameters) {
                         super(buildLabel(Eager.class, parameters), BooleanRule.TRUE, BooleanRule.FALSE);
-                    }
-                }
-                """, "acme.eager.Bad_Name", """
-                package acme.eager;
-
-                import org.ta4j.core.BarSeries;
-                import org.ta4j.core.rules.BooleanRule;
-                import org.ta4j.core.strategy.named.NamedStrategy;
-
-                public class Bad_Name extends NamedStrategy {
-                    public Bad_Name(BarSeries series, String... parameters) {
-                        super("Bad", BooleanRule.TRUE, BooleanRule.FALSE);
                     }
                 }
                 """, "acme.eager.Provider", """
@@ -141,19 +195,11 @@ class PluginRegistrationTest {
                 public class Provider implements NamedStrategyProvider {
                     @Override
                     public Collection<Class<? extends NamedStrategy>> namedStrategies() {
-                        try {
-                            Class.forName("acme.eager.Eager");
-                        } catch (ClassNotFoundException ex) {
-                            throw new IllegalStateException(ex);
-                        }
-                        return List.of(Eager.class, Bad_Name.class);
+                        Eager.initialize();
+                        %s
                     }
                 }
-                """), "acme.eager.Provider", MockPlugins.class.getClassLoader(), "")) {
-            assertThrows(IllegalArgumentException.class, () -> PluginRegistration.register(loader));
-
-            assertFalse(NamedStrategy.lookup("Eager").isPresent());
-        }
+                """.formatted(providerBody)), "acme.eager.Provider", MockPlugins.class.getClassLoader(), "");
     }
 
     @Test

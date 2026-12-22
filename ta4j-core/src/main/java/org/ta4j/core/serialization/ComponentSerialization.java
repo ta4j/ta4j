@@ -159,7 +159,9 @@ public final class ComponentSerialization {
                     return false;
                 }
                 // If it's an Indicator, it is an indicator
-                return org.ta4j.core.Indicator.class.isAssignableFrom(typeClass);
+                // unless a resolver also offers a rule of that name, which needs its label
+                return org.ta4j.core.Indicator.class.isAssignableFrom(typeClass)
+                        && RegisteredTypeResolvers.resolve(descriptor.getType(), org.ta4j.core.Rule.class) == null;
             }
 
             // Fall back to naming convention (endsWith per library convention)
@@ -285,6 +287,12 @@ public final class ComponentSerialization {
                     }
                     if (object.has(FIELD_RULES)) {
                         return object.get(FIELD_RULES);
+                    }
+                } else if (object.has(FIELD_RULES) && object.has(FIELD_COMPONENTS)) {
+                    Class<?> typeClass = ComponentDescriptor.typeOnly(type).getTypeClass();
+                    if (typeClass != null && (org.ta4j.core.Rule.class.isAssignableFrom(typeClass)
+                            || org.ta4j.core.Indicator.class.isAssignableFrom(typeClass))) {
+                        return object.get(FIELD_COMPONENTS);
                     }
                 }
             }

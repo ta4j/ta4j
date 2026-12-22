@@ -1859,4 +1859,70 @@ public class StrategySerializationTest {
         }
     }
 
+    @Test
+    public void resolverForARegisteredCompositeKeepsItsChildrensFactories() throws Exception {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3).build();
+        try (URLClassLoader loader = MockPlugins.compile(MockPlugins.newRoot("composite"),
+                Map.of("acme.composite.Pair", """
+                        package acme.composite;
+
+                        import org.ta4j.core.BarSeries;
+                        import org.ta4j.core.Rule;
+                        import org.ta4j.core.TradingRecord;
+                        import org.ta4j.core.rules.named.NamedRule;
+
+                        public class Pair extends NamedRule {
+                            private final Rule first;
+                            private final Rule second;
+
+                            public Pair(Rule first, Rule second) {
+                                super(Pair.class);
+                                this.first = first;
+                                this.second = second;
+                            }
+
+                            @Override
+                            public boolean isSatisfied(int index, TradingRecord tradingRecord) {
+                                return first.isSatisfied(index) && second.isSatisfied(index);
+                            }
+                        }
+                        """, "acme.composite.Leaf", """
+                        package acme.composite;
+
+                        import org.ta4j.core.BarSeries;
+                        import org.ta4j.core.TradingRecord;
+                        import org.ta4j.core.rules.named.NamedRule;
+                        import org.ta4j.core.serialization.ComponentDescriptor;
+
+                        public class Leaf extends NamedRule {
+                            private Leaf(Thread unmatched) {
+                                super(Leaf.class);
+                            }
+
+                            public static Leaf fromDescriptor(BarSeries series, ComponentDescriptor descriptor) {
+                                return new Leaf(null);
+                            }
+
+                            @Override
+                            public boolean isSatisfied(int index, TradingRecord tradingRecord) {
+                                return true;
+                            }
+                        }
+                        """), "", MockPlugins.class.getClassLoader(), "")) {
+            for (String name : List.of("Pair", "Leaf")) {
+                NamedRule.registerImplementation(MockPlugins.FIRST_OWNER,
+                        loader.loadClass("acme.composite." + name).asSubclass(NamedRule.class));
+            }
+            String json = """
+                    {"type":"BaseStrategy","label":"Pairs","parameters":{"unstableBars":0},"rules":[{"type":"acme.composite.Pair","label":"entry","components":[{"type":"acme.composite.Leaf"},{"type":"acme.composite.Leaf"}]},{"type":"acme.composite.Leaf","label":"exit"}]}
+                    """;
+            Rule before = StrategySerialization.fromJson(series, json).getEntryRule();
+            TypeResolver.register(MockPlugins.FIRST_OWNER, TypeResolver.definedBy(loader));
+
+            Rule after = StrategySerialization.fromJson(series, json).getEntryRule();
+
+            assertThat(after.getClass()).isSameAs(before.getClass());
+            assertThat(after.isSatisfied(2)).isTrue();
+        }
+    }
 }

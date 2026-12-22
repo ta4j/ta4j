@@ -91,7 +91,8 @@ public abstract class NamedRule extends AbstractRule {
     }
 
     /**
-     * Registers a named rule implementation.
+     * Registers a named rule implementation. Ignored for classes of a loader whose
+     * providers are or were registered; register those with an owner.
      *
      * @param type named rule subtype
      * @throws IllegalArgumentException when the type name cannot form a valid

@@ -39,17 +39,12 @@ public final class PluginRegistration implements AutoCloseable {
     private final List<Class<? extends NamedRule>> namedRules;
 
     private PluginRegistration(ClassLoader loader) {
-        Registered registered = NamedComponentRegistry.atomically(this, loader, () -> {
-            Registered named = new Registered(NamedStrategy.registerProviders(this, loader),
-                    NamedRule.registerProviders(this, loader));
-            try {
-                TypeResolver.register(this, TypeResolver.definedBy(loader));
-            } catch (RuntimeException | Error ex) {
-                TypeResolver.unregisterAll(this);
-                throw ex;
-            }
-            return named;
-        });
+        TypeResolver resolver = TypeResolver.definedBy(loader);
+        Registered registered = NamedComponentRegistry
+                .registerTogether(this, loader,
+                        () -> new Registered(NamedStrategy.registerProviders(this, loader),
+                                NamedRule.registerProviders(this, loader)),
+                        () -> TypeResolver.register(this, resolver));
         namedStrategies = registered.strategies();
         namedRules = registered.rules();
     }
@@ -58,10 +53,10 @@ public final class PluginRegistration implements AutoCloseable {
     }
 
     /**
-     * Registers the components {@code loader} defines. On failure every
-     * registration of the plugin's classes made meanwhile is undone, including
-     * those made by plugin classes initialized while the providers were read; other
-     * registrations are kept.
+     * Registers the components {@code loader} defines. They become resolvable
+     * together once every provider is read and validated; on failure nothing is
+     * registered. From then on only listed strategies and rules have compact
+     * labels: a plugin class that registers itself without being listed is ignored.
      *
      * @param loader the plugin's class loader
      * @return the handle that unregisters the plugin when closed

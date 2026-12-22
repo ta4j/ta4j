@@ -91,6 +91,10 @@ public final class IndicatorSerialization {
 
     /**
      * Serializes an {@link Indicator} to a JSON payload.
+     * <p>
+     * An indicator from outside ta4j reads back only through a public constructor
+     * of a public class, unless a trusted rule or strategy descriptor contains it;
+     * writing does not check this.
      *
      * @param indicator indicator instance
      * @return JSON representation
@@ -112,6 +116,10 @@ public final class IndicatorSerialization {
 
     /**
      * Converts an {@link Indicator} into a {@link ComponentDescriptor} hierarchy.
+     * <p>
+     * An indicator from outside ta4j reads back only through a public constructor
+     * of a public class, unless a trusted rule or strategy descriptor contains it;
+     * writing does not check this.
      *
      * @param indicator indicator instance
      * @return descriptor representing the indicator

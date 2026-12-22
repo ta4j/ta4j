@@ -16,7 +16,6 @@ import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.List;
@@ -32,6 +31,7 @@ import org.ta4j.core.mocks.MockPlugins;
 import org.ta4j.core.named.conflict.ConflictingStrategies;
 import org.ta4j.core.strategy.named.NamedStrategy;
 import org.ta4j.core.strategy.named.NamedStrategyFixture;
+import org.ta4j.core.strategy.named.NamedStrategyProvider;
 
 class NamedComponentRegistryTest {
 
@@ -208,23 +208,6 @@ class NamedComponentRegistryTest {
     }
 
     @Test
-    public void failedAtomicActionKeepsTheOrderOfOtherRegistrations() throws Exception {
-        NamedComponentRegistry<NamedStrategy> registry = newRegistry();
-        registry.registerImplementations("a", List.of(ConflictingStrategies.First.ConflictingStrategy.class));
-        registry.registerImplementations("b", List.of(ConflictingStrategies.Second.ConflictingStrategy.class));
-        try (URLClassLoader plugin = new URLClassLoader(new URL[0], null)) {
-            assertThrows(IllegalStateException.class, () -> NamedComponentRegistry.atomically(OWNER, plugin, () -> {
-                registry.unregisterAll("a");
-                registry.registerImplementations("a", List.of(ConflictingStrategies.First.ConflictingStrategy.class));
-                throw new IllegalStateException("rejected");
-            }));
-        }
-
-        assertEquals(ConflictingStrategies.First.ConflictingStrategy.class,
-                registry.requireRegistered("ConflictingStrategy"));
-    }
-
-    @Test
     public void ownedRegistrationTakesOverAnUnownedRegistrationOfTheSameClass() {
         NamedComponentRegistry<NamedStrategy> registry = newRegistry();
         registry.registerImplementation(ConflictingStrategies.First.ConflictingStrategy.class);
@@ -257,106 +240,67 @@ class NamedComponentRegistryTest {
     }
 
     @Test
-    public void atomicActionLetsOtherThreadsRegisterWhileItRuns() {
+    public void discoveredTypesBecomeVisibleOnlyOncePublished() throws Exception {
         NamedComponentRegistry<NamedStrategy> registry = newRegistry();
-
-        NamedComponentRegistry.atomically(OWNER, NamedStrategyFixture.class.getClassLoader(),
-                () -> CompletableFuture.runAsync(() -> registry.registerImplementation(NamedStrategyFixture.class))
+        try (URLClassLoader loader = MockPlugins.newFirstVersionLoader()) {
+            NamedComponentRegistry.registerTogether(OWNER, loader, () -> {
+                registerStrategies(registry, loader);
+                assertTrue(registry.lookup("PluginStrategy").isEmpty());
+                CompletableFuture.runAsync(() -> registry.registerImplementation(NamedStrategyFixture.class))
                         .orTimeout(30, TimeUnit.SECONDS)
-                        .join());
+                        .join();
+                return null;
+            }, () -> assertTrue(registry.lookup("PluginStrategy").isEmpty()));
 
-        assertEquals(Optional.of(NamedStrategyFixture.class), registry.lookup("NamedStrategyFixture"));
-    }
-
-    @Test
-    public void failedAtomicActionKeepsOwnedClassesFromRegisteringThemselves() {
-        NamedComponentRegistry<NamedStrategy> registry = newRegistry();
-        assertThrows(IllegalStateException.class,
-                () -> NamedComponentRegistry.atomically(OWNER, NamedStrategyFixture.class.getClassLoader(), () -> {
-                    registry.registerImplementations(OWNER, List.of(NamedStrategyFixture.class));
-                    throw new IllegalStateException("rejected");
-                }));
-
-        registry.registerImplementation(NamedStrategyFixture.class);
-
-        assertTrue(registry.lookup("NamedStrategyFixture").isEmpty());
-    }
-
-    @Test
-    public void failedAtomicActionKeepsAnotherOwnersAdoption() {
-        NamedComponentRegistry<NamedStrategy> registry = newRegistry();
-        registry.registerImplementation(NamedStrategyFixture.class);
-        Object other = new Object();
-        assertThrows(IllegalStateException.class,
-                () -> NamedComponentRegistry.atomically(OWNER, NamedStrategyFixture.class.getClassLoader(), () -> {
-                    registry.registerImplementations(other, List.of(NamedStrategyFixture.class));
-                    throw new IllegalStateException("rejected");
-                }));
-
-        registry.unregisterAll(other);
-
-        assertTrue(registry.lookup("NamedStrategyFixture").isEmpty());
-    }
-
-    @Test
-    public void packageScannedDuringAFailedAtomicActionCanBeScannedAgain() {
-        NamedComponentRegistry<NamedStrategy> registry = newRegistry();
-        assertThrows(IllegalStateException.class,
-                () -> NamedComponentRegistry.atomically(OWNER, NamedStrategyFixture.class.getClassLoader(), () -> {
-                    registry.initializeRegistry("org.ta4j.core.strategy.named");
-                    throw new IllegalStateException("rejected");
-                }));
-        assertFalse(registry.lookup("ScanOnlyStrategyProbe").isPresent());
-
-        registry.initializeRegistry("org.ta4j.core.strategy.named");
-
-        assertTrue(registry.lookup("ScanOnlyStrategyProbe").isPresent());
-    }
-
-    @Test
-    public void defaultScanOfARegistryCreatedDuringAFailedAtomicActionRunsAgain() throws Exception {
-        List<NamedComponentRegistry<NamedStrategy>> created = new ArrayList<>();
-        assertThrows(IllegalStateException.class,
-                () -> NamedComponentRegistry.atomically(OWNER, NamedStrategyFixture.class.getClassLoader(), () -> {
-                    NamedComponentRegistry<NamedStrategy> registry = new NamedComponentRegistry<>(NamedStrategy.class,
-                            "strategy", "NamedStrategy", NamedStrategy.class, "org.ta4j.core.strategy.named");
-                    created.add(registry);
-                    assertTrue(registry.lookup("ScanOnlyStrategyProbe").isPresent());
-                    throw new IllegalStateException("rejected");
-                }));
-
-        Class<? extends NamedStrategy> probe = Class
-                .forName("org.ta4j.core.strategy.named.NamedStrategyTest$ScanOnlyStrategyProbe")
-                .asSubclass(NamedStrategy.class);
-        assertFalse(created.getFirst().unregisterImplementation(probe));
-        assertTrue(created.getFirst().lookup("ScanOnlyStrategyProbe").isPresent());
-    }
-
-    @Test
-    public void failedAtomicActionClearsRegistriesCreatedDuringIt() {
-        List<NamedComponentRegistry<NamedStrategy>> created = new ArrayList<>();
-        assertThrows(IllegalStateException.class,
-                () -> NamedComponentRegistry.atomically(OWNER, NamedStrategyFixture.class.getClassLoader(), () -> {
-                    NamedComponentRegistry<NamedStrategy> registry = newRegistry();
-                    registry.registerImplementation(NamedStrategyFixture.class);
-                    created.add(registry);
-                    throw new IllegalStateException("rejected");
-                }));
-
-        assertTrue(created.getFirst().lookup("NamedStrategyFixture").isEmpty());
-    }
-
-    @Test
-    public void failedAtomicActionKeepsRegistrationsOfOtherLoadersClasses() throws Exception {
-        NamedComponentRegistry<NamedStrategy> registry = newRegistry();
-        try (URLClassLoader plugin = new URLClassLoader(new URL[0], null)) {
-            assertThrows(IllegalStateException.class, () -> NamedComponentRegistry.atomically(OWNER, plugin, () -> {
-                registry.registerImplementation(NamedStrategyFixture.class);
-                throw new IllegalStateException("rejected");
-            }));
+            assertEquals(Optional.of(loader.loadClass(MockPlugins.STRATEGY)), registry.lookup("PluginStrategy"));
+            assertTrue(registry.lookup("NamedStrategyFixture").isPresent());
         }
+    }
 
-        assertEquals(Optional.of(NamedStrategyFixture.class), registry.lookup("NamedStrategyFixture"));
+    @Test
+    public void failedProviderRegistrationStillAllowsExplicitRegistration() throws Exception {
+        NamedComponentRegistry<NamedStrategy> registry = newRegistry();
+        try (URLClassLoader loader = MockPlugins.newFirstVersionLoader()) {
+            Class<? extends NamedStrategy> strategy = loader.loadClass(MockPlugins.STRATEGY)
+                    .asSubclass(NamedStrategy.class);
+            assertThrows(IllegalStateException.class, () -> NamedComponentRegistry.registerTogether(OWNER, loader,
+                    () -> registerStrategies(registry, loader), () -> {
+                        throw new IllegalStateException("rejected");
+                    }));
+            assertTrue(registry.lookup("PluginStrategy").isEmpty());
+
+            registry.registerImplementation(strategy);
+
+            assertEquals(Optional.of(strategy), registry.lookup("PluginStrategy"));
+        }
+    }
+
+    @Test
+    public void packageScanSkipsPluginClassesUntilTheirProviderRegistrationFails() throws Exception {
+        NamedComponentRegistry<NamedStrategy> registry = newRegistry();
+        ClassLoader original = Thread.currentThread().getContextClassLoader();
+        try (URLClassLoader loader = MockPlugins.newFirstVersionLoader()) {
+            Thread.currentThread().setContextClassLoader(loader);
+            assertThrows(IllegalStateException.class,
+                    () -> NamedComponentRegistry.registerTogether(OWNER, loader, () -> {
+                        registry.initializeRegistry(MockPlugins.PACKAGE);
+                        assertTrue(registry.lookup("PluginStrategy").isEmpty());
+                        throw new IllegalStateException("rejected");
+                    }, () -> {
+                    }));
+
+            registry.initializeRegistry(MockPlugins.PACKAGE);
+
+            assertTrue(registry.lookup("PluginStrategy").isPresent());
+        } finally {
+            Thread.currentThread().setContextClassLoader(original);
+        }
+    }
+
+    private static List<Class<? extends NamedStrategy>> registerStrategies(
+            NamedComponentRegistry<NamedStrategy> registry, ClassLoader loader) {
+        return registry.registerProviders(OWNER, loader, NamedStrategyProvider.class,
+                NamedStrategyProvider::namedStrategies);
     }
 
     private static NamedComponentRegistry<NamedStrategy> newRegistry() {
