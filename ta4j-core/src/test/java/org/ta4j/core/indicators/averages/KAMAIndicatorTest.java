@@ -146,4 +146,17 @@ public class KAMAIndicatorTest extends AbstractIndicatorTest<Indicator<Num>, Num
             assertNumEquals(restarted.getValue(i - 21), kama.getValue(i));
         }
     }
+
+    @Test
+    public void restartsAfterANaNGapOnABoundedSeries() {
+        var series = new MockBarSeriesBuilder().withNumFactory(numFactory).build();
+        series.setMaximumBarCount(11);
+        var kama = new KAMAIndicator(new ClosePriceIndicator(series), 10, 2, 30);
+        for (int i = 0; i < 40; i++) {
+            series.barBuilder().closePrice(i == 20 ? NaN.NaN : numFactory.numOf(i + 1)).add();
+            kama.getValue(i);
+        }
+
+        assertTrue(Num.isValid(kama.getValue(39)));
+    }
 }
