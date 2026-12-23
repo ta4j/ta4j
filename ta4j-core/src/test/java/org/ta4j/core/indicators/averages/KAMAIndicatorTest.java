@@ -149,7 +149,7 @@ public class KAMAIndicatorTest extends AbstractIndicatorTest<Indicator<Num>, Num
 
     @Test
     public void restartsAfterANaNGapOnABoundedSeries() {
-        var series = new MockBarSeriesBuilder().withNumFactory(numFactory).build();
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).build();
         series.setMaximumBarCount(11);
         var kama = new KAMAIndicator(new ClosePriceIndicator(series), 10, 2, 30);
         for (int i = 0; i < 40; i++) {
