@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 import static org.ta4j.core.TestUtils.assertNumEquals;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -98,6 +99,20 @@ public class KAMAIndicatorTest extends AbstractIndicatorTest<Indicator<Num>, Num
     }
 
     @Test
+    public void getValueOnDeepIndicesShouldNotCauseStackOverflow() {
+        var series = new MockBarSeriesBuilder().withNumFactory(numFactory).withDefaultData().build();
+        series.setMaximumBarCount(5000);
+        assertEquals(5000, series.getBarCount());
+
+        var kama = new KAMAIndicator(new ClosePriceIndicator(series), 10, 2, 30);
+        try {
+            assertNumEquals("2999.75", kama.getValue(3000));
+        } catch (Throwable t) {
+            fail(t.getMessage());
+        }
+    }
+
+    @Test
     public void leadingNaNsDoNotStickForever() {
         var close = new ClosePriceIndicator(data);
         var expected = new KAMAIndicator(close, 10, 2, 30);
@@ -116,16 +131,19 @@ public class KAMAIndicatorTest extends AbstractIndicatorTest<Indicator<Num>, Num
     }
 
     @Test
-    public void getValueOnDeepIndicesShouldNotCauseStackOverflow() {
-        var series = new MockBarSeriesBuilder().withNumFactory(numFactory).withDefaultData().build();
-        series.setMaximumBarCount(5000);
-        assertEquals(5000, series.getBarCount());
+    public void restartsAfterANaNGap() {
+        var close = new ClosePriceIndicator(data);
+        var values = new Num[data.getBarCount()];
+        for (int i = 0; i < values.length; i++) {
+            values[i] = i == 20 ? NaN.NaN : close.getValue(i);
+        }
+        var kama = new KAMAIndicator(new FixedIndicator<>(data, values), 10, 2, 30);
+        var restarted = new KAMAIndicator(new FixedIndicator<>(data, Arrays.copyOfRange(values, 21, values.length)), 10,
+                2, 30);
 
-        var kama = new KAMAIndicator(new ClosePriceIndicator(series), 10, 2, 30);
-        try {
-            assertNumEquals("2999.75", kama.getValue(3000));
-        } catch (Throwable t) {
-            fail(t.getMessage());
+        assertTrue(Num.isNaNOrNull(kama.getValue(30)));
+        for (int i = 31; i < values.length; i++) {
+            assertNumEquals(restarted.getValue(i - 21), kama.getValue(i));
         }
     }
 }

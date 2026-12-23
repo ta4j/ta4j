@@ -108,8 +108,8 @@ public class KAMAIndicator extends RecursiveCachedIndicator<Num> {
          * KAMA Current KAMA = Prior KAMA + SC x (Price - Prior KAMA)
          */
         Num priorKAMA = getValue(index - 1);
-        if (!Num.isFinite(priorKAMA)) {
-            // reseed, or one NaN input would leave every later value NaN
+        // reseed, or one NaN input would leave every later value NaN
+        if (!Num.isFinite(priorKAMA) && !Num.isFinite(volatilityTotal.getValue(index - 1))) {
             priorKAMA = price.getValue(index - 1);
         }
         return priorKAMA.plus(sc.multipliedBy(currentPrice.minus(priorKAMA)));
