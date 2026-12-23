@@ -122,7 +122,9 @@ public class UnaryOperationIndicatorTest extends AbstractIndicatorTest<UnaryOper
         final var result = UnaryOperationIndicator.log(indicator);
 
         assertNumEquals(0, result.getValue(0));
-        assertNumEquals(1, result.getValue(1));
+        // Math.E is 2.718281828459045 as a decimal, just below e, so a 16-digit
+        // DecimalNum logarithm is 0.9999999999999999
+        assertNumEquals(Math.log(Math.E), result.getValue(1));
         assertNumEquals(Math.log(10), result.getValue(2));
         assertNumEquals(Math.log(100), result.getValue(3));
         assertNumEquals(2, result.getValue(4));

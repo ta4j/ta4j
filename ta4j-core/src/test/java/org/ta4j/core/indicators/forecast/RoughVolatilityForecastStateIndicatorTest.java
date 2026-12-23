@@ -10,6 +10,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.ta4j.core.TestUtils.assertNumEquals;
 
+import java.math.MathContext;
 import java.util.Arrays;
 import java.util.List;
 
@@ -137,11 +138,12 @@ public class RoughVolatilityForecastStateIndicatorTest
     }
 
     @Test
-    public void unsupportedLowPrecisionLogReturnsUnavailableStateInsteadOfThrowing() {
-        NumFactory lowPrecision = DecimalNumFactory.getInstance(1);
+    public void unsupportedLogContextReturnsUnavailableStateInsteadOfThrowing() {
+        // an unlimited DecimalNum context has no exact logarithm of these returns
+        NumFactory exactContext = DecimalNumFactory.getInstance(MathContext.UNLIMITED);
         double[] returns = new double[8];
         Arrays.setAll(returns, index -> Math.exp(-5d + 0.2d * index) - 1e-8d);
-        Fixture fixture = fixture(lowPrecision, ReturnRepresentation.LOG, returns);
+        Fixture fixture = fixture(exactContext, ReturnRepresentation.LOG, returns);
         RoughVolatilityForecastStateIndicator indicator = RoughVolatilityForecastStateIndicator
                 .builder(fixture.returns())
                 .initializationBarCount(2)

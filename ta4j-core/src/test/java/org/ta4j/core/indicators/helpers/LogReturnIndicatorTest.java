@@ -72,6 +72,18 @@ public class LogReturnIndicatorTest extends AbstractIndicatorTest<LogReturnIndic
     }
 
     @Test
+    public void decimalLogReturnsOfWideRatios() {
+        NumFactory decimalFactory = DecimalNumFactory.getInstance();
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(decimalFactory).withData(1, 1_000_000, 1).build();
+        LogReturnIndicator returns = new LogReturnIndicator(new ClosePriceIndicator(series));
+
+        // ln(10^6), correctly rounded to 16 digits; DecimalNum.log gave
+        // 13.15415037038787 before it reduced its argument (#1791)
+        assertNumEquals("13.81551055796427", returns.getValue(1));
+        assertNumEquals("-13.81551055796427", returns.getValue(2));
+    }
+
+    @Test
     public void rejectsInvalidAndNonPositiveInputs() {
         BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(100, 0, -1, 110).build();
         LogReturnIndicator returns = new LogReturnIndicator(series);

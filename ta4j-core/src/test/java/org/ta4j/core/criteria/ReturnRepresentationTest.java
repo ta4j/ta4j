@@ -14,6 +14,7 @@ import org.ta4j.core.num.Num;
 import org.ta4j.core.num.NumFactory;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.within;
+import java.math.BigDecimal;
 import java.math.MathContext;
 import java.math.RoundingMode;
 
@@ -152,6 +153,18 @@ public class ReturnRepresentationTest {
 
         // Verify it uses the same factory
         assertEquals(factory.getClass(), result.getNumFactory().getClass());
+    }
+
+    @Test
+    public void decimalLogConversionsOfLargeMagnitudes() {
+        NumFactory factory = DecimalNumFactory.getInstance();
+
+        // e^-20 and ln(1e-8), correctly rounded to 16 digits; DecimalNum gave
+        // -3.243799543052390E-9 and -13.58462070106833 before #1791
+        assertNumEquals("2.061153622438558E-9", ReturnRepresentation.LOG.toTotalReturn(factory.numOf(-20)));
+        assertNumEquals("-18.42068074395237",
+                ReturnRepresentation.LOG.toRepresentationFromTotalReturn(factory.numOf(new BigDecimal("1E-8"))));
+        assertNumEquals("-0.9999999979388464", ReturnRepresentation.LOG.toRateOfReturn(factory.numOf(-20)));
     }
 
     @Test

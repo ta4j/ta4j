@@ -48,6 +48,22 @@ public final class DecimalNum implements Num {
      * compact exponent could otherwise allocate gigabytes.
      */
     static final long MAX_EXACT_POWER_DIGITS = 100_000L;
+    /**
+     * Extra digits {@link #log()} and {@link #exp()} carry so their result rounds
+     * like the exact value.
+     */
+    private static final int TRANSCENDENTAL_GUARD_DIGITS = 10;
+    /**
+     * Distance from one below which {@link #log()} sums its series without taking
+     * further square roots.
+     */
+    private static final BigDecimal LOG_SERIES_DISTANCE = new BigDecimal("0.01");
+    private static final BigDecimal THREE = BigDecimal.valueOf(3);
+    /**
+     * {@code ln(10)} at the highest precision computed so far; {@link #log()} and
+     * {@link #exp()} round it to the precision they need.
+     */
+    private static volatile BigDecimal lnTenCache = BigDecimal.ZERO;
     private static final AtomicReference<MathContext> DEFAULT_MATH_CONTEXT = new AtomicReference<>(
             new MathContext(DEFAULT_PRECISION, DEFAULT_ROUNDING_MODE));
 
@@ -531,55 +547,191 @@ public final class DecimalNum implements Num {
         return DecimalNum.valueOf(this.delegate.sqrt(workingContext), precisionContext);
     }
 
+    /**
+     * Returns the natural logarithm, correctly signed for every positive finite
+     * value.
+     *
+     * <p>
+     * The value is split into a power of ten and a mantissa near one; square roots
+     * bring the mantissa closer to one, and the series of
+     * {@code ln(m) = 2 atanh((m - 1) / (m + 1))} sums at the context precision plus
+     * guard digits. The result is rounded once to the context.
+     *
+     * @return {@code ln(this)}, or {@link NaN#NaN} if this is zero or negative
+     * @throws ArithmeticException if the context has unlimited precision or
+     *                             {@link RoundingMode#UNNECESSARY} and the result
+     *                             is not exactly representable (any value other
+     *                             than one)
+     */
     @Override
     public Num log() {
-        // Algorithm: http://functions.wolfram.com/ElementaryFunctions/Log/10/
-        // https://stackoverflow.com/a/6169691/6444586
-        final Num logx;
         if (isNegativeOrZero()) {
             return NaN;
         }
-
-        if (this.delegate.equals(BigDecimal.ONE)) {
-            logx = DecimalNum.valueOf(BigDecimal.ZERO, this.mathContext);
-        } else {
-            final long ITER = 1000;
-            final BigDecimal x = this.delegate.subtract(BigDecimal.ONE);
-            BigDecimal ret = new BigDecimal(ITER + 1);
-            for (long i = ITER; i >= 0; i--) {
-                BigDecimal N = new BigDecimal(i / 2 + 1).pow(2);
-                N = N.multiply(x, this.mathContext);
-                ret = N.divide(ret, this.mathContext);
-
-                N = new BigDecimal(i + 1);
-                ret = ret.add(N, this.mathContext);
-
-            }
-            ret = x.divide(ret, this.mathContext);
-
-            logx = DecimalNum.valueOf(ret, this.mathContext);
+        if (this.delegate.compareTo(BigDecimal.ONE) == 0) {
+            return DecimalNum.valueOf(BigDecimal.ZERO, this.mathContext);
         }
-        return logx;
+        requireInexactResultSupported("log");
+        final MathContext working = transcendentalWorkingContext(this.mathContext.getPrecision());
+        return DecimalNum.valueOf(naturalLog(this.delegate, working).round(this.mathContext), this.mathContext);
     }
 
+    /**
+     * Returns {@code e} raised to this value, positive for every finite value.
+     *
+     * <p>
+     * An exponent beyond one is split into {@code n ln(10) + r} with
+     * {@code |r| <= ln(10)/2}, so {@code n} only shifts the decimal point;
+     * {@code e^r} comes from its Taylor series (through {@code 1 / e^-r} for a
+     * negative {@code r}, so no terms cancel). The result is rounded once to the
+     * context.
+     *
+     * @return {@code e^this}, or {@link NaN#NaN} if the result is beyond the
+     *         exponent range of {@link BigDecimal}
+     * @throws ArithmeticException if the context has unlimited precision or
+     *                             {@link RoundingMode#UNNECESSARY} and the result
+     *                             is not exactly representable (any exponent other
+     *                             than zero)
+     */
     @Override
     public Num exp() {
-        BigDecimal term = BigDecimal.ONE;
-        BigDecimal sum = BigDecimal.ONE;
-        final BigDecimal exponent = this.delegate;
+        if (this.delegate.signum() == 0) {
+            return DecimalNum.valueOf(BigDecimal.ONE, this.mathContext);
+        }
+        requireInexactResultSupported("exp");
+        // |x| >= 10^10 puts e^x beyond the int scale of BigDecimal (10^(+-4.3e9))
+        final long integerDigits = (long) this.delegate.precision() - this.delegate.scale();
+        if (integerDigits > 10) {
+            return NaN;
+        }
+        final MathContext working = transcendentalWorkingContext(this.mathContext.getPrecision());
+        final int n;
+        final BigDecimal r;
+        if (this.delegate.abs().compareTo(BigDecimal.ONE) <= 0) {
+            n = 0;
+            r = this.delegate;
+        } else {
+            // n ln(10) needs as many more digits of ln(10) as n has, so r keeps the
+            // working precision
+            final MathContext reduction = new MathContext(working.getPrecision() + (int) integerDigits + 2,
+                    RoundingMode.HALF_EVEN);
+            final BigDecimal lnTen = lnTen(reduction);
+            final BigDecimal quotient = this.delegate.divide(lnTen, MathContext.DECIMAL64)
+                    .setScale(0, RoundingMode.HALF_EVEN);
+            if (quotient.abs().compareTo(BigDecimal.valueOf(Integer.MAX_VALUE)) > 0) {
+                return NaN;
+            }
+            n = quotient.intValueExact();
+            r = this.delegate.subtract(lnTen.multiply(quotient, reduction), reduction);
+        }
+        final BigDecimal expR = r.signum() < 0 ? BigDecimal.ONE.divide(expTaylor(r.negate(), working), working)
+                : expTaylor(r, working);
+        try {
+            return DecimalNum.valueOf(expR.round(this.mathContext).scaleByPowerOfTen(n), this.mathContext);
+        } catch (ArithmeticException e) {
+            // the decimal exponent of the result overflows the int scale
+            return NaN;
+        }
+    }
 
-        int i = 1;
-        while (term.signum() != 0) {
-            term = term.multiply(exponent, this.mathContext).divide(BigDecimal.valueOf(i), this.mathContext);
-            final BigDecimal next = sum.add(term, this.mathContext);
+    /**
+     * Throws if the context cannot hold a rounded transcendental result.
+     */
+    private void requireInexactResultSupported(final String operation) {
+        if (this.mathContext.getPrecision() == 0 || this.mathContext.getRoundingMode() == RoundingMode.UNNECESSARY) {
+            throw new ArithmeticException(
+                    operation + " of " + this.delegate + " has no exact decimal representation in " + this.mathContext);
+        }
+    }
+
+    private static MathContext transcendentalWorkingContext(final int precision) {
+        return new MathContext(Math.addExact(precision, TRANSCENDENTAL_GUARD_DIGITS), RoundingMode.HALF_EVEN);
+    }
+
+    /**
+     * {@code ln(x)} for a positive {@code x} other than one, at the working
+     * precision.
+     */
+    private static BigDecimal naturalLog(final BigDecimal x, final MathContext working) {
+        // x = m * 10^exponent with 0.3 <= m < 3, so |ln(m)| < 1.21 never cancels
+        // against exponent * ln(10), whose magnitude is at least 2.3
+        long exponent = (long) x.precision() - x.scale() - 1;
+        BigDecimal mantissa = new BigDecimal(x.unscaledValue(), x.precision() - 1);
+        if (mantissa.compareTo(THREE) >= 0) {
+            mantissa = mantissa.movePointLeft(1);
+            exponent++;
+        }
+        BigDecimal result = mantissa.compareTo(BigDecimal.ONE) == 0 ? BigDecimal.ZERO
+                : naturalLogNearOne(mantissa, working);
+        if (exponent != 0) {
+            final BigDecimal exponentValue = BigDecimal.valueOf(exponent);
+            final MathContext scaled = new MathContext(working.getPrecision() + exponentValue.precision(),
+                    RoundingMode.HALF_EVEN);
+            final BigDecimal lnTen = lnTen(scaled);
+            result = result.add(lnTen.multiply(exponentValue, scaled), working);
+        }
+        return result;
+    }
+
+    /**
+     * {@code ln(10)} rounded to the given context, computed once per precision
+     * increase.
+     */
+    private static BigDecimal lnTen(final MathContext context) {
+        BigDecimal cached = lnTenCache;
+        if (cached.precision() < context.getPrecision() + 2) {
+            cached = naturalLogNearOne(BigDecimal.TEN,
+                    new MathContext(context.getPrecision() + 2, RoundingMode.HALF_EVEN));
+            lnTenCache = cached;
+        }
+        return cached.round(context);
+    }
+
+    /**
+     * {@code ln(m)} for a moderate positive {@code m} other than one: square roots
+     * bring {@code m} within {@link #LOG_SERIES_DISTANCE} of one, then
+     * {@code ln(m) = 2 atanh(z)} with {@code z = (m - 1) / (m + 1)} converges by at
+     * least four digits per term.
+     */
+    private static BigDecimal naturalLogNearOne(BigDecimal m, final MathContext working) {
+        // each square root doubles the error of the final sum, so carry digits for
+        // the roots taken (at most about 10 for m in [0.3, 10])
+        final MathContext inner = new MathContext(working.getPrecision() + 4, RoundingMode.HALF_EVEN);
+        int roots = 0;
+        while (m.subtract(BigDecimal.ONE).abs().compareTo(LOG_SERIES_DISTANCE) > 0) {
+            m = m.sqrt(inner);
+            roots++;
+        }
+        final BigDecimal z = m.subtract(BigDecimal.ONE).divide(m.add(BigDecimal.ONE), inner);
+        final BigDecimal zSquared = z.multiply(z, inner);
+        BigDecimal power = z;
+        BigDecimal sum = z;
+        for (int k = 3;; k += 2) {
+            power = power.multiply(zSquared, inner);
+            final BigDecimal next = sum.add(power.divide(BigDecimal.valueOf(k), inner), inner);
             if (next.compareTo(sum) == 0) {
                 break;
             }
             sum = next;
-            i++;
         }
+        return sum.multiply(BigDecimal.TWO.pow(roots + 1), working);
+    }
 
-        return DecimalNum.valueOf(sum, this.mathContext);
+    /**
+     * {@code e^r} for {@code 0 <= r <= 1.2}, by its Taylor series; every term is
+     * positive.
+     */
+    private static BigDecimal expTaylor(final BigDecimal r, final MathContext working) {
+        BigDecimal term = BigDecimal.ONE;
+        BigDecimal sum = BigDecimal.ONE;
+        for (int i = 1;; i++) {
+            term = term.multiply(r, working).divide(BigDecimal.valueOf(i), working);
+            final BigDecimal next = sum.add(term, working);
+            if (next.compareTo(sum) == 0) {
+                return sum;
+            }
+            sum = next;
+        }
     }
 
     @Override
