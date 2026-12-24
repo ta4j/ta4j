@@ -67,7 +67,17 @@ public class MonteCarloPriceForecastIndicatorTest
                 List.of(price.multipliedBy(numOf(-1).exp()), price.multipliedBy(numOf(1).exp())),
                 List.of(0.0, 0.5, 1.0));
 
-        assertEquivalent(expected, prediction);
+        // Forecast.ofSamples accumulates the moments in sample order, so with
+        // DecimalNum their last digit depends on the order the paths were drawn in
+        double momentOffset = 1e-12;
+        assertEquals(expected.support(), prediction.support());
+        assertEquals(expected.horizon(), prediction.horizon());
+        assertNumEquals(expected.mean(), prediction.mean(), momentOffset);
+        assertNumEquals(expected.median(), prediction.median());
+        assertNumEquals(expected.standardDeviation(), prediction.standardDeviation(), momentOffset);
+        for (Double probability : List.of(0.0, 0.5, 1.0)) {
+            assertNumEquals(expected.quantile(probability), prediction.quantile(probability));
+        }
         // Independent of Forecast.ofSamples: the two paths terminate at exactly
         // price * e^-1 and price * e^1, so the extremes and mean follow directly.
         Num lowerPrice = price.multipliedBy(numOf(-1).exp());
@@ -75,10 +85,10 @@ public class MonteCarloPriceForecastIndicatorTest
         assertNumEquals(lowerPrice, prediction.quantile(0.0));
         assertNumEquals(upperPrice, prediction.quantile(1.0));
         Num expectedMean = lowerPrice.plus(upperPrice).dividedBy(numOf(2));
-        assertNumEquals(expectedMean, prediction.mean());
+        assertNumEquals(expectedMean, prediction.mean(), momentOffset);
         assertNumEquals(expectedMean, prediction.median());
         assertNumEquals(expectedMean, prediction.quantile(0.5));
-        assertNumEquals(upperPrice.minus(lowerPrice).dividedBy(numOf(2)), prediction.standardDeviation());
+        assertNumEquals(upperPrice.minus(lowerPrice).dividedBy(numOf(2)), prediction.standardDeviation(), momentOffset);
     }
 
     @Test

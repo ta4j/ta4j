@@ -20,11 +20,14 @@ import java.io.Serial;
 import java.io.Serializable;
 import java.math.BigDecimal;
 import java.math.MathContext;
+import java.math.RoundingMode;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HashSet;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.BaseBarSeriesBuilder;
 import org.ta4j.core.Indicator;
@@ -510,24 +513,24 @@ public class DecimalNumTest {
     public void testExpOne() {
         final Num one = DecimalNum.valueOf(1);
         final Num result = one.exp();
-        // e ≈ 2.718281828459046 (with default precision rounding)
-        assertNumEquals("2.718281828459046", result);
+        // e = 2.718281828459045 (correctly rounded to 16 digits)
+        assertNumEquals("2.718281828459045", result);
     }
 
     @Test
     public void testExpNegativeOne() {
         final Num negOne = DecimalNum.valueOf(-1);
         final Num result = negOne.exp();
-        // e^-1 ≈ 0.3678794411714424 (with default precision rounding)
-        assertNumEquals("0.3678794411714424", result);
+        // e^-1 = 0.3678794411714423 (correctly rounded to 16 digits)
+        assertNumEquals("0.3678794411714423", result);
     }
 
     @Test
     public void testExpTwo() {
         final Num two = DecimalNum.valueOf(2);
         final Num result = two.exp();
-        // e^2 ≈ 7.389056098930649 (with default precision rounding)
-        assertNumEquals("7.389056098930649", result);
+        // e^2 = 7.389056098930650 (correctly rounded to 16 digits)
+        assertNumEquals("7.389056098930650", result);
     }
 
     @Test
@@ -536,7 +539,7 @@ public class DecimalNumTest {
         final Num one = highPrecisionFactory.one();
         final Num result = one.exp();
         // e with 40 digits precision
-        assertNumEquals("2.718281828459045235360287471352662497761", result);
+        assertNumEquals("2.718281828459045235360287471352662497757", result);
     }
 
     @Test
@@ -572,8 +575,158 @@ public class DecimalNumTest {
     public void testExpLargeValue() {
         final Num large = DecimalNum.valueOf(10);
         final Num result = large.exp();
-        // e^10 ≈ 22026.46579480673 (with default precision rounding)
-        assertNumEquals("22026.46579480673", result);
+        // e^10 = 22026.46579480672 (correctly rounded to 16 digits)
+        assertNumEquals("22026.46579480672", result);
+    }
+
+    /**
+     * Correctly rounded references (HALF_UP) from an independent decimal
+     * implementation (Python {@code decimal}, {@code Context.ln}/{@code exp}).
+     */
+    @ParameterizedTest(name = "{1}({2}) at {0} digits")
+    @CsvSource({ "16, log, 1000000, 13.81551055796427", "16, log, 1E-8, -18.42068074395237",
+            "16, log, 1.0000001, 9.999999500000033E-8", "16, log, 0.9999999, -1.000000050000003E-7",
+            "16, log, 1E+300, 690.7755278982137", "16, log, 1E-300, -690.7755278982137",
+            "16, log, 0.5, -0.6931471805599453", "16, exp, -20, 2.061153622438558E-9",
+            "16, exp, -40, 4.248354255291589E-18", "16, exp, -1, 0.3678794411714423", "16, exp, 20, 485165195.4097903",
+            "16, exp, 700, 1.014232054735005E+304", "16, exp, -700, 9.859676543759771E-305",
+            "16, exp, -1E-12, 0.9999999999990000", "40, log, 1000000, 13.81551055796427410410794872810618524561",
+            "40, log, 1E-8, -18.42068074395236547214393163747491366081",
+            "40, log, 1.0000001, 9.999999500000033333330833333533333316667E-8",
+            "40, log, 0.9999999, -1.000000050000003333333583333353333335000E-7",
+            "40, log, 1E+300, 690.7755278982137052053974364053092622803",
+            "40, log, 1E-300, -690.7755278982137052053974364053092622803",
+            "40, log, 0.5, -0.6931471805599453094172321214581765680755",
+            "40, exp, -20, 2.061153622438557827965940380155820976376E-9",
+            "40, exp, -40, 4.248354255291588995329234782858658017880E-18",
+            "40, exp, -1, 0.3678794411714423215955237701614608674458",
+            "40, exp, 20, 485165195.4097902779691068305415405586846",
+            "40, exp, 700, 1.014232054735004509455329595231267615205E+304",
+            "40, exp, -700, 9.859676543759770856705372947849465105116E-305",
+            "40, exp, -1E-12, 0.9999999999990000000000004999999999998333" })
+    @Timeout(value = 10, unit = TimeUnit.SECONDS)
+    public void logAndExpAreCorrectlyRounded(int precision, String function, String argument, String expected) {
+        final MathContext context = new MathContext(precision, RoundingMode.HALF_UP);
+        final DecimalNum x = DecimalNum.valueOf(new BigDecimal(argument), context);
+
+        final Num result = function.equals("log") ? x.log() : x.exp();
+
+        assertEquals(0, new BigDecimal(expected).compareTo(((DecimalNum) result).getDelegate()),
+                () -> function + "(" + argument + ") = " + result + ", expected " + expected);
+        assertEquals(context, ((DecimalNum) result).getMathContext());
+    }
+
+    /**
+     * The exact value rounded in the context's rounding mode, at 16 digits; the
+     * references come from Python {@code decimal} at 416 digits, rounded in the
+     * same mode. Tiny exponents keep the side of one their exact value lies on, and
+     * values just beyond a representable one ({@code exp(1E-15)} is
+     * {@code 1.000000000000001000000000000000500...}) round past it in the directed
+     * modes.
+     */
+    @ParameterizedTest(name = "{1}({2}) rounded {0}")
+    @CsvSource({ "CEILING, exp, 1E-100, 1.000000000000001", "FLOOR, exp, 1E-100, 1.000000000000000",
+            "UP, exp, 1E-100, 1.000000000000001", "DOWN, exp, 1E-100, 1.000000000000000",
+            "HALF_UP, exp, 1E-100, 1.000000000000000", "CEILING, exp, -1E-100, 1.000000000000000",
+            "FLOOR, exp, -1E-100, 0.9999999999999999", "UP, exp, -1E-100, 1.000000000000000",
+            "DOWN, exp, -1E-100, 0.9999999999999999", "HALF_UP, exp, -1E-100, 1.000000000000000",
+            "CEILING, exp, 1E-15, 1.000000000000002", "FLOOR, exp, 1E-15, 1.000000000000001",
+            "UP, exp, 1E-15, 1.000000000000002", "DOWN, exp, 1E-15, 1.000000000000001",
+            "CEILING, exp, -1E-15, 0.9999999999999991", "FLOOR, exp, -1E-15, 0.9999999999999990",
+            "UP, exp, -1E-15, 0.9999999999999991", "DOWN, exp, -1E-15, 0.9999999999999990",
+            "CEILING, log, 1000000, 13.81551055796428", "FLOOR, log, 1000000, 13.81551055796427",
+            "CEILING, log, 1E-8, -18.42068074395236", "FLOOR, log, 1E-8, -18.42068074395237",
+            "CEILING, log, 1.0000001, 9.999999500000034E-8", "FLOOR, log, 1.0000001, 9.999999500000033E-8",
+            "CEILING, log, 0.9999999, -1.000000050000003E-7", "FLOOR, log, 0.9999999, -1.000000050000004E-7",
+            "CEILING, log, 1E+300, 690.7755278982138", "FLOOR, log, 1E+300, 690.7755278982137",
+            "CEILING, log, 1E-300, -690.7755278982137", "FLOOR, log, 1E-300, -690.7755278982138",
+            "CEILING, log, 0.5, -0.6931471805599453", "FLOOR, log, 0.5, -0.6931471805599454",
+            "CEILING, exp, -20, 2.061153622438558E-9", "FLOOR, exp, -20, 2.061153622438557E-9",
+            "CEILING, exp, -40, 4.248354255291589E-18", "FLOOR, exp, -40, 4.248354255291588E-18",
+            "CEILING, exp, -1, 0.3678794411714424", "FLOOR, exp, -1, 0.3678794411714423",
+            "CEILING, exp, 20, 485165195.4097903", "FLOOR, exp, 20, 485165195.4097902",
+            "CEILING, exp, 700, 1.014232054735005E+304", "FLOOR, exp, 700, 1.014232054735004E+304",
+            "CEILING, exp, -700, 9.859676543759771E-305", "FLOOR, exp, -700, 9.859676543759770E-305",
+            "CEILING, exp, -1E-12, 0.9999999999990001", "FLOOR, exp, -1E-12, 0.9999999999990000" })
+    @Timeout(value = 10, unit = TimeUnit.SECONDS)
+    public void logAndExpRoundInTheContextRoundingMode(RoundingMode mode, String function, String argument,
+            String expected) {
+        final MathContext context = new MathContext(16, mode);
+        final DecimalNum x = DecimalNum.valueOf(new BigDecimal(argument), context);
+
+        final Num result = function.equals("log") ? x.log() : x.exp();
+
+        assertEquals(0, new BigDecimal(expected).compareTo(((DecimalNum) result).getDelegate()),
+                () -> function + "(" + argument + ") = " + result + ", expected " + expected);
+        assertEquals(context, ((DecimalNum) result).getMathContext());
+    }
+
+    /**
+     * {@code ln(1 + d)} lies just below {@code d}, so the directed modes see which
+     * side of {@code d} it is on (references as above).
+     */
+    @ParameterizedTest(name = "log(1 + {1}) rounded {0}")
+    @CsvSource({ "CEILING, 1E-100, 1.000000000000000E-100", "FLOOR, 1E-100, 9.999999999999999E-101",
+            "UP, 1E-100, 1.000000000000000E-100", "DOWN, 1E-100, 9.999999999999999E-101",
+            "HALF_UP, 1E-100, 1.000000000000000E-100", "CEILING, -1E-100, -1.000000000000000E-100",
+            "FLOOR, -1E-100, -1.000000000000001E-100", "UP, -1E-100, -1.000000000000001E-100",
+            "DOWN, -1E-100, -1.000000000000000E-100", "HALF_UP, -1E-100, -1.000000000000000E-100",
+            "CEILING, 1E-15, 9.999999999999996E-16", "FLOOR, 1E-15, 9.999999999999995E-16",
+            "UP, 1E-15, 9.999999999999996E-16", "DOWN, 1E-15, 9.999999999999995E-16",
+            "CEILING, -1E-15, -1.000000000000000E-15", "FLOOR, -1E-15, -1.000000000000001E-15",
+            "UP, -1E-15, -1.000000000000001E-15", "DOWN, -1E-15, -1.000000000000000E-15" })
+    @Timeout(value = 10, unit = TimeUnit.SECONDS)
+    public void logNearOneRoundsInTheContextRoundingMode(RoundingMode mode, String distance, String expected) {
+        final MathContext context = new MathContext(16, mode);
+        final BigDecimal argument = BigDecimal.ONE.add(new BigDecimal(distance));
+
+        final Num result = DecimalNum.valueOf(argument, context).log();
+
+        assertEquals(0, new BigDecimal(expected).compareTo(((DecimalNum) result).getDelegate()),
+                () -> "log(1 + " + distance + ") = " + result + ", expected " + expected);
+    }
+
+    @Test
+    public void expOfANegativeExponentIsPositive() {
+        for (int exponent = -1; exponent >= -1000; exponent -= 7) {
+            final Num result = DecimalNum.valueOf(exponent).exp();
+            assertTrue(result.isPositive(), () -> "exp(" + result + ")");
+        }
+    }
+
+    @Test
+    public void logAndExpOfExactSpecialValues() {
+        for (MathContext context : new MathContext[] { MathContext.UNLIMITED,
+                new MathContext(16, RoundingMode.UNNECESSARY), new MathContext(16, RoundingMode.HALF_UP) }) {
+            final Num one = DecimalNum.valueOf(BigDecimal.ONE, context);
+            final Num zero = DecimalNum.valueOf(BigDecimal.ZERO, context);
+            assertTrue(one.log().isZero());
+            assertNumEquals(1, zero.exp());
+            assertEquals(context, ((DecimalNum) one.log()).getMathContext());
+            assertEquals(context, ((DecimalNum) zero.exp()).getMathContext());
+        }
+        assertTrue(DecimalNum.valueOf(0).log().isNaN());
+        assertTrue(DecimalNum.valueOf(-1).log().isNaN());
+    }
+
+    @Test
+    public void inexactLogAndExpAreUnsupportedInExactContexts() {
+        for (MathContext context : new MathContext[] { MathContext.UNLIMITED,
+                new MathContext(16, RoundingMode.UNNECESSARY) }) {
+            final Num two = DecimalNum.valueOf(BigDecimal.TWO, context);
+            assertThrows(ArithmeticException.class, two::log);
+            assertThrows(ArithmeticException.class, two::exp);
+        }
+    }
+
+    @Test
+    @Timeout(value = 10, unit = TimeUnit.SECONDS)
+    public void expBeyondTheDecimalExponentRangeIsNaN() {
+        assertTrue(DecimalNum.valueOf(new BigDecimal("1E+11")).exp().isNaN());
+        assertTrue(DecimalNum.valueOf(new BigDecimal("-1E+11")).exp().isNaN());
+        assertNumEquals("8.002981770660973E+434294481", DecimalNum.valueOf(new BigDecimal("1E+9")).exp());
+        assertNumEquals("1.249534271921013E-434294482", DecimalNum.valueOf(new BigDecimal("-1E+9")).exp());
+        assertNumEquals("-2302585.092994046", DecimalNum.valueOf(new BigDecimal("1E-1000000")).log());
     }
 
     @Test

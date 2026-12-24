@@ -60,7 +60,8 @@ public class EwmaReturnForecastStateIndicatorTest
             assertEquals(index == 2, state.isStable());
         }
         assertNumEquals(Math.log(2), actual.getValue(2).mean());
-        assertNumEquals(0, actual.getValue(2).variance());
+        // two equal returns; a DecimalNum mean of ln(2) rounds in its last digit
+        assertNumEquals(0d, actual.getValue(2).variance());
     }
 
     @Test
