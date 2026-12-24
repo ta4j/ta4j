@@ -8,16 +8,19 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.ta4j.core.TestUtils.assertNumEquals;
 
 import java.math.MathContext;
+import java.math.RoundingMode;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.ta4j.core.Bar;
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.BaseBarSeries;
 import org.ta4j.core.BaseBarSeriesBuilder;
 import org.ta4j.core.Indicator;
 import org.ta4j.core.indicators.AbstractIndicatorTest;
 import org.ta4j.core.indicators.CachedIndicator;
+import org.ta4j.core.indicators.averages.SMAIndicator;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
 import org.ta4j.core.num.DecimalNumFactory;
 import org.ta4j.core.num.DoubleNumFactory;
@@ -145,6 +148,108 @@ public class RunningTotalIndicatorTest extends AbstractIndicatorTest<Indicator<N
 
         total.getValue(3);
         assertNumEquals(12, total.getValue(4));
+    }
+
+    @Test
+    public void oneBarTotalIsTheCurrentValue() {
+        NumFactory doubleFactory = DoubleNumFactory.getInstance();
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(doubleFactory).withData(1, 2, 3, 4).build();
+        FixedIndicator<Num> source = new FixedIndicator<>(series, doubleFactory.numOf(1e16), doubleFactory.numOf(1),
+                doubleFactory.numOf(2), doubleFactory.numOf(3));
+        RunningTotalIndicator sequential = new RunningTotalIndicator(source, 1);
+        SMAIndicator average = new SMAIndicator(source, 1);
+
+        // (1e16 + 1) - 1e16 rounds to 0, so a running sum read 1e16, 0, 1
+        assertNumEquals(1e16, sequential.getValue(0));
+        assertNumEquals(1, sequential.getValue(1));
+        assertNumEquals(2, sequential.getValue(2));
+        for (int i = 0; i <= 3; i++) {
+            assertNumEquals(source.getValue(i), average.getValue(i));
+        }
+        assertNumEquals(1, new RunningTotalIndicator(source, 1).getValue(1));
+    }
+
+    @Test
+    public void lowPrecisionWindowDoesNotDependOnEarlierReads() {
+        NumFactory fourDigits = DecimalNumFactory.getInstance(new MathContext(4, RoundingMode.HALF_UP));
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(fourDigits).withData(1, 2, 3, 4).build();
+        FixedIndicator<Num> source = new FixedIndicator<>(series, fourDigits.numOf(10000), fourDigits.numOf(1),
+                fourDigits.numOf(1), fourDigits.numOf(1));
+        RunningTotalIndicator sequential = new RunningTotalIndicator(source, 2);
+        SMAIndicator average = new SMAIndicator(source, 2);
+
+        // 10000 + 1 rounds to 10000 at four digits, so subtracting the outgoing
+        // 10000 again gave 0 for the window [1, 1]
+        assertNumEquals(10000, sequential.getValue(0));
+        assertNumEquals(10000, sequential.getValue(1));
+        assertNumEquals(2, sequential.getValue(2));
+        assertNumEquals(2, sequential.getValue(3));
+        assertNumEquals(10000, average.getValue(0));
+        assertNumEquals(5000, average.getValue(1));
+        assertNumEquals(1, average.getValue(2));
+        assertNumEquals(2, new RunningTotalIndicator(source, 2).getValue(2));
+    }
+
+    @Test
+    public void lowPrecisionTotalsFollowAppendReplaceAndEviction() {
+        NumFactory fourDigits = DecimalNumFactory.getInstance(new MathContext(4, RoundingMode.HALF_UP));
+        BaseBarSeries series = new MockBarSeriesBuilder().withNumFactory(fourDigits)
+                .withData(1, 10000, 1)
+                .withMaxBarCount(4)
+                .build();
+        ClosePriceIndicator close = new ClosePriceIndicator(series);
+        RunningTotalIndicator sequential = new RunningTotalIndicator(close, 2);
+
+        // 10000 + 1 at four digits; the running sum gave 1 + 10000 - 1 = 9999
+        assertNumEquals(1, sequential.getValue(0));
+        assertNumEquals(10000, sequential.getValue(1));
+        assertNumEquals(10000, sequential.getValue(2));
+        assertSequentialMatchesColdReads(series, close, sequential);
+
+        // window [1, 1]; the running sum gave 10000 + 1 - 10000 = 0
+        series.addBar(closeBar(series, 1));
+        assertNumEquals(2, sequential.getValue(3));
+        assertSequentialMatchesColdReads(series, close, sequential);
+
+        // the fifth bar evicts the first
+        series.addBar(closeBar(series, 1));
+        assertEquals(1, series.getBeginIndex());
+        assertNumEquals(2, sequential.getValue(4));
+        assertSequentialMatchesColdReads(series, close, sequential);
+
+        series.replaceBar(3, closeBar(series, 3));
+        assertNumEquals(4, sequential.getValue(3));
+        assertNumEquals(4, sequential.getValue(4));
+        assertSequentialMatchesColdReads(series, close, sequential);
+
+        series.addBar(closeBar(series, 1));
+        assertNumEquals(2, sequential.getValue(5));
+        assertSequentialMatchesColdReads(series, close, sequential);
+    }
+
+    @Test
+    public void lowPrecisionTotalRecoversWhenInvalidValueLeavesWindow() {
+        NumFactory fourDigits = DecimalNumFactory.getInstance(new MathContext(4, RoundingMode.HALF_UP));
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(fourDigits).withData(1, 2, 3, 4).build();
+        FixedIndicator<Num> base = new FixedIndicator<>(series, fourDigits.numOf(1), NaN.NaN, fourDigits.numOf(3),
+                fourDigits.numOf(4));
+        RunningTotalIndicator runningTotal = new RunningTotalIndicator(base, 2);
+
+        assertNumEquals(1, runningTotal.getValue(0));
+        assertTrue(runningTotal.getValue(1).isNaN());
+        assertTrue(runningTotal.getValue(2).isNaN());
+        assertNumEquals(7, runningTotal.getValue(3));
+    }
+
+    private static Bar closeBar(BarSeries series, double close) {
+        return series.barBuilder().openPrice(close).highPrice(close).lowPrice(close).closePrice(close).build();
+    }
+
+    private static void assertSequentialMatchesColdReads(BarSeries series, Indicator<Num> source,
+            RunningTotalIndicator sequential) {
+        for (int i = series.getBeginIndex(); i <= series.getEndIndex(); i++) {
+            assertNumEquals(new RunningTotalIndicator(source, 2).getValue(i), sequential.getValue(i));
+        }
     }
 
     @Test

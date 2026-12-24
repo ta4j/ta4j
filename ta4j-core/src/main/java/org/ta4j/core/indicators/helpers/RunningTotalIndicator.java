@@ -21,11 +21,6 @@ import org.ta4j.core.num.Num;
 public class RunningTotalIndicator extends CachedIndicator<Num> {
     private final Indicator<Num> indicator;
     private final int barCount;
-    private transient volatile PartialSum previousPartialSum;
-
-    private record PartialSum(int index, Num sum, BarSeries.BarSeriesChangeSnapshot snapshot) {
-    }
-
     private final transient ReentrantLock rollingLock = new ReentrantLock();
     private transient volatile int rollingIndex = -1;
     private transient volatile int rollingStart = -1;
@@ -42,39 +37,19 @@ public class RunningTotalIndicator extends CachedIndicator<Num> {
     @Override
     protected Num calculate(int index) {
         Num zero = getBarSeries().numFactory().zero();
-        if (barCount > 1 && (!(zero instanceof DecimalNum decimal) || decimal.getMathContext().getPrecision() >= 16)) {
+        if (barCount == 1) {
+            // A one-bar total is the current value. Adding it to the previous total
+            // and subtracting that again lost a small value next to a large one.
+            return zero.plus(indicator.getValue(index));
+        }
+        if (barCount > 1 && (!(zero instanceof DecimalNum decimal) || decimal.getMathContext().getPrecision() == 0
+                || decimal.getMathContext().getPrecision() >= 16)) {
             return calculateRolling(index);
         }
-        final BarSeries series = getBarSeries();
-        PartialSum partial = previousPartialSum;
-        BarSeries.BarSeriesChangeSnapshot previous = partial == null ? series.getBarSeriesChangeSnapshot(-1L)
-                : partial.snapshot();
-        final BarSeries.BarSeriesChangeSnapshot snapshot = series.getBarSeriesChangeSnapshot(previous.revision());
-        final boolean appendOnly = snapshot.endIndex() == previous.endIndex() + 1
-                && snapshot.earliestChangedIndex() == snapshot.endIndex()
-                && snapshot.removedThroughIndex() == previous.removedThroughIndex()
-                && snapshot.maximumBarCount() == previous.maximumBarCount();
-        // Revision equality alone does not capture window eviction: a constrained
-        // series can advance removedThroughIndex/beginIndex without bumping the
-        // history revision, which would keep a partial sum that still includes
-        // the evicted bar. Treat the sum as unchanged only when the complete
-        // snapshot state matches.
-        final boolean unchanged = snapshot.revision() == previous.revision()
-                && snapshot.endIndex() == previous.endIndex()
-                && snapshot.earliestChangedIndex() == previous.earliestChangedIndex()
-                && snapshot.removedThroughIndex() == previous.removedThroughIndex()
-                && snapshot.maximumBarCount() == previous.maximumBarCount();
-        // serial access can benefit from previous partial sums
-        // which saves a lot of CPU work for very long barCounts.
-        // A partial sum remains valid as long as the series is unchanged or has
-        // only been appended to, because neither change alters previous values.
-        final boolean partialSumUsable = partial != null && partial.index() == index - 1
-                && partial.index() >= Math.max(0, series.getBeginIndex()) && (unchanged || appendOnly);
-        if (partialSumUsable && Num.isFinite(partial.sum())) {
-            return fastPath(index, partial.sum(), snapshot);
-        }
-
-        return slowPath(index, snapshot);
+        // Below 16 decimal digits a total that adds the incoming value and
+        // subtracts the outgoing one keeps the rounding of values that left the
+        // window, so the result would depend on earlier reads. Sum the window.
+        return windowSum(index);
     }
 
     @SuppressFBWarnings(value = "AT_STALE_THREAD_WRITE_OF_PRIMITIVE", justification = "Rolling aggregate state is read and written only while holding rollingLock.")
@@ -172,13 +147,7 @@ public class RunningTotalIndicator extends CachedIndicator<Num> {
                 || sum.abs().isLessThan(additionScale.dividedBy(divisor));
     }
 
-    private Num fastPath(final int index, final Num previousSum, final BarSeries.BarSeriesChangeSnapshot snapshot) {
-        Num newSum = partialSum(index, previousSum);
-        updatePartialSum(index, newSum, snapshot);
-        return newSum;
-    }
-
-    private Num slowPath(final int index, final BarSeries.BarSeriesChangeSnapshot snapshot) {
+    private Num windowSum(final int index) {
         final BarSeries series = getBarSeries();
         Num sum = series.numFactory().zero();
         final int beginIndex = series.getBeginIndex();
@@ -194,26 +163,6 @@ public class RunningTotalIndicator extends CachedIndicator<Num> {
                 break;
             }
         }
-
-        updatePartialSum(index, sum, snapshot);
-        return sum;
-    }
-
-    private void updatePartialSum(final int index, final Num sum, final BarSeries.BarSeriesChangeSnapshot snapshot) {
-        if (isResultTransient()) {
-            return;
-        }
-        previousPartialSum = new PartialSum(index, sum, snapshot);
-    }
-
-    private Num partialSum(int index, Num previousSum) {
-        Num sum = previousSum.plus(indicator.getValue(index));
-
-        final int firstInWindow = index - barCount + 1;
-        if (firstInWindow > Math.max(0, getBarSeries().getBeginIndex())) {
-            return sum.minus(indicator.getValue(index - barCount));
-        }
-
         return sum;
     }
 
