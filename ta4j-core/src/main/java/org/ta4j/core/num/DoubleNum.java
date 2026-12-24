@@ -164,7 +164,11 @@ public class DoubleNum implements Num {
 
     @Override
     public Num remainder(final Num divisor) {
-        return divisor.isNaN() ? NaN : new DoubleNum(this.delegate % ((DoubleNum) divisor).delegate);
+        if (divisor.isNaN() || divisor.isZero()) {
+            return NaN;
+        }
+        final DoubleNum divisorD = (DoubleNum) divisor;
+        return new DoubleNum(this.delegate % divisorD.delegate);
     }
 
     @Override

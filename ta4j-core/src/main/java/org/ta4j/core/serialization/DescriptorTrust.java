@@ -16,7 +16,9 @@ import java.util.function.Supplier;
  * infers public constructors so a descriptor cannot bypass the validation of a
  * public constructor through a private one. Trusted reconstruction, entered
  * through the {@code fromTrusted*} methods, keeps the historical behavior for
- * custom types and non-public constructors.
+ * custom types and non-public constructors. Callers consult registered
+ * {@link TypeResolver}s, an explicit application opt-in, at either trust level
+ * after this lookup and any registry lookup find nothing.
  * <p>
  * The trust decision is scoped to the current call, so it covers every nested
  * rule and strategy component that call reconstructs and ends when it returns.
@@ -29,6 +31,29 @@ final class DescriptorTrust {
     private static final ScopedValue<Boolean> TRUSTED = ScopedValue.newInstance();
 
     private DescriptorTrust() {
+    }
+
+    /**
+     * Where a descriptor type was found, which decides what reconstruction may do
+     * with it.
+     */
+    enum Origin {
+        CLASS_LOOKUP, NAMED_REGISTRY, TYPE_RESOLVER
+    }
+
+    record ResolvedType<T>(Class<? extends T> type, Origin origin) {
+
+        /**
+         * @return whether non-public members may be used even for untrusted input:
+         *         ta4j's own types and explicitly registered named components
+         */
+        boolean privileged() {
+            return origin == Origin.NAMED_REGISTRY || isCore(type);
+        }
+    }
+
+    static boolean isCore(Class<?> type) {
+        return type.getName().startsWith(CORE_PACKAGE_PREFIX);
     }
 
     /**

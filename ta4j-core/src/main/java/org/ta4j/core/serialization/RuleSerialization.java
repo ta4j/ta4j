@@ -13,6 +13,8 @@ import org.ta4j.core.indicators.helpers.CrossIndicator;
 import org.ta4j.core.num.Num;
 import org.ta4j.core.rules.helper.ChainLink;
 import org.ta4j.core.rules.named.NamedRule;
+import org.ta4j.core.serialization.DescriptorTrust.Origin;
+import org.ta4j.core.serialization.DescriptorTrust.ResolvedType;
 
 import java.lang.reflect.*;
 import java.util.*;
@@ -303,12 +305,20 @@ public final class RuleSerialization {
             throw new IllegalArgumentException("Rule descriptor missing type: " + descriptor);
         }
 
-        Class<? extends Rule> ruleType = resolveRuleType(type);
+        return construct(series, descriptor, parentContext, resolveRuleType(type));
+    }
 
+    /**
+     * Rebuilds a rule of an already resolved type, so a registration change between
+     * two lookups cannot swap the class.
+     */
+    static Rule construct(BarSeries series, ComponentDescriptor descriptor, ReconstructionContext parentContext,
+            ResolvedType<Rule> resolved) {
+        Class<? extends Rule> ruleType = resolved.type();
         try {
             // Infer constructor signature from children and parameters.
             ReconstructionContext context = new ReconstructionContext(series, descriptor, parentContext);
-            DeserializationMatch match = inferConstructor(ruleType, descriptor, context);
+            DeserializationMatch match = inferConstructor(resolved, descriptor, context);
 
             try {
                 match.constructor.setAccessible(true);
@@ -320,30 +330,32 @@ public final class RuleSerialization {
             }
             Rule rule = match.constructor.newInstance(match.arguments);
 
-            // Restore custom name if present
-            // Custom names can be stored either as:
-            // 1. The label (for top-level rules)
-            // 2. The "__customName" parameter (for child rules, where label is used for
-            // matching)
-            String customName = null;
-            Map<String, Object> params = descriptor.getParameters();
-            if (params.containsKey("__customName")) {
-                customName = String.valueOf(params.get("__customName"));
-            } else {
-                String label = descriptor.getLabel();
-                if (label != null && !isSimpleIdentifier(label)) {
-                    // Label is not a simple identifier, so it's likely a custom name
-                    customName = label;
-                }
-            }
-
-            if (customName != null) {
-                rule.setName(customName);
-            }
-
+            restoreCustomName(rule, descriptor);
             return rule;
         } catch (InstantiationException | IllegalAccessException | InvocationTargetException | LinkageError ex) {
             throw new IllegalStateException("Failed to construct rule: " + ruleType.getName(), ex);
+        }
+    }
+
+    static void restoreCustomName(Rule rule, ComponentDescriptor descriptor) {
+        // Custom names can be stored either as:
+        // 1. The label (for top-level rules)
+        // 2. The "__customName" parameter (for child rules, where label is used for
+        // matching)
+        String customName = null;
+        Map<String, Object> params = descriptor.getParameters();
+        if (params.containsKey("__customName")) {
+            customName = String.valueOf(params.get("__customName"));
+        } else {
+            String label = descriptor.getLabel();
+            if (label != null && !isSimpleIdentifier(label)) {
+                // Label is not a simple identifier, so it's likely a custom name
+                customName = label;
+            }
+        }
+
+        if (customName != null) {
+            rule.setName(customName);
         }
     }
 
@@ -357,15 +369,25 @@ public final class RuleSerialization {
      * @return resolved rule type
      * @throws IllegalArgumentException if no matching {@link Rule} type exists
      */
-    static Class<? extends Rule> resolveRuleType(String type) {
-        Class<? extends Rule> ruleType = DescriptorTrust.resolve(type, Rule.class, RULE_PACKAGE);
-        if (ruleType == null) {
-            ruleType = registeredNamedRule(type);
-        }
-        if (ruleType == null) {
+    static ResolvedType<Rule> resolveRuleType(String type) {
+        ResolvedType<Rule> resolved = findRuleType(type);
+        if (resolved == null) {
             throw new IllegalArgumentException("Unknown rule type: " + type);
         }
-        return ruleType;
+        return resolved;
+    }
+
+    private static ResolvedType<Rule> findRuleType(String type) {
+        Class<? extends Rule> ruleType = DescriptorTrust.resolve(type, Rule.class, RULE_PACKAGE);
+        if (ruleType != null) {
+            return new ResolvedType<>(ruleType, Origin.CLASS_LOOKUP);
+        }
+        ruleType = registeredNamedRule(type);
+        if (ruleType != null) {
+            return new ResolvedType<>(ruleType, Origin.NAMED_REGISTRY);
+        }
+        ruleType = RegisteredTypeResolvers.resolve(type, Rule.class);
+        return ruleType == null ? null : new ResolvedType<>(ruleType, Origin.TYPE_RESOLVER);
     }
 
     /**
@@ -377,7 +399,7 @@ public final class RuleSerialization {
      * @param type descriptor type name, simple or fully qualified
      * @return the registered type, or {@code null} if none matches exactly
      */
-    private static Class<? extends Rule> registeredNamedRule(String type) {
+    static Class<? extends Rule> registeredNamedRule(String type) {
         // Nested types describe with binary names but register under simple names,
         // and a simple name may itself contain '$', so every '$' boundary is tried.
         String candidate = type.substring(type.lastIndexOf('.') + 1);
@@ -419,7 +441,7 @@ public final class RuleSerialization {
      * components (indicators/rules) and parameters (numbers, strings, etc.) to
      * constructor parameters.
      */
-    private static DeserializationMatch inferConstructor(Class<? extends Rule> ruleType, ComponentDescriptor descriptor,
+    private static DeserializationMatch inferConstructor(ResolvedType<Rule> resolved, ComponentDescriptor descriptor,
             ReconstructionContext context) {
         List<ComponentDescriptor> components = descriptor.getComponents();
         Map<String, Object> parameters = descriptor.getParameters();
@@ -441,10 +463,12 @@ public final class RuleSerialization {
         // 1) highest parameter count
         // 2) most specific parameter types (Num over Number, etc.)
         // 3) stable signature ordering
+        Class<? extends Rule> ruleType = resolved.type();
         Constructor<?>[] constructors = ruleType.getDeclaredConstructors();
         List<Constructor<?>> orderedConstructors = new ArrayList<>(constructors.length);
+        boolean registered = resolved.origin() == Origin.NAMED_REGISTRY || isRegisteredNamedRule(ruleType);
         for (Constructor<?> constructor : constructors) {
-            if (DescriptorTrust.mayInvoke(constructor) || isRegisteredNamedRule(ruleType)) {
+            if (registered || DescriptorTrust.mayInvoke(constructor)) {
                 orderedConstructors.add(constructor);
             }
         }
@@ -915,6 +939,21 @@ public final class RuleSerialization {
         String childType = child.getType();
         if (childType == null) {
             return false;
+        }
+        if (!IndicatorSerialization.isBuiltInIndicator(childType)) {
+            ResolvedType<Rule> rule = findRuleType(childType);
+            if (rule == null) {
+                Class<? extends Indicator> indicator = RegisteredTypeResolvers.resolve(childType, Indicator.class);
+                if (indicator != null) {
+                    return paramType.isAssignableFrom(indicator);
+                }
+            } else if (rule.origin() != Origin.CLASS_LOOKUP || !DescriptorTrust.isCore(rule.type())) {
+                if (paramType.isAssignableFrom(rule.type()) || rule.origin() == Origin.NAMED_REGISTRY) {
+                    return paramType.isAssignableFrom(rule.type());
+                }
+                Class<? extends Indicator> indicator = RegisteredTypeResolvers.resolve(childType, Indicator.class);
+                return indicator != null && paramType.isAssignableFrom(indicator);
+            }
         }
 
         // Check if child is an Indicator and paramType is Indicator

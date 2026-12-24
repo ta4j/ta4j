@@ -17,7 +17,9 @@ import java.net.URL;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.LinkedHashMap;
@@ -25,9 +27,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.ServiceLoader;
 import java.util.Set;
+import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Function;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
 import java.util.stream.Stream;
@@ -65,12 +72,35 @@ import java.util.stream.Stream;
  * from successful packages and explicit registrations are retained.
  * </p>
  *
+ * <p>
+ * Registrations may carry an owner token so an application can later remove a
+ * whole group, for example every class of a plugin, with
+ * {@link #unregisterAll(Object)}. A registration with an owner may shadow a
+ * simple name another owner registered, so two versions can coexist while one
+ * drains; lookups return the most recent registration. It never shadows a
+ * registration without an owner (built-in, scanned, or explicitly registered
+ * classes). An owner registering a class that is already registered without an
+ * owner, other than by a package scan, takes that registration over, so
+ * unregistering the owner removes it too.
+ * </p>
+ *
+ * <p>
+ * Once a class loader's providers are registered, its classes enter a registry
+ * only on behalf of an owner: registrations without one, and package scans,
+ * skip them, and earlier registrations without one are removed. A class the
+ * plugin does not list therefore cannot register itself and outlive the plugin.
+ * </p>
+ *
  * @param <T> named component base type owned by this registry
  * @since 0.29.1
  */
 public final class NamedComponentRegistry<T> {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(NamedComponentRegistry.class);
+    private static final Object LOCK = new Object();
+    private static final ThreadLocal<Batch> CURRENT_BATCH = new ThreadLocal<>();
+    // Successful plus running provider registrations per loader, guarded by LOCK.
+    private static final Map<ClassLoader, Integer> PROVIDER_LOADERS = new WeakHashMap<>();
 
     private final Class<T> componentType;
     private final String componentNoun;
@@ -78,10 +108,12 @@ public final class NamedComponentRegistry<T> {
     private final Class<?> loaderFallbackOwner;
     private final String[] defaultScanPackages;
 
-    private final Map<String, Class<? extends T>> registry = new ConcurrentHashMap<>();
+    private final Map<String, List<Registration<T>>> registry = new ConcurrentHashMap<>();
     private final Set<String> scannedPackages = ConcurrentHashMap.newKeySet();
+    private final Set<Class<?>> ownedTypes = Collections.newSetFromMap(new WeakHashMap<>());
+    private final Set<Class<?>> scannedTypes = Collections.newSetFromMap(new WeakHashMap<>());
     private final AtomicBoolean defaultPackagesInitialized = new AtomicBoolean();
-    private final Object initializationLock = new Object();
+    private final Object initializationLock = LOCK;
 
     /**
      * Creates a registry for one named component family.
@@ -107,6 +139,101 @@ public final class NamedComponentRegistry<T> {
     }
 
     /**
+     * Runs {@code discovery}, collecting what its
+     * {@link #registerProviders(Object, ClassLoader, Class, Function)} calls for
+     * {@code owner} and {@code loader} find, then registers all of it in one step.
+     * Nothing is visible to lookups before every collected type is validated, so on
+     * failure nothing is registered, and overlapping calls take effect one after
+     * the other in every registry.
+     *
+     * @param owner     the owner the discovery registers for
+     * @param loader    class loader whose providers are registered
+     * @param discovery the provider registrations to collect; runs without holding
+     *                  the registry lock, so plugin classes can initialize while it
+     *                  runs
+     * @param publish   further registration made in the same step, after validation
+     *                  and before the collected types become visible; when it
+     *                  throws, nothing is registered
+     * @param <R>       result type
+     * @return the discovery's result
+     * @since 0.31.2
+     */
+    public static <R> R registerTogether(Object owner, ClassLoader loader, Supplier<R> discovery, Runnable publish) {
+        Objects.requireNonNull(owner, "owner");
+        Objects.requireNonNull(loader, "loader");
+        Objects.requireNonNull(discovery, "discovery");
+        Objects.requireNonNull(publish, "publish");
+        synchronized (LOCK) {
+            PROVIDER_LOADERS.merge(loader, 1, Integer::sum);
+        }
+        boolean registered = false;
+        try {
+            Batch batch = new Batch(owner, loader, new LinkedHashMap<>());
+            Batch enclosing = CURRENT_BATCH.get();
+            R result;
+            CURRENT_BATCH.set(batch);
+            try {
+                result = discovery.get();
+            } finally {
+                if (enclosing == null) {
+                    CURRENT_BATCH.remove();
+                } else {
+                    CURRENT_BATCH.set(enclosing);
+                }
+            }
+            synchronized (LOCK) {
+                List<Runnable> publications = batch.typesByRegistry()
+                        .entrySet()
+                        .stream()
+                        .map(staged -> staged.getKey().publication(batch, staged.getValue()))
+                        .toList();
+                publish.run();
+                publications.forEach(Runnable::run);
+            }
+            registered = true;
+            return result;
+        } finally {
+            if (!registered) {
+                synchronized (LOCK) {
+                    PROVIDER_LOADERS.computeIfPresent(loader, (key, count) -> count == 1 ? null : count - 1);
+                }
+            }
+        }
+    }
+
+    /**
+     * Runs {@code action} without any plugin becoming visible or disappearing
+     * meanwhile, so readers never see one half registered. The action must not run
+     * plugin code, which could wait for a class another thread is initializing.
+     *
+     * @param action short read or update of registration state
+     * @param <R>    result type
+     * @return the action's result
+     * @since 0.31.2
+     */
+    public static <R> R exclusively(Supplier<R> action) {
+        synchronized (LOCK) {
+            return action.get();
+        }
+    }
+
+    private record Batch(Object owner, ClassLoader loader,
+            Map<NamedComponentRegistry<?>, List<Class<?>>> typesByRegistry) {
+    }
+
+    private static boolean definedByProviderLoader(Class<?> type) {
+        ClassLoader loader = type.getClassLoader();
+        for (ClassLoader own = NamedComponentRegistry.class.getClassLoader(); own != null; own = own.getParent()) {
+            if (own == loader) {
+                // ta4j's own loader never unloads before ta4j, and on a flat class path it
+                // defines the application's self-registering classes too.
+                return false;
+            }
+        }
+        return PROVIDER_LOADERS.containsKey(loader);
+    }
+
+    /**
      * Ensures the default packages have been scanned and registers any discovered
      * components, then scans the supplied extra packages. Concurrent initialization
      * calls wait for an in-progress scan to finish before returning.
@@ -123,7 +250,13 @@ public final class NamedComponentRegistry<T> {
     }
 
     /**
-     * Registers a named component implementation.
+     * Registers a named component implementation. Registering a class that is
+     * already registered, with or without an owner, does nothing, as does one that
+     * an owner registered before: an instance constructed while its owner
+     * unregisters must not restore it without an owner. So does a class whose
+     * simple name only owners' classes from other class loaders hold, such as a
+     * second plugin version initializing before its owner registers it, and any
+     * class of a loader whose providers are or were registered.
      *
      * @param type component subtype
      * @throws IllegalArgumentException when the type name cannot form a valid
@@ -136,21 +269,213 @@ public final class NamedComponentRegistry<T> {
         Objects.requireNonNull(type, "type");
         String key = buildLabel(type);
         synchronized (initializationLock) {
-            checkConflict(key, registry.get(key), type);
-            registry.put(key, type);
-        }
-    }
-
-    private void checkConflict(String name, Class<? extends T> existing, Class<? extends T> type) {
-        if (existing != null && existing != type) {
-            throw new IllegalStateException("Named " + componentNoun + " already registered for simple name " + name
-                    + ": " + existing.getName());
+            if (!ownedTypes.contains(type) && !definedByProviderLoader(type)) {
+                addUnowned(key, type);
+            }
         }
     }
 
     /**
-     * Unregisters a named component implementation. This is primarily intended for
-     * tests.
+     * Registers named component implementations on behalf of {@code owner}; on
+     * failure nothing is registered. The default packages are scanned first so an
+     * owner cannot claim a built-in name. A listed class already registered without
+     * an owner, other than by a package scan, is taken over by {@code owner}.
+     *
+     * @param owner token later passed to {@link #unregisterAll(Object)}, compared
+     *              with {@link Object#equals(Object)}
+     * @param types component subtypes
+     * @throws IllegalArgumentException when a type name cannot form a valid compact
+     *                                  label
+     * @throws IllegalStateException    when a simple name is already registered
+     *                                  without an owner for a different class, or
+     *                                  {@code owner} registers two classes under
+     *                                  one simple name
+     * @since 0.31.2
+     */
+    public void registerImplementations(Object owner, Collection<? extends Class<? extends T>> types) {
+        Objects.requireNonNull(owner, "owner");
+        Objects.requireNonNull(types, "types");
+        ensureDefaultRegistryInitialized();
+        synchronized (initializationLock) {
+            validated(owner, types).run();
+        }
+    }
+
+    /**
+     * Must be called, and its result run, under one hold of the lock.
+     */
+    private Runnable validated(Object owner, Collection<? extends Class<? extends T>> types) {
+        Map<String, List<Registration<T>>> pending = new LinkedHashMap<>();
+        for (Class<? extends T> type : types) {
+            Objects.requireNonNull(type, "type");
+            String key = buildLabel(type);
+            List<Registration<T>> entries = pending.computeIfAbsent(key,
+                    k -> new ArrayList<>(registry.getOrDefault(k, List.of())));
+            boolean alreadyOwned = false;
+            Registration<T> adopted = null;
+            for (Registration<T> entry : entries) {
+                if (entry.type() != type) {
+                    if (entry.owner() == null || owner.equals(entry.owner())) {
+                        throw conflict(key, entry.type());
+                    }
+                } else if (owner.equals(entry.owner())) {
+                    alreadyOwned = true;
+                } else if (entry.owner() == null && !scannedTypes.contains(type)) {
+                    adopted = entry;
+                }
+            }
+            if (adopted != null) {
+                entries.remove(adopted);
+            }
+            if (!alreadyOwned) {
+                entries.add(new Registration<>(type, owner));
+            }
+        }
+        return () -> {
+            pending.forEach((key, entries) -> registry.put(key, List.copyOf(entries)));
+            ownedTypes.addAll(types);
+        };
+    }
+
+    /**
+     * Registers, on behalf of {@code owner}, the types listed by every
+     * {@code providerType} service that {@code loader} itself defines. Providers
+     * visible only through a parent loader are ignored, and every listed type must
+     * be defined by {@code loader} too.
+     *
+     * @param owner        token later passed to {@link #unregisterAll(Object)}
+     * @param loader       class loader whose providers are used
+     * @param providerType service interface
+     * @param listedTypes  extracts the listed types from a provider
+     * @param <P>          service interface type
+     * @return the registered types, in provider order
+     * @throws IllegalArgumentException            when a listed type is defined by
+     *                                             another loader or cannot form a
+     *                                             valid compact label
+     * @throws IllegalStateException               when a simple name conflicts, as
+     *                                             for
+     *                                             {@link #registerImplementations(Object, Collection)}
+     * @throws java.util.ServiceConfigurationError when a provider cannot be loaded
+     *                                             or instantiated
+     * @since 0.31.2
+     */
+    public <P> List<Class<? extends T>> registerProviders(Object owner, ClassLoader loader, Class<P> providerType,
+            Function<? super P, ? extends Collection<Class<? extends T>>> listedTypes) {
+        Objects.requireNonNull(owner, "owner");
+        Objects.requireNonNull(loader, "loader");
+        Batch batch = CURRENT_BATCH.get();
+        if (batch == null || batch.loader() != loader || !owner.equals(batch.owner())) {
+            return registerTogether(owner, loader, () -> registerProviders(owner, loader, providerType, listedTypes),
+                    () -> {
+                    });
+        }
+        ensureDefaultRegistryInitialized();
+        List<Class<? extends T>> types = ServiceLoader.load(providerType, loader)
+                .stream()
+                .filter(provider -> provider.type().getClassLoader() == loader)
+                .flatMap(provider -> List.copyOf(listedTypes.apply(provider.get())).stream())
+                .toList();
+        for (Class<? extends T> type : types) {
+            if (type.getClassLoader() != loader) {
+                throw new IllegalArgumentException("Provider " + componentNoun + " " + type.getName()
+                        + " is not defined by the given class loader");
+            }
+        }
+        batch.typesByRegistry().computeIfAbsent(this, key -> new ArrayList<>()).addAll(types);
+        return types;
+    }
+
+    private Runnable publication(Batch batch, List<Class<?>> staged) {
+        List<Class<? extends T>> types = new ArrayList<>();
+        staged.forEach(type -> types.add(type.asSubclass(componentType)));
+        Runnable publication = validated(batch.owner(), types);
+        return () -> {
+            publication.run();
+            dropUnowned(batch.loader());
+        };
+    }
+
+    /**
+     * Removes every registration made on behalf of {@code owner}. A simple name an
+     * earlier owner also registered resolves to that earlier class again.
+     *
+     * @param owner token passed to
+     *              {@link #registerImplementations(Object, Collection)}
+     * @return number of registrations removed
+     * @since 0.31.2
+     */
+    public int unregisterAll(Object owner) {
+        Objects.requireNonNull(owner, "owner");
+        synchronized (initializationLock) {
+            int removed = 0;
+            for (String key : List.copyOf(registry.keySet())) {
+                removed += removeMatching(key, entry -> owner.equals(entry.owner()));
+            }
+            return removed;
+        }
+    }
+
+    private void dropUnowned(ClassLoader loader) {
+        for (String key : List.copyOf(registry.keySet())) {
+            removeMatching(key, entry -> entry.owner() == null && entry.type().getClassLoader() == loader
+                    && definedByProviderLoader(entry.type()) && !scannedTypes.contains(entry.type()));
+        }
+    }
+
+    private void addUnowned(String key, Class<? extends T> type) {
+        List<Registration<T>> entries = registry.getOrDefault(key, List.of());
+        for (Registration<T> entry : entries) {
+            if (entry.type() == type) {
+                return;
+            }
+        }
+        if (entries.isEmpty()) {
+            registry.put(key, List.of(new Registration<>(type, null)));
+        } else if (!entries.stream()
+                .allMatch(entry -> entry.owner() != null && entry.type().getClassLoader() != type.getClassLoader())) {
+            throw conflict(key, entries.getLast().type());
+        }
+    }
+
+    private void addScanned(String key, Class<? extends T> type) {
+        List<Registration<T>> entries = registry.getOrDefault(key, List.of());
+        if (entries.stream().anyMatch(entry -> entry.type() == type && entry.owner() == null)) {
+            return;
+        }
+        List<Registration<T>> withBaseline = new ArrayList<>(entries.size() + 1);
+        withBaseline.add(new Registration<>(type, null));
+        withBaseline.addAll(entries);
+        registry.put(key, List.copyOf(withBaseline));
+    }
+
+    private int removeMatching(String key, Predicate<Registration<T>> match) {
+        List<Registration<T>> entries = registry.get(key);
+        if (entries == null) {
+            return 0;
+        }
+        List<Registration<T>> kept = entries.stream().filter(match.negate()).toList();
+        if (kept.isEmpty()) {
+            registry.remove(key);
+        } else if (kept.size() != entries.size()) {
+            registry.put(key, kept);
+        }
+        return entries.size() - kept.size();
+    }
+
+    private void checkConflict(String name, Class<? extends T> existing, Class<? extends T> type) {
+        if (existing != null && existing != type) {
+            throw conflict(name, existing);
+        }
+    }
+
+    private IllegalStateException conflict(String name, Class<? extends T> existing) {
+        return new IllegalStateException(
+                "Named " + componentNoun + " already registered for simple name " + name + ": " + existing.getName());
+    }
+
+    /**
+     * Unregisters a named component implementation, whatever its owner. This is
+     * primarily intended for tests.
      *
      * @param type component subtype to unregister
      * @return {@code true} when the component was removed, {@code false} when a
@@ -161,7 +486,7 @@ public final class NamedComponentRegistry<T> {
     public boolean unregisterImplementation(Class<? extends T> type) {
         Objects.requireNonNull(type, "type");
         synchronized (initializationLock) {
-            return registry.remove(type.getSimpleName(), type);
+            return removeMatching(type.getSimpleName(), entry -> entry.type() == type) > 0;
         }
     }
 
@@ -179,7 +504,8 @@ public final class NamedComponentRegistry<T> {
             return Optional.empty();
         }
         ensureDefaultRegistryInitialized();
-        return Optional.ofNullable(registry.get(simpleName));
+        List<Registration<T>> entries = exclusively(() -> registry.get(simpleName));
+        return entries == null ? Optional.empty() : Optional.of(entries.getLast().type());
     }
 
     /**
@@ -344,10 +670,17 @@ public final class NamedComponentRegistry<T> {
                 try {
                     Map<String, Class<? extends T>> discovered = new LinkedHashMap<>();
                     scanPackage(normalized, loader, discovered);
-                    for (Map.Entry<String, Class<? extends T>> entry : discovered.entrySet()) {
-                        checkConflict(entry.getKey(), registry.get(entry.getKey()), entry.getValue());
+                    if (discovered.values().removeIf(NamedComponentRegistry::definedByProviderLoader)) {
+                        // A failed provider registration makes the skipped classes scannable again.
+                        scannedPackages.remove(normalized);
                     }
-                    registry.putAll(discovered);
+                    for (Map.Entry<String, Class<? extends T>> entry : discovered.entrySet()) {
+                        for (Registration<T> existing : registry.getOrDefault(entry.getKey(), List.of())) {
+                            checkConflict(entry.getKey(), existing.type(), entry.getValue());
+                        }
+                    }
+                    discovered.forEach(this::addScanned);
+                    scannedTypes.addAll(discovered.values());
                 } catch (RuntimeException ex) {
                     scannedPackages.remove(normalized);
                     throw ex;
@@ -468,5 +801,8 @@ public final class NamedComponentRegistry<T> {
         } catch (IllegalArgumentException ex) {
             LOGGER.debug("Skipping invalid named {} class {}", componentNoun, className, ex);
         }
+    }
+
+    private record Registration<T>(Class<? extends T> type, Object owner) {
     }
 }
