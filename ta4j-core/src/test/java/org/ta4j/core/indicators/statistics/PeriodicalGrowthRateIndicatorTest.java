@@ -9,6 +9,7 @@ import static org.ta4j.core.num.NaN.NaN;
 
 import java.math.MathContext;
 import java.math.RoundingMode;
+import java.util.Arrays;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -56,7 +57,33 @@ public class PeriodicalGrowthRateIndicatorTest extends AbstractIndicatorTest<Ind
     public void testGetTotalReturn() {
         var gri = new PeriodicalGrowthRateIndicator(this.closePrice, 5);
         Num result = gri.getTotalReturn();
-        assertNumEquals(0.9564, result);
+        // Four returns from 29.49 (index 0) to 23.60 (index 20): (23.60 / 29.49)^(1/4)
+        assertNumEquals(0.9458, result);
+    }
+
+    @Test
+    public void totalReturnOfSteadyGrowthEqualsTheGrowthOfOnePeriod() {
+        // 10% growth every two bars
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory)
+                .withData(100, 105, 110, 115.5, 121, 127.05)
+                .build();
+        var growth = new PeriodicalGrowthRateIndicator(new ClosePriceIndicator(series), 2);
+
+        assertNumEquals(0.1, growth.getValue(2));
+        assertNumEquals(0.1, growth.getValue(4));
+        assertNumEquals(1.1, growth.getTotalReturn());
+    }
+
+    @Test
+    public void totalReturnIsUndefinedWithoutASecondCompletePeriod() {
+        for (int bars : new int[] { 1, 2, 3 }) {
+            BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory)
+                    .withData(Arrays.copyOf(new double[] { 100, 105, 110 }, bars))
+                    .build();
+            var growth = new PeriodicalGrowthRateIndicator(new ClosePriceIndicator(series), 2);
+
+            assertEquals(NaN, growth.getTotalReturn());
+        }
     }
 
     @Test
@@ -143,12 +170,14 @@ public class PeriodicalGrowthRateIndicatorTest extends AbstractIndicatorTest<Ind
     public void unlimitedDecimalPrecisionHandlesRepeatingFractions() {
         BarSeries series = new MockBarSeriesBuilder()
                 .withNumFactory(DecimalNumFactory.getInstance(MathContext.UNLIMITED))
-                .withData(100, 100, 100, 100, 100, 100, 100, 100, 200, 100, 100, 100, 100, 100, 100, 100, 100, 100)
+                .withData(100, 100, 100, 100, 100, 100, 100, 100, 200, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100,
+                        100, 100, 100, 100)
                 .build();
         var growth = new PeriodicalGrowthRateIndicator(new ClosePriceIndicator(series), 5);
 
         assertNumEquals(numOf(Math.pow(2, 5.0 / 3) - 1), growth.getValue(8), 1e-12);
-        // Three complete timeframes require a non-terminating 1/3 exponent.
+        // The three returns of four complete timeframes require a non-terminating 1/3
+        // exponent.
         assertNumEquals(1, growth.getTotalReturn());
     }
 
