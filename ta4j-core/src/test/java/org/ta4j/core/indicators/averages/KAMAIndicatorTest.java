@@ -4,8 +4,13 @@
 package org.ta4j.core.indicators.averages;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.ta4j.core.TestUtils.assertNumEquals;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -13,7 +18,9 @@ import org.ta4j.core.BarSeries;
 import org.ta4j.core.Indicator;
 import org.ta4j.core.indicators.AbstractIndicatorTest;
 import org.ta4j.core.indicators.helpers.ClosePriceIndicator;
+import org.ta4j.core.indicators.helpers.FixedIndicator;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
+import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.Num;
 import org.ta4j.core.num.NumFactory;
 
@@ -114,5 +121,53 @@ public class KAMAIndicatorTest extends AbstractIndicatorTest<Indicator<Num>, Num
         } catch (Throwable t) {
             fail(t.getMessage());
         }
+    }
+
+    @Test
+    public void leadingNaNsDoNotStickForever() {
+        var close = new ClosePriceIndicator(data);
+        var expected = new KAMAIndicator(close, 10, 2, 30);
+        for (int gap : new int[] { 1, 15 }) {
+            var values = new ArrayList<Num>(Collections.nCopies(gap, NaN.NaN));
+            for (int i = 0; i + gap <= data.getEndIndex(); i++) {
+                values.add(close.getValue(i));
+            }
+            var kama = new KAMAIndicator(new FixedIndicator<>(data, values.toArray(Num[]::new)), 10, 2, 30);
+
+            assertTrue(Num.isNaNOrNull(kama.getValue(gap + 9)));
+            for (int i = gap + 10; i <= data.getEndIndex(); i++) {
+                assertNumEquals(expected.getValue(i - gap), kama.getValue(i));
+            }
+        }
+    }
+
+    @Test
+    public void restartsAfterANaNGap() {
+        var close = new ClosePriceIndicator(data);
+        var values = new Num[data.getBarCount()];
+        for (int i = 0; i < values.length; i++) {
+            values[i] = i == 20 ? NaN.NaN : close.getValue(i);
+        }
+        var kama = new KAMAIndicator(new FixedIndicator<>(data, values), 10, 2, 30);
+        var restarted = new KAMAIndicator(new FixedIndicator<>(data, Arrays.copyOfRange(values, 21, values.length)), 10,
+                2, 30);
+
+        assertTrue(Num.isNaNOrNull(kama.getValue(30)));
+        for (int i = 31; i < values.length; i++) {
+            assertNumEquals(restarted.getValue(i - 21), kama.getValue(i));
+        }
+    }
+
+    @Test
+    public void restartsAfterANaNGapOnABoundedSeries() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).build();
+        series.setMaximumBarCount(11);
+        var kama = new KAMAIndicator(new ClosePriceIndicator(series), 10, 2, 30);
+        for (int i = 0; i < 40; i++) {
+            series.barBuilder().closePrice(i == 20 ? NaN.NaN : numFactory.numOf(i + 1)).add();
+            kama.getValue(i);
+        }
+
+        assertTrue(Num.isValid(kama.getValue(39)));
     }
 }
