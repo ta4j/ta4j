@@ -159,7 +159,7 @@ public class AbstractRecentSwingIndicatorTest extends AbstractIndicatorTest<Indi
     }
 
     @Test
-    public void shouldMatchFilteredFullListForEveryRange() {
+    public void shouldMatchLatestSwingsForEveryRange() {
         final Random random = new Random(1829L);
         final double[] closes = new double[120];
         double close = 100d;
@@ -173,8 +173,14 @@ public class AbstractRecentSwingIndicatorTest extends AbstractIndicatorTest<Indi
 
         for (RecentSwingIndicator indicator : indicators) {
             assertThat(indicator.getSwingPointIndexes()).hasSizeGreaterThan(5);
+            // collected from getLatestSwingIndex, which does not use the binary search
+            final List<Integer> upTo = new ArrayList<>();
             for (int index = -1; index <= series.getEndIndex() + 1; index++) {
-                final List<Integer> upTo = indicator.getSwingPointIndexesUpTo(index);
+                final int latest = indicator.getLatestSwingIndex(index);
+                if (latest >= 0 && !upTo.contains(latest)) {
+                    upTo.add(latest);
+                }
+                assertThat(indicator.getSwingPointIndexesUpTo(index)).containsExactlyElementsOf(upTo);
                 for (int fromIndex = -1; fromIndex <= series.getEndIndex() + 1; fromIndex++) {
                     final int lowest = fromIndex;
                     final List<Integer> expected = upTo.stream().filter(swing -> swing >= lowest).toList();
@@ -184,6 +190,23 @@ public class AbstractRecentSwingIndicatorTest extends AbstractIndicatorTest<Indi
                 }
             }
         }
+    }
+
+    @Test
+    public void shouldReturnSwingsBetweenAfterDetectorMovesBackwards() {
+        final BarSeries series = seriesFromCloses(1, 2, 3, 4, 5, 6, 7, 8, 9, 10);
+        // The detection of 3 at index 6 removes the swings at 4 and 5.
+        final int[] latestSwingIndexes = { -1, -1, 2, 2, 4, 5, 3, 3, 8, 8 };
+        final var indicator = new FixedSwingIndicator(new ClosePriceIndicator(series), latestSwingIndexes);
+
+        assertThat(indicator.getSwingPointIndexesBetween(0, 5)).containsExactly(2, 4, 5);
+
+        assertThat(indicator.getSwingPointIndexesBetween(0, 9)).containsExactly(2, 3, 8);
+        assertThat(indicator.getSwingPointIndexesBetween(0, 5)).containsExactly(2);
+        assertThat(indicator.getSwingPointIndexesBetween(3, 5)).isEmpty();
+        assertThat(indicator.getSwingPointIndexesBetween(3, 6)).containsExactly(3);
+        assertThat(indicator.getSwingPointIndexesBetween(4, 7)).isEmpty();
+        assertThat(indicator.getSwingPointIndexesBetween(4, 9)).containsExactly(8);
     }
 
     @Test

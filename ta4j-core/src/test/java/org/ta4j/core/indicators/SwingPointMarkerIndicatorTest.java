@@ -4,17 +4,21 @@
 package org.ta4j.core.indicators;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.ta4j.core.num.NaN.NaN;
 
 import org.junit.jupiter.api.Test;
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.Indicator;
 import org.ta4j.core.indicators.helpers.ClosePriceIndicator;
+import org.ta4j.core.indicators.helpers.HighPriceIndicator;
+import org.ta4j.core.indicators.helpers.LowPriceIndicator;
+import org.ta4j.core.indicators.zigzag.RecentZigZagSwingHighIndicator;
+import org.ta4j.core.indicators.zigzag.ZigZagStateIndicator;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
 import org.ta4j.core.num.Num;
 import org.ta4j.core.num.NumFactory;
 
 import java.util.Arrays;
+import java.util.function.Function;
 
 public class SwingPointMarkerIndicatorTest extends AbstractIndicatorTest<Indicator<Num>, Num> {
 
@@ -31,9 +35,9 @@ public class SwingPointMarkerIndicatorTest extends AbstractIndicatorTest<Indicat
 
         assertThat(markerIndicator.getSwingPointIndexes()).containsExactlyInAnyOrder(2, 5);
         assertThat(markerIndicator.getValue(2)).isEqualByComparingTo(numOf(3));
-        assertThat(markerIndicator.getValue(3)).isEqualByComparingTo(NaN);
+        assertThat(markerIndicator.getValue(3).isNaN()).isTrue();
         assertThat(markerIndicator.getValue(5)).isEqualByComparingTo(numOf(6));
-        assertThat(markerIndicator.getValue(6)).isEqualByComparingTo(NaN);
+        assertThat(markerIndicator.getValue(6).isNaN()).isTrue();
     }
 
     @Test
@@ -52,11 +56,11 @@ public class SwingPointMarkerIndicatorTest extends AbstractIndicatorTest<Indicat
         // Index 2: getLatestSwingIndex(2) == 2, so it's a swing point
         assertThat(markerIndicator.getValue(2)).isEqualByComparingTo(numOf(3));
         // Index 3: getLatestSwingIndex(3) == 2, so it's not a swing point
-        assertThat(markerIndicator.getValue(3)).isEqualByComparingTo(NaN);
+        assertThat(markerIndicator.getValue(3).isNaN()).isTrue();
         // Index 5: getLatestSwingIndex(5) == 5, so it's a swing point
         assertThat(markerIndicator.getValue(5)).isEqualByComparingTo(numOf(6));
         // Index 6: getLatestSwingIndex(6) == 5, so it's not a swing point
-        assertThat(markerIndicator.getValue(6)).isEqualByComparingTo(NaN);
+        assertThat(markerIndicator.getValue(6).isNaN()).isTrue();
     }
 
     @Test
@@ -86,12 +90,12 @@ public class SwingPointMarkerIndicatorTest extends AbstractIndicatorTest<Indicat
         assertThat(markerIndicator.getValue(8)).isEqualByComparingTo(numOf(9));
 
         // Verify non-swing points return NaN
-        assertThat(markerIndicator.getValue(0)).isEqualByComparingTo(NaN);
-        assertThat(markerIndicator.getValue(1)).isEqualByComparingTo(NaN);
-        assertThat(markerIndicator.getValue(3)).isEqualByComparingTo(NaN);
-        assertThat(markerIndicator.getValue(4)).isEqualByComparingTo(NaN);
-        assertThat(markerIndicator.getValue(6)).isEqualByComparingTo(NaN);
-        assertThat(markerIndicator.getValue(7)).isEqualByComparingTo(NaN);
+        assertThat(markerIndicator.getValue(0).isNaN()).isTrue();
+        assertThat(markerIndicator.getValue(1).isNaN()).isTrue();
+        assertThat(markerIndicator.getValue(3).isNaN()).isTrue();
+        assertThat(markerIndicator.getValue(4).isNaN()).isTrue();
+        assertThat(markerIndicator.getValue(6).isNaN()).isTrue();
+        assertThat(markerIndicator.getValue(7).isNaN()).isTrue();
     }
 
     @Test
@@ -104,6 +108,68 @@ public class SwingPointMarkerIndicatorTest extends AbstractIndicatorTest<Indicat
 
         assertThat(markerIndicator.getSwingIndicator()).isSameAs(swingIndicator);
         assertThat(markerIndicator.getPriceIndicator()).isSameAs(priceIndicator);
+    }
+
+    @Test
+    public void shouldNotMarkFractalSwingConfirmedOnLaterBar() {
+        assertSwingAtTwoConfirmedAtFourIsNeverMarked(
+                series -> new RecentFractalSwingHighIndicator(new ClosePriceIndicator(series), 2, 2, 0));
+    }
+
+    @Test
+    public void shouldNotMarkZigZagSwingConfirmedOnLaterBar() {
+        assertSwingAtTwoConfirmedAtFourIsNeverMarked(series -> new RecentZigZagSwingHighIndicator(
+                new ZigZagStateIndicator(new ClosePriceIndicator(series), 5)));
+    }
+
+    private void assertSwingAtTwoConfirmedAtFourIsNeverMarked(Function<BarSeries, RecentSwingIndicator> swings) {
+        final double[] closes = { 100, 105, 110, 108, 103, 104 };
+        final BarSeries growing = seriesFromCloses();
+        final SwingPointMarkerIndicator marker = new SwingPointMarkerIndicator(growing, swings.apply(growing));
+        for (int i = 0; i < closes.length; i++) {
+            addBar(growing, closes[i], closes[i], closes[i]);
+            if (i < 4) {
+                assertThat(marker.getSwingPointIndexes()).as("swings at bar %s", i).isEmpty();
+            } else {
+                assertThat(marker.getSwingPointIndexes()).as("swings at bar %s", i).containsExactly(2);
+                assertThat(marker.getSwingIndicator().getLatestSwingConfirmationIndex(i)).isEqualTo(4);
+            }
+            assertNothingMarked(marker);
+        }
+
+        final BarSeries complete = seriesFromCloses(closes);
+        final SwingPointMarkerIndicator fresh = new SwingPointMarkerIndicator(complete, swings.apply(complete));
+        assertNothingMarked(fresh);
+        assertThat(fresh.getSwingPointIndexes()).containsExactly(2);
+        assertThat(fresh.getPriceIndicator().getValue(2)).isEqualByComparingTo(numOf(110));
+        assertNothingMarked(fresh);
+    }
+
+    private void assertNothingMarked(SwingPointMarkerIndicator marker) {
+        for (int i = 0; i <= marker.getBarSeries().getEndIndex(); i++) {
+            assertThat(marker.getValue(i).isNaN()).as("NaN at bar %s", i).isTrue();
+        }
+    }
+
+    @Test
+    public void shouldMarkSwingConfirmedOnItsOwnBar() {
+        final BarSeries series = seriesFromCloses(100, 105);
+        // new high that closes 7 below it, so the reversal of 5 completes on this bar
+        addBar(series, 115, 106, 108);
+        addBar(series, 107, 107, 107);
+        final RecentSwingIndicator swings = new RecentZigZagSwingHighIndicator(
+                new ZigZagStateIndicator(new HighPriceIndicator(series), new LowPriceIndicator(series), 5));
+        final SwingPointMarkerIndicator marker = new SwingPointMarkerIndicator(series, swings);
+
+        assertThat(marker.getSwingPointIndexes()).containsExactly(2);
+        assertThat(swings.getLatestSwingConfirmationIndex(2)).isEqualTo(2);
+        assertThat(marker.getValue(1).isNaN()).isTrue();
+        assertThat(marker.getValue(2)).isEqualByComparingTo(numOf(115));
+        assertThat(marker.getValue(3).isNaN()).isTrue();
+    }
+
+    private static void addBar(BarSeries series, double high, double low, double close) {
+        series.barBuilder().openPrice(close).highPrice(high).lowPrice(low).closePrice(close).add();
     }
 
     private BarSeries seriesFromCloses(double... closes) {

@@ -44,6 +44,29 @@ public class DoubleNumTest {
     }
 
     @Test
+    public void testRemainder() {
+        final Num two = DoubleNum.valueOf(2);
+
+        assertNumEquals(1, DoubleNum.valueOf(5).remainder(two));
+        assertNumEquals(-1, DoubleNum.valueOf(-5).remainder(two));
+    }
+
+    @Test
+    public void testRemainderByNaNReturnsNaN() {
+        assertTrue(DoubleNum.valueOf(5).remainder(NaN.NaN).isNaN());
+    }
+
+    @Test
+    public void testRemainderByZeroReturnsNaN() {
+        assertTrue(DoubleNum.valueOf(5).remainder(DoubleNum.valueOf(0)).isNaN());
+    }
+
+    @Test
+    public void testRemainderByNegativeZeroReturnsNaN() {
+        assertTrue(DoubleNum.valueOf(5).remainder(DoubleNum.valueOf(-0.0)).isNaN());
+    }
+
+    @Test
     public void testExpZero() {
         final Num zero = DoubleNum.valueOf(0);
         final Num result = zero.exp();

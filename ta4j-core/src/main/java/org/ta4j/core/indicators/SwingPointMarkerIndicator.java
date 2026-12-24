@@ -14,16 +14,20 @@ import java.util.Set;
 import static org.ta4j.core.num.NaN.NaN;
 
 /**
- * Indicator that returns price values only at swing point indexes, and NaN
- * elsewhere. This allows swing points to be displayed as markers on charts.
+ * Indicator that returns the price at swing points that are already confirmed
+ * at their own bar, and NaN elsewhere.
  * <p>
- * The indicator identifies swing points by iterating through the bar series and
- * collecting all confirmed swing point indexes from the provided swing
- * indicator. At each bar index, it returns the price value if that index is a
- * swing point, otherwise it returns NaN.
+ * {@link #getValue(int)} is causal: the value at an index uses only the swing
+ * points confirmed by that index. Most swing points are confirmed on a later
+ * bar: a fractal needs its following bars, a ZigZag swing usually needs a later
+ * reversal. Such a swing point is never marked, neither at its own index, where
+ * the value stays NaN after the confirmation, nor at the bar that confirms it.
  * <p>
- * This is useful for visualization purposes where you want to highlight swing
- * points on a chart without drawing connecting lines between them.
+ * To highlight all swing points of a series on a chart, without lines between
+ * them, use {@link #getSwingPointIndexes()} with {@link #getPriceIndicator()}.
+ * The charts in ta4j-examples draw their swing markers this way. These indexes
+ * are known only in retrospect, so do not use them as trading signals at the
+ * swing bar.
  *
  * @see RecentSwingIndicator
  * @see <a href=
@@ -43,13 +47,11 @@ public class SwingPointMarkerIndicator extends CachedIndicator<Num> {
     /**
      * Constructs a SwingPointMarkerIndicator from a swing indicator.
      * <p>
-     * The indicator dynamically queries the swing indicator to determine if each
-     * index is a swing point, returning price values only at those indexes. The
-     * price indicator is automatically derived from the swing indicator to ensure
-     * consistency.
+     * The price indicator is automatically derived from the swing indicator to
+     * ensure consistency.
      * <p>
-     * This indicator will automatically detect new swing points as they are
-     * confirmed when new bars are added to the series.
+     * As new bars confirm further swing points, {@link #getSwingPointIndexes()}
+     * includes them. The values of earlier bars do not change.
      *
      * @param series         the bar series (must match the series used by the swing
      *                       indicator)
@@ -85,7 +87,8 @@ public class SwingPointMarkerIndicator extends CachedIndicator<Num> {
 
     @Override
     protected Num calculate(int index) {
-        // Check if the current index is a swing point confirmed by index.
+        // Check if the current index is a swing point confirmed by index. A swing
+        // confirmed on a later bar stays unmarked, so that the value is causal.
         // getLatestSwingIndex(index) is not enough: it returns the most recent swing
         // point at or before the index, not whether the index itself is a swing point.
         final List<Integer> swingPointIndexes = swingIndicator.getSwingPointIndexesBetween(index, index);
@@ -104,7 +107,8 @@ public class SwingPointMarkerIndicator extends CachedIndicator<Num> {
      * Returns the set of swing point indexes identified by this indicator.
      * <p>
      * This method dynamically queries the swing indicator to get all currently
-     * confirmed swing points up to the end of the series.
+     * confirmed swing points up to the end of the series, including those confirmed
+     * after their own bar, for which {@link #getValue(int)} returns NaN.
      *
      * @return an unmodifiable set containing the swing point indexes
      * @since 0.20
