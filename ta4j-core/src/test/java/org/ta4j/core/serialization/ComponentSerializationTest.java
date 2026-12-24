@@ -7,11 +7,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.google.gson.JsonParseException;
+import java.net.URLClassLoader;
+import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.indicators.AbstractIndicator;
+import org.ta4j.core.mocks.MockPlugins;
 import org.ta4j.core.num.Num;
 
 public class ComponentSerializationTest {
@@ -428,5 +431,119 @@ public class ComponentSerializationTest {
         assertThat(ComponentDescriptor.resolveSubtype("NonExistentClass", Object.class)).isNull();
         assertThat(ComponentDescriptor.resolveSubtype("org.ta4j.core.serialization.MissingClass", Object.class))
                 .isNull();
+    }
+
+    @Test
+    public void mixedPayloadOfAResolvedRuleWithoutTheSuffixPrefersComponents() {
+        TypeResolver.register(MockPlugins.FIRST_OWNER, TypeResolver.definedBy(MockPlugins.firstVersion()));
+        try {
+            ComponentDescriptor descriptor = ComponentSerialization.parse("""
+                    {"type":"acme.plugin.Gate","rules":[{"type":"A"}],"components":[{"type":"B"},{"type":"C"}]}
+                    """);
+
+            assertThat(descriptor.getComponents()).extracting(ComponentDescriptor::getType).containsExactly("B", "C");
+        } finally {
+            MockPlugins.unregisterAll();
+        }
+    }
+
+    @Test
+    public void resolvedRuleKeepsItsLabelWhenANewerIndicatorSharesItsName() throws Exception {
+        TypeResolver.register(MockPlugins.FIRST_OWNER, TypeResolver.definedBy(MockPlugins.firstVersion()));
+        try (URLClassLoader newer = MockPlugins.compile(MockPlugins.newRoot("gate-indicator"),
+                Map.of("acme.plugin.Gate", """
+                        package acme.plugin;
+
+                        import org.ta4j.core.BarSeries;
+                        import org.ta4j.core.indicators.helpers.ConstantIndicator;
+                        import org.ta4j.core.num.Num;
+
+                        public class Gate extends ConstantIndicator<Num> {
+                            public Gate(BarSeries series) {
+                                super(series, series.numFactory().one());
+                            }
+                        }
+                        """), "", MockPlugins.class.getClassLoader(), "")) {
+            TypeResolver.register(MockPlugins.SECOND_OWNER, TypeResolver.definedBy(newer));
+            ComponentDescriptor descriptor = ComponentDescriptor.builder()
+                    .withType("acme.plugin.Gate")
+                    .withLabel("entry")
+                    .build();
+
+            assertThat(ComponentSerialization.parse(ComponentSerialization.toJson(descriptor)).getLabel())
+                    .isEqualTo("entry");
+        } finally {
+            MockPlugins.unregisterAll();
+        }
+    }
+
+    @Test
+    public void mixedPayloadOfAResolvedRuleNamedLikeAStrategyPrefersComponents() throws Exception {
+        try (URLClassLoader loader = MockPlugins.compile(MockPlugins.newRoot("strategy-named-rule"),
+                Map.of("acme.plugin.OddStrategy", """
+                        package acme.plugin;
+
+                        import org.ta4j.core.rules.BooleanRule;
+
+                        public class OddStrategy extends BooleanRule {
+                            public OddStrategy() {
+                                super(true);
+                            }
+                        }
+                        """), "", MockPlugins.class.getClassLoader(), "")) {
+            TypeResolver.register(MockPlugins.FIRST_OWNER, TypeResolver.definedBy(loader));
+
+            assertThat(ComponentSerialization.parse("""
+                    {"type":"acme.plugin.OddStrategy","rules":[{"type":"A"}],"components":[{"type":"B"}]}
+                    """).getComponents()).extracting(ComponentDescriptor::getType).containsExactly("B");
+        } finally {
+            MockPlugins.unregisterAll();
+        }
+    }
+
+    @Test
+    public void mixedPayloadOfAResolvedStrategyPrefersRules() throws Exception {
+        String strategySource = """
+                package acme.plugin;
+
+                import org.ta4j.core.BaseStrategy;
+                import org.ta4j.core.rules.BooleanRule;
+
+                public class %1$s extends BaseStrategy {
+                    public %1$s() {
+                        super(BooleanRule.TRUE, BooleanRule.FALSE);
+                    }
+                }
+                """;
+        ClassLoader parent = MockPlugins.class.getClassLoader();
+        try (URLClassLoader rules = MockPlugins.compile(MockPlugins.newRoot("same-name-rule"),
+                Map.of("acme.plugin.OddStrategy", """
+                        package acme.plugin;
+
+                        import org.ta4j.core.rules.BooleanRule;
+
+                        public class OddStrategy extends BooleanRule {
+                            public OddStrategy() {
+                                super(true);
+                            }
+                        }
+                        """), "", parent, "");
+                URLClassLoader strategies = MockPlugins
+                        .compile(MockPlugins.newRoot("rule-named-strategy"),
+                                Map.of("acme.plugin.OddRule", strategySource.formatted("OddRule"),
+                                        "acme.plugin.OddStrategy", strategySource.formatted("OddStrategy")),
+                                "", parent, "")) {
+            TypeResolver.register(MockPlugins.FIRST_OWNER, TypeResolver.definedBy(strategies));
+            TypeResolver.register(MockPlugins.SECOND_OWNER, TypeResolver.definedBy(rules));
+
+            for (String type : List.of("OddRule", "OddStrategy")) {
+                assertThat(ComponentSerialization.parse("""
+                        {"type":"acme.plugin.%s","rules":[{"type":"A"}],"components":[{"type":"B"}]}
+                        """.formatted(type)).getComponents()).extracting(ComponentDescriptor::getType)
+                        .containsExactly("A");
+            }
+        } finally {
+            MockPlugins.unregisterAll();
+        }
     }
 }

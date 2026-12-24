@@ -69,12 +69,7 @@ public class WyckoffPhaseIndicatorTest extends AbstractIndicatorTest<BarSeries, 
      */
     @Test
     public void shouldProgressThroughAccumulationLifecycle() {
-        var indicator = WyckoffPhaseIndicator.builder(accumulationSeries)
-                .withSwingConfiguration(1, 1, 0)
-                .withVolumeWindows(1, 4)
-                .withTolerances(numOf(0.02), numOf(0.05))
-                .withVolumeThresholds(numOf(1.4), numOf(0.6))
-                .build();
+        WyckoffPhaseIndicator indicator = singleBarSwingIndicator(accumulationSeries);
 
         var phaseA = indicator.getValue(3);
         assertThat(phaseA.cycleType()).isEqualTo(WyckoffCycleType.ACCUMULATION);
@@ -104,12 +99,7 @@ public class WyckoffPhaseIndicatorTest extends AbstractIndicatorTest<BarSeries, 
      */
     @Test
     public void shouldProgressThroughDistributionLifecycle() {
-        var indicator = WyckoffPhaseIndicator.builder(distributionSeries)
-                .withSwingConfiguration(1, 1, 0)
-                .withVolumeWindows(1, 4)
-                .withTolerances(numOf(0.02), numOf(0.05))
-                .withVolumeThresholds(numOf(1.4), numOf(0.6))
-                .build();
+        WyckoffPhaseIndicator indicator = singleBarSwingIndicator(distributionSeries);
 
         var phaseA = indicator.getValue(4);
         assertThat(phaseA.cycleType()).isEqualTo(WyckoffCycleType.DISTRIBUTION);
@@ -226,6 +216,7 @@ public class WyckoffPhaseIndicatorTest extends AbstractIndicatorTest<BarSeries, 
         }
         WyckoffPhaseIndicator late = singleBarSwingIndicator(longSeries);
         AtomicReference<Throwable> failure = new AtomicReference<>();
+        // the stack size is only a hint, which a JVM may ignore
         Thread thread = new Thread(null, () -> late.getValue(longSeries.getEndIndex()), "late-query", 512 * 1024);
         thread.setDaemon(true);
         thread.setUncaughtExceptionHandler((source, thrown) -> failure.set(thrown));
@@ -259,12 +250,7 @@ public class WyckoffPhaseIndicatorTest extends AbstractIndicatorTest<BarSeries, 
      */
     @Test
     public void shouldMatchFreshIndicatorAfterFormingBarReplacement() {
-        var indicator = WyckoffPhaseIndicator.builder(accumulationSeries)
-                .withSwingConfiguration(1, 1, 0)
-                .withVolumeWindows(1, 4)
-                .withTolerances(numOf(0.02), numOf(0.05))
-                .withVolumeThresholds(numOf(1.4), numOf(0.6))
-                .build();
+        WyckoffPhaseIndicator indicator = singleBarSwingIndicator(accumulationSeries);
         int lastIndex = accumulationSeries.getEndIndex();
 
         indicator.getValue(lastIndex);
@@ -278,12 +264,7 @@ public class WyckoffPhaseIndicatorTest extends AbstractIndicatorTest<BarSeries, 
                 .volume(2600)
                 .build(), true);
 
-        var fresh = WyckoffPhaseIndicator.builder(accumulationSeries)
-                .withSwingConfiguration(1, 1, 0)
-                .withVolumeWindows(1, 4)
-                .withTolerances(numOf(0.02), numOf(0.05))
-                .withVolumeThresholds(numOf(1.4), numOf(0.6))
-                .build();
+        WyckoffPhaseIndicator fresh = singleBarSwingIndicator(accumulationSeries);
         var cached = indicator.getValue(lastIndex);
         var expected = fresh.getValue(lastIndex);
         assertThat(cached.cycleType()).isEqualTo(expected.cycleType());
@@ -300,12 +281,7 @@ public class WyckoffPhaseIndicatorTest extends AbstractIndicatorTest<BarSeries, 
     @Test
     public void shouldKeepTransitionIndexAcrossHeadAdvances() {
         BarSeries moving = new MockBarSeriesBuilder().withNumFactory(numFactory).build();
-        var indicator = WyckoffPhaseIndicator.builder(moving)
-                .withSwingConfiguration(1, 1, 0)
-                .withVolumeWindows(1, 4)
-                .withTolerances(numOf(0.02), numOf(0.05))
-                .withVolumeThresholds(numOf(1.4), numOf(0.6))
-                .build();
+        WyckoffPhaseIndicator indicator = singleBarSwingIndicator(moving);
         moving.setMaximumBarCount(indicator.getCountOfUnstableBars() + 2);
 
         WyckoffPhase previous = WyckoffPhase.UNKNOWN;
