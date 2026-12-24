@@ -87,16 +87,27 @@ public class PeriodicalGrowthRateIndicator extends CachedIndicator<Num> {
      * US) and "end of day"-bars you will get the 'Annualized Total Return'. Only
      * complete barCounts are taken into the calculation.
      *
-     * @return the annualized total return, or {@code NaN} if a complete period is
-     *         undefined or the aggregate cannot be represented
+     * <p>
+     * The result is the geometric mean of the growth factors from each complete
+     * period to the next, so {@code n} complete periods give {@code n - 1} factors.
+     *
+     * @return the annualized total return as a growth factor ({@code 1.1} for 10%
+     *         growth per period), or {@code NaN} if there are fewer than two
+     *         complete periods, a complete period is undefined or the aggregate
+     *         cannot be represented
      */
     public Num getTotalReturn() {
 
         Num totalProduct = one;
         int completeTimeFrames = (getBarSeries().getBarCount() / barCount);
+        // The first complete time frame has no earlier one to grow from.
+        int completeReturns = completeTimeFrames - 1;
+        if (completeReturns < 1) {
+            return NaN;
+        }
 
         try {
-            for (int i = 1; i < completeTimeFrames; i++) {
+            for (int i = 1; i <= completeReturns; i++) {
                 Num currentReturn = getValue(i * barCount);
                 if (!Num.isFinite(currentReturn)) {
                     return NaN;
@@ -108,7 +119,7 @@ public class PeriodicalGrowthRateIndicator extends CachedIndicator<Num> {
                 }
                 totalProduct = product;
             }
-            Num result = totalProduct.pow(divide(one, getBarSeries().numFactory().numOf(completeTimeFrames)));
+            Num result = totalProduct.pow(divide(one, getBarSeries().numFactory().numOf(completeReturns)));
             return Num.isFinite(result) ? result : NaN;
         } catch (ArithmeticException ex) {
             return NaN;

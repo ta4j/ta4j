@@ -68,7 +68,8 @@ prices, and unsupported rounding operations yield `NaN`.
 When more bars complete a period, rereading its earlier values reflects
 the completed period.
 `getTotalReturn()` excludes incomplete trailing periods. It returns `NaN`
-if a complete period is undefined or the aggregate underflows or overflows.
+with fewer than two complete periods, or if a complete period is undefined
+or the aggregate underflows or overflows.
 An actual zero growth factor remains zero.
 
 ## Trace rule decisions
