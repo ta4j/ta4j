@@ -20,7 +20,8 @@ import org.ta4j.core.num.Num;
  * <p>
  * This class provides common functionality for determining which bars belong to
  * the previous period (day, week, month, year) based on the configured
- * {@link TimeLevel}.
+ * {@link TimeLevel}. The previous period is the last one that has bars, so
+ * weekends, holidays and longer closures are skipped at every time level.
  * <p>
  * All bars of a period share the previous period, so the pivot is computed at
  * the first bar of each period and reused for the others. Period boundaries
@@ -177,10 +178,8 @@ public abstract class AbstractPivotPointIndicator extends CachedIndicator<Num> {
      * Gets the previous period identifier for the given bar based on the configured
      * time level.
      * <p>
-     * For {@link TimeLevel#DAY} this is the period of the bar at
-     * {@code indexOfPreviousBar}, so that days without bars are skipped. The other
-     * levels return the calendar predecessor of the given bar's period and ignore
-     * {@code indexOfPreviousBar}.
+     * This is the period of the bar at {@code indexOfPreviousBar}, so that periods
+     * without bars are skipped, however long the gap is.
      *
      * @param bar                the current bar
      * @param indexOfPreviousBar the index of the last bar before the current period
@@ -188,23 +187,17 @@ public abstract class AbstractPivotPointIndicator extends CachedIndicator<Num> {
      * @since 0.20
      */
     protected long getPreviousPeriod(Bar bar, int indexOfPreviousBar) {
-        var zonedEndTime = bar.getZonedEndTime();
-        switch (timeLevel) {
-        case DAY: // return previous day
-            if (indexOfPreviousBar >= getBarSeries().getBeginIndex()) {
-                // the previous bar's day skips weekends and holidays, also across a year
-                // boundary, where the day of year restarts
-                return getPeriod(getBarSeries().getBar(indexOfPreviousBar));
-            }
-            // only below the begin index, which getBarsOfPreviousPeriod never passes
-            return zonedEndTime.minusDays(1).getDayOfYear();
-        case WEEK: // return previous week
-            return zonedEndTime.minusWeeks(1).get(IsoFields.WEEK_OF_WEEK_BASED_YEAR);
-        case MONTH: // return previous month
-            return zonedEndTime.minusMonths(1).getMonthValue();
-        default: // return previous year
-            return zonedEndTime.minusYears(1).getYear();
+        if (indexOfPreviousBar >= getBarSeries().getBeginIndex()) {
+            return getPeriod(getBarSeries().getBar(indexOfPreviousBar));
         }
+        // only below the begin index, which getBarsOfPreviousPeriod never passes
+        ZonedDateTime zonedEndTime = bar.getZonedEndTime();
+        return switch (timeLevel) {
+        case DAY -> zonedEndTime.minusDays(1).getDayOfYear();
+        case WEEK -> zonedEndTime.minusWeeks(1).get(IsoFields.WEEK_OF_WEEK_BASED_YEAR);
+        case MONTH -> zonedEndTime.minusMonths(1).getMonthValue();
+        default -> zonedEndTime.minusYears(1).getYear();
+        };
     }
 
     /**
