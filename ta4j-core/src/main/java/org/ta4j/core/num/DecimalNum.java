@@ -15,6 +15,7 @@ import java.math.MathContext;
 import java.math.RoundingMode;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 
 import static org.ta4j.core.num.NaN.NaN;
 
@@ -49,10 +50,18 @@ public final class DecimalNum implements Num {
      */
     static final long MAX_EXACT_POWER_DIGITS = 100_000L;
     /**
-     * Extra digits {@link #log()} and {@link #exp()} carry so their result rounds
-     * like the exact value.
+     * Extra digits {@link #log()} and {@link #exp()} carry at first; they carry
+     * more when the result lies too close to a rounding boundary of the context.
      */
     private static final int TRANSCENDENTAL_GUARD_DIGITS = 10;
+    /**
+     * Digits of slack, on top of the number of digits of the working precision, in
+     * the error bound that {@link #log()} and {@link #exp()} assume for their
+     * working approximation: the approximation is taken to be within
+     * {@code 10^(3 + digits(W))} units in the last place of the working precision
+     * {@code W}, far more than the rounding errors of the series can add up to.
+     */
+    private static final int TRANSCENDENTAL_ERROR_SLACK_DIGITS = 3;
     /**
      * Distance from one below which {@link #log()} sums its series without taking
      * further square roots.
@@ -555,7 +564,10 @@ public final class DecimalNum implements Num {
      * The value is split into a power of ten and a mantissa near one; square roots
      * bring the mantissa closer to one, and the series of
      * {@code ln(m) = 2 atanh((m - 1) / (m + 1))} sums at the context precision plus
-     * guard digits. The result is rounded once to the context.
+     * guard digits. The result is the exact logarithm rounded to the context in its
+     * rounding mode, including the directed modes: the working precision rises
+     * until the error bound of the approximation no longer contains a rounding
+     * boundary of the context (see {@code roundCorrectly}).
      *
      * @return {@code ln(this)}, or {@link NaN#NaN} if this is zero or negative
      * @throws ArithmeticException if the context has unlimited precision or
@@ -572,8 +584,9 @@ public final class DecimalNum implements Num {
             return DecimalNum.valueOf(BigDecimal.ZERO, this.mathContext);
         }
         requireInexactResultSupported("log");
-        final MathContext working = transcendentalWorkingContext(this.mathContext.getPrecision());
-        return DecimalNum.valueOf(naturalLog(this.delegate, working).round(this.mathContext), this.mathContext);
+        final BigDecimal x = this.delegate;
+        return DecimalNum.valueOf(roundCorrectly(working -> naturalLog(x, working), this.mathContext, x.precision()),
+                this.mathContext);
     }
 
     /**
@@ -583,8 +596,11 @@ public final class DecimalNum implements Num {
      * An exponent beyond one is split into {@code n ln(10) + r} with
      * {@code |r| <= ln(10)/2}, so {@code n} only shifts the decimal point;
      * {@code e^r} comes from its Taylor series (through {@code 1 / e^-r} for a
-     * negative {@code r}, so no terms cancel). The result is rounded once to the
-     * context.
+     * negative {@code r}, so no terms cancel). The result is the exact exponential
+     * rounded to the context in its rounding mode, including the directed modes
+     * (see {@code roundCorrectly}); for an exponent so small that {@code e^x} lies
+     * between {@code 1 + x} and {@code 1 + x + x^2}, the side of one decides the
+     * rounding directly.
      *
      * @return {@code e^this}, or {@link NaN#NaN} if the result is beyond the
      *         exponent range of {@link BigDecimal}
@@ -599,35 +615,50 @@ public final class DecimalNum implements Num {
             return DecimalNum.valueOf(BigDecimal.ONE, this.mathContext);
         }
         requireInexactResultSupported("exp");
+        final BigDecimal x = this.delegate;
         // |x| >= 10^10 puts e^x beyond the int scale of BigDecimal (10^(+-4.3e9))
-        final long integerDigits = (long) this.delegate.precision() - this.delegate.scale();
+        final long integerDigits = (long) x.precision() - x.scale();
         if (integerDigits > 10) {
             return NaN;
         }
-        final MathContext working = transcendentalWorkingContext(this.mathContext.getPrecision());
+        final int precision = this.mathContext.getPrecision();
+        if (integerDigits <= -((long) precision + 1)) {
+            // 0 < |x| < 10^-(p+1): e^x lies strictly between 1 + x and 1 + x + x^2,
+            // and so does 1 + sign(x) 10^-(p+2); no rounding boundary of a p digit
+            // context lies between any of them and one's nearest neighbours
+            final BigDecimal nearOne = BigDecimal.ONE.add(BigDecimal.valueOf(x.signum(), precision + 2));
+            return DecimalNum.valueOf(nearOne.round(this.mathContext), this.mathContext);
+        }
         final int n;
-        final BigDecimal r;
-        if (this.delegate.abs().compareTo(BigDecimal.ONE) <= 0) {
+        if (x.abs().compareTo(BigDecimal.ONE) <= 0) {
             n = 0;
-            r = this.delegate;
         } else {
-            // n ln(10) needs as many more digits of ln(10) as n has, so r keeps the
-            // working precision
-            final MathContext reduction = new MathContext(working.getPrecision() + (int) integerDigits + 2,
-                    RoundingMode.HALF_EVEN);
-            final BigDecimal lnTen = lnTen(reduction);
-            final BigDecimal quotient = this.delegate.divide(lnTen, MathContext.DECIMAL64)
+            final BigDecimal quotient = x.divide(lnTen(MathContext.DECIMAL64), MathContext.DECIMAL64)
                     .setScale(0, RoundingMode.HALF_EVEN);
             if (quotient.abs().compareTo(BigDecimal.valueOf(Integer.MAX_VALUE)) > 0) {
                 return NaN;
             }
             n = quotient.intValueExact();
-            r = this.delegate.subtract(lnTen.multiply(quotient, reduction), reduction);
         }
-        final BigDecimal expR = r.signum() < 0 ? BigDecimal.ONE.divide(expTaylor(r.negate(), working), working)
-                : expTaylor(r, working);
+        final BigDecimal multiple = BigDecimal.valueOf(n);
+        final Function<MathContext, BigDecimal> expReduced = working -> {
+            final BigDecimal r;
+            if (n == 0) {
+                r = x;
+            } else {
+                // n ln(10) needs as many more digits of ln(10) as n has, so r keeps
+                // the working precision
+                final MathContext reduction = new MathContext(working.getPrecision() + (int) integerDigits + 2,
+                        RoundingMode.HALF_EVEN);
+                r = x.subtract(lnTen(reduction).multiply(multiple, reduction), reduction);
+            }
+            return r.signum() < 0 ? BigDecimal.ONE.divide(expTaylor(r.negate(), working), working)
+                    : expTaylor(r, working);
+        };
         try {
-            return DecimalNum.valueOf(expR.round(this.mathContext).scaleByPowerOfTen(n), this.mathContext);
+            // scaling by a power of ten is exact, so e^r rounds like e^x
+            return DecimalNum.valueOf(roundCorrectly(expReduced, this.mathContext, x.precision()).scaleByPowerOfTen(n),
+                    this.mathContext);
         } catch (ArithmeticException e) {
             // the decimal exponent of the result overflows the int scale
             return NaN;
@@ -644,8 +675,53 @@ public final class DecimalNum implements Num {
         }
     }
 
-    private static MathContext transcendentalWorkingContext(final int precision) {
-        return new MathContext(Math.addExact(precision, TRANSCENDENTAL_GUARD_DIGITS), RoundingMode.HALF_EVEN);
+    /**
+     * Rounds the value of a transcendental function to the context.
+     *
+     * <p>
+     * The approximation at a working precision {@code W} is assumed to lie within
+     * {@code 10^(3 + digits(W))} units in its last place of the exact value
+     * ({@link #TRANSCENDENTAL_ERROR_SLACK_DIGITS}). If both ends of that interval
+     * round to the same value in the context's rounding mode, so does the exact
+     * value, because rounding is monotonic; otherwise the exact value lies close to
+     * a rounding boundary and the guard digits are doubled. The exact logarithm or
+     * exponential of a decimal other than one or zero is irrational, so it is never
+     * a boundary itself, but it can lie arbitrarily close to one; the working
+     * precision stops at {@code 2 (p + a) + 64} digits for a context precision
+     * {@code p} and an argument of {@code a} digits, where the approximation is
+     * rounded as is, so a result off by one unit in the last place needs an exact
+     * value within about {@code 10^-(2 (p + a) + 50)} relative of a boundary.
+     *
+     * @param approximation     the function value at a working precision
+     * @param context           the context to round to, with a limited precision
+     *                          and a rounding mode other than
+     *                          {@link RoundingMode#UNNECESSARY}
+     * @param argumentPrecision the number of digits of the argument
+     * @return the function value rounded to {@code context}
+     */
+    private static BigDecimal roundCorrectly(final Function<MathContext, BigDecimal> approximation,
+            final MathContext context, final int argumentPrecision) {
+        final int precision = context.getPrecision();
+        final long maximumWorkingPrecision = 2L * precision + 2L * argumentPrecision + 64L;
+        int guardDigits = TRANSCENDENTAL_GUARD_DIGITS;
+        while (true) {
+            final int workingPrecision = Math.addExact(precision, guardDigits);
+            final BigDecimal value = approximation.apply(new MathContext(workingPrecision, RoundingMode.HALF_EVEN));
+            if (workingPrecision >= maximumWorkingPrecision) {
+                return value.round(context);
+            }
+            // units in the last place of the working precision times the slack
+            final long exponent = (long) value.precision() - value.scale() - 1;
+            final int slack = TRANSCENDENTAL_ERROR_SLACK_DIGITS + Integer.toString(workingPrecision).length();
+            final BigDecimal error = BigDecimal.ONE
+                    .scaleByPowerOfTen(Math.toIntExact(exponent - workingPrecision + 1 + slack));
+            final BigDecimal low = value.subtract(error).round(context);
+            final BigDecimal high = value.add(error).round(context);
+            if (low.compareTo(high) == 0) {
+                return value.round(context);
+            }
+            guardDigits = Math.multiplyExact(guardDigits, 2);
+        }
     }
 
     /**

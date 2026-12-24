@@ -616,6 +616,76 @@ public class DecimalNumTest {
         assertEquals(context, ((DecimalNum) result).getMathContext());
     }
 
+    /**
+     * The exact value rounded in the context's rounding mode, at 16 digits; the
+     * references come from Python {@code decimal} at 416 digits, rounded in the
+     * same mode. Tiny exponents keep the side of one their exact value lies on, and
+     * values just beyond a representable one ({@code exp(1E-15)} is
+     * {@code 1.000000000000001000000000000000500...}) round past it in the directed
+     * modes.
+     */
+    @ParameterizedTest(name = "{1}({2}) rounded {0}")
+    @CsvSource({ "CEILING, exp, 1E-100, 1.000000000000001", "FLOOR, exp, 1E-100, 1.000000000000000",
+            "UP, exp, 1E-100, 1.000000000000001", "DOWN, exp, 1E-100, 1.000000000000000",
+            "HALF_UP, exp, 1E-100, 1.000000000000000", "CEILING, exp, -1E-100, 1.000000000000000",
+            "FLOOR, exp, -1E-100, 0.9999999999999999", "UP, exp, -1E-100, 1.000000000000000",
+            "DOWN, exp, -1E-100, 0.9999999999999999", "HALF_UP, exp, -1E-100, 1.000000000000000",
+            "CEILING, exp, 1E-15, 1.000000000000002", "FLOOR, exp, 1E-15, 1.000000000000001",
+            "UP, exp, 1E-15, 1.000000000000002", "DOWN, exp, 1E-15, 1.000000000000001",
+            "CEILING, exp, -1E-15, 0.9999999999999991", "FLOOR, exp, -1E-15, 0.9999999999999990",
+            "UP, exp, -1E-15, 0.9999999999999991", "DOWN, exp, -1E-15, 0.9999999999999990",
+            "CEILING, log, 1000000, 13.81551055796428", "FLOOR, log, 1000000, 13.81551055796427",
+            "CEILING, log, 1E-8, -18.42068074395236", "FLOOR, log, 1E-8, -18.42068074395237",
+            "CEILING, log, 1.0000001, 9.999999500000034E-8", "FLOOR, log, 1.0000001, 9.999999500000033E-8",
+            "CEILING, log, 0.9999999, -1.000000050000003E-7", "FLOOR, log, 0.9999999, -1.000000050000004E-7",
+            "CEILING, log, 1E+300, 690.7755278982138", "FLOOR, log, 1E+300, 690.7755278982137",
+            "CEILING, log, 1E-300, -690.7755278982137", "FLOOR, log, 1E-300, -690.7755278982138",
+            "CEILING, log, 0.5, -0.6931471805599453", "FLOOR, log, 0.5, -0.6931471805599454",
+            "CEILING, exp, -20, 2.061153622438558E-9", "FLOOR, exp, -20, 2.061153622438557E-9",
+            "CEILING, exp, -40, 4.248354255291589E-18", "FLOOR, exp, -40, 4.248354255291588E-18",
+            "CEILING, exp, -1, 0.3678794411714424", "FLOOR, exp, -1, 0.3678794411714423",
+            "CEILING, exp, 20, 485165195.4097903", "FLOOR, exp, 20, 485165195.4097902",
+            "CEILING, exp, 700, 1.014232054735005E+304", "FLOOR, exp, 700, 1.014232054735004E+304",
+            "CEILING, exp, -700, 9.859676543759771E-305", "FLOOR, exp, -700, 9.859676543759770E-305",
+            "CEILING, exp, -1E-12, 0.9999999999990001", "FLOOR, exp, -1E-12, 0.9999999999990000" })
+    @Timeout(value = 10, unit = TimeUnit.SECONDS)
+    public void logAndExpRoundInTheContextRoundingMode(RoundingMode mode, String function, String argument,
+            String expected) {
+        final MathContext context = new MathContext(16, mode);
+        final DecimalNum x = DecimalNum.valueOf(new BigDecimal(argument), context);
+
+        final Num result = function.equals("log") ? x.log() : x.exp();
+
+        assertEquals(0, new BigDecimal(expected).compareTo(((DecimalNum) result).getDelegate()),
+                () -> function + "(" + argument + ") = " + result + ", expected " + expected);
+        assertEquals(context, ((DecimalNum) result).getMathContext());
+    }
+
+    /**
+     * {@code ln(1 + d)} lies just below {@code d}, so the directed modes see which
+     * side of {@code d} it is on (references as above).
+     */
+    @ParameterizedTest(name = "log(1 + {1}) rounded {0}")
+    @CsvSource({ "CEILING, 1E-100, 1.000000000000000E-100", "FLOOR, 1E-100, 9.999999999999999E-101",
+            "UP, 1E-100, 1.000000000000000E-100", "DOWN, 1E-100, 9.999999999999999E-101",
+            "HALF_UP, 1E-100, 1.000000000000000E-100", "CEILING, -1E-100, -1.000000000000000E-100",
+            "FLOOR, -1E-100, -1.000000000000001E-100", "UP, -1E-100, -1.000000000000001E-100",
+            "DOWN, -1E-100, -1.000000000000000E-100", "HALF_UP, -1E-100, -1.000000000000000E-100",
+            "CEILING, 1E-15, 9.999999999999996E-16", "FLOOR, 1E-15, 9.999999999999995E-16",
+            "UP, 1E-15, 9.999999999999996E-16", "DOWN, 1E-15, 9.999999999999995E-16",
+            "CEILING, -1E-15, -1.000000000000000E-15", "FLOOR, -1E-15, -1.000000000000001E-15",
+            "UP, -1E-15, -1.000000000000001E-15", "DOWN, -1E-15, -1.000000000000000E-15" })
+    @Timeout(value = 10, unit = TimeUnit.SECONDS)
+    public void logNearOneRoundsInTheContextRoundingMode(RoundingMode mode, String distance, String expected) {
+        final MathContext context = new MathContext(16, mode);
+        final BigDecimal argument = BigDecimal.ONE.add(new BigDecimal(distance));
+
+        final Num result = DecimalNum.valueOf(argument, context).log();
+
+        assertEquals(0, new BigDecimal(expected).compareTo(((DecimalNum) result).getDelegate()),
+                () -> "log(1 + " + distance + ") = " + result + ", expected " + expected);
+    }
+
     @Test
     public void expOfANegativeExponentIsPositive() {
         for (int exponent = -1; exponent >= -1000; exponent -= 7) {
