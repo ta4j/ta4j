@@ -129,9 +129,7 @@ public abstract class AbstractRecentSwingIndicator extends CachedIndicator<Num> 
      * {@inheritDoc}
      *
      * <p>
-     * Copies only the requested swings: the bounds are found by binary search, so
-     * the cost depends on the number of returned swings, not on the length of the
-     * history.
+     * Copies only the requested swings; their bounds are found by binary search.
      *
      * @since 0.31.2
      */
