@@ -564,10 +564,14 @@ public final class DecimalNum implements Num {
      * The value is split into a power of ten and a mantissa near one; square roots
      * bring the mantissa closer to one, and the series of
      * {@code ln(m) = 2 atanh((m - 1) / (m + 1))} sums at the context precision plus
-     * guard digits. The result is the exact logarithm rounded to the context in its
-     * rounding mode, including the directed modes: the working precision rises
-     * until the error bound of the approximation no longer contains a rounding
-     * boundary of the context (see {@code roundCorrectly}).
+     * guard digits. The result is an adaptive approximation of the logarithm
+     * rounded to the context in its rounding mode, including the directed modes:
+     * the working precision rises until an assumed error bound of the approximation
+     * no longer contains a rounding boundary of the context, up to a precision cap
+     * (see {@code roundCorrectly}). It matches the exact logarithm rounded in that
+     * mode unless the exact value lies extremely close to a rounding boundary,
+     * where the approximation at the cap is rounded as is and can be one unit in
+     * the last place off.
      *
      * @return {@code ln(this)}, or {@link NaN#NaN} if this is zero or negative
      * @throws ArithmeticException if the context has unlimited precision or
@@ -596,11 +600,14 @@ public final class DecimalNum implements Num {
      * An exponent beyond one is split into {@code n ln(10) + r} with
      * {@code |r| <= ln(10)/2}, so {@code n} only shifts the decimal point;
      * {@code e^r} comes from its Taylor series (through {@code 1 / e^-r} for a
-     * negative {@code r}, so no terms cancel). The result is the exact exponential
-     * rounded to the context in its rounding mode, including the directed modes
-     * (see {@code roundCorrectly}); for an exponent so small that {@code e^x} lies
-     * between {@code 1 + x} and {@code 1 + x + x^2}, the side of one decides the
-     * rounding directly.
+     * negative {@code r}, so no terms cancel). The result is an adaptive
+     * approximation of the exponential rounded to the context in its rounding mode,
+     * including the directed modes, with the same assumed error bound and precision
+     * cap as {@link #log()} (see {@code roundCorrectly}): it matches the exact
+     * exponential rounded in that mode unless the exact value lies extremely close
+     * to a rounding boundary, where it can be one unit in the last place off. For
+     * an exponent so small that {@code e^x} lies between {@code 1 + x} and
+     * {@code 1 + x + x^2}, the side of one decides the rounding directly.
      *
      * @return {@code e^this}, or {@link NaN#NaN} if the result is beyond the
      *         exponent range of {@link BigDecimal}
@@ -683,14 +690,16 @@ public final class DecimalNum implements Num {
      * {@code 10^(3 + digits(W))} units in its last place of the exact value
      * ({@link #TRANSCENDENTAL_ERROR_SLACK_DIGITS}). If both ends of that interval
      * round to the same value in the context's rounding mode, so does the exact
-     * value, because rounding is monotonic; otherwise the exact value lies close to
-     * a rounding boundary and the guard digits are doubled. The exact logarithm or
-     * exponential of a decimal other than one or zero is irrational, so it is never
-     * a boundary itself, but it can lie arbitrarily close to one; the working
-     * precision stops at {@code 2 (p + a) + 64} digits for a context precision
-     * {@code p} and an argument of {@code a} digits, where the approximation is
-     * rounded as is, so a result off by one unit in the last place needs an exact
-     * value within about {@code 10^-(2 (p + a) + 50)} relative of a boundary.
+     * value, because rounding is monotonic, provided the assumed bound holds (it is
+     * a conservative estimate, not a proven bound); otherwise the exact value lies
+     * close to a rounding boundary and the guard digits are doubled. The exact
+     * logarithm or exponential of a decimal other than one or zero is irrational,
+     * so it is never a boundary itself, but it can lie arbitrarily close to one;
+     * the working precision stops at {@code 2 (p + a) + 64} digits for a context
+     * precision {@code p} and an argument of {@code a} digits, where the
+     * approximation is rounded as is, so a result off by one unit in the last place
+     * needs an exact value within about {@code 10^-(2 (p + a) + 50)} relative of a
+     * boundary.
      *
      * @param approximation     the function value at a working precision
      * @param context           the context to round to, with a limited precision
