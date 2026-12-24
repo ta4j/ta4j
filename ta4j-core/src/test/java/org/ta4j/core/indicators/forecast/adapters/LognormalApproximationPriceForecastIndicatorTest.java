@@ -103,6 +103,24 @@ public class LognormalApproximationPriceForecastIndicatorTest
     }
 
     @Test
+    public void decimalForecastOfAStronglyNegativeLogReturnStaysPositive() {
+        NumFactory decimalFactory = DecimalNumFactory.getInstance();
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(decimalFactory).withData(100, 100).build();
+        Forecast source = summary(decimalFactory, 1, decimalFactory.numOf(-20), decimalFactory.zero(), Map.of());
+        LognormalApproximationPriceForecastIndicator indicator = new LognormalApproximationPriceForecastIndicator(
+                new ClosePriceIndicator(series),
+                new FixedForecastIndicator(series, ReturnRepresentation.LOG, Map.of(1, source)));
+
+        Forecast forecast = indicator.getValue(1);
+
+        // 100 * e^-20; DecimalNum.exp(-20) was negative before #1791, so the
+        // forecast was unavailable
+        assertTrue(forecast.isStable());
+        assertNumEquals("2.061153622438558E-7", forecast.median());
+        assertNumEquals("2.061153622438558E-7", forecast.mean());
+    }
+
+    @Test
     public void removedIndexRetainsRequestedMetadata() {
         BarSeries series = constantSeries(6, 100);
         Forecast source = summary(numFactory, 5, numOf(0), numOf(0), Map.of());
