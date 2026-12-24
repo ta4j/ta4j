@@ -176,9 +176,14 @@ public abstract class AbstractPivotPointIndicator extends CachedIndicator<Num> {
     /**
      * Gets the previous period identifier for the given bar based on the configured
      * time level.
+     * <p>
+     * For {@link TimeLevel#DAY} this is the period of the bar at
+     * {@code indexOfPreviousBar}, so that days without bars are skipped. The other
+     * levels return the calendar predecessor of the given bar's period and ignore
+     * {@code indexOfPreviousBar}.
      *
      * @param bar                the current bar
-     * @param indexOfPreviousBar the index of the previous bar to check
+     * @param indexOfPreviousBar the index of the last bar before the current period
      * @return the previous period identifier
      * @since 0.20
      */
@@ -191,6 +196,7 @@ public abstract class AbstractPivotPointIndicator extends CachedIndicator<Num> {
                 // boundary, where the day of year restarts
                 return getPeriod(getBarSeries().getBar(indexOfPreviousBar));
             }
+            // only below the begin index, which getBarsOfPreviousPeriod never passes
             return zonedEndTime.minusDays(1).getDayOfYear();
         case WEEK: // return previous week
             return zonedEndTime.minusWeeks(1).get(IsoFields.WEEK_OF_WEEK_BASED_YEAR);

@@ -2009,7 +2009,7 @@ public class PivotPointIndicatorTest {
 
         // When asking for previous period of Monday (day 8), should return Friday (day
         // 5)
-        // The loop should skip Saturday (6) and Sunday (7) and find Friday (5)
+        // The previous bar gives the day, so Saturday (6) and Sunday (7) are skipped
         long previousPeriod = indicator.getPreviousPeriodForTesting(mondayBar, fridayIndex);
         assertEquals(5L, previousPeriod);
     }
@@ -2046,7 +2046,7 @@ public class PivotPointIndicatorTest {
 
         // When asking for previous period of Wednesday (day 3), should return Monday
         // (day 1)
-        // The loop should skip Tuesday (2) and find Monday (1)
+        // The previous bar gives the day, so Tuesday (2) is skipped
         long previousPeriod = indicator.getPreviousPeriodForTesting(wednesdayBar, mondayIndex);
         assertEquals(1L, previousPeriod);
     }
@@ -2083,7 +2083,7 @@ public class PivotPointIndicatorTest {
 
         // When asking for previous period of Monday (day 8), should return Wednesday
         // (day 3)
-        // The loop should skip Thu (4), Fri (5), Sat (6), Sun (7) and find Wed (3)
+        // The previous bar gives the day, so Thu (4) to Sun (7) are skipped
         long previousPeriod = indicator.getPreviousPeriodForTesting(mondayBar, wednesdayIndex);
         assertEquals(3L, previousPeriod);
     }
@@ -2129,50 +2129,8 @@ public class PivotPointIndicatorTest {
 
         // When asking for previous period of Wednesday (day 3), should return Tuesday
         // (day 2)
-        // No gaps, so should match immediately
         long previousPeriod = indicator.getPreviousPeriodForTesting(wednesdayBar, tuesdayIndex);
         assertEquals(2L, previousPeriod);
-    }
-
-    @Test
-    public void shouldUpdatePreviousZonedEndTimeOnEachIteration() {
-        // This test specifically verifies the bug fix: previousZonedEndTime must be
-        // updated on each loop iteration, not just once before the loop.
-        // Create a series: Friday, then Monday (weekend gap)
-        var series = new MockBarSeriesBuilder().withName("StaleVariableFixTest").build();
-
-        // Friday, January 5, 2024 (day of year: 5)
-        series.barBuilder()
-                .endTime(LocalDate.parse("2024-01-05").atStartOfDay(ZoneOffset.UTC).toInstant())
-                .openPrice(100.0)
-                .highPrice(105.0)
-                .lowPrice(95.0)
-                .closePrice(102.0)
-                .volume(1000)
-                .add();
-
-        // Monday, January 8, 2024 (day of year: 8)
-        series.barBuilder()
-                .endTime(LocalDate.parse("2024-01-08").atStartOfDay(ZoneOffset.UTC).toInstant())
-                .openPrice(102.0)
-                .highPrice(108.0)
-                .lowPrice(100.0)
-                .closePrice(106.0)
-                .volume(1200)
-                .add();
-
-        var indicator = new TestablePivotPointIndicator(series, DAY);
-        var mondayBar = series.getBar(1);
-        var fridayIndex = 0;
-
-        // The bug was that previousZonedEndTime was fetched once before the loop
-        // and never updated. With the fix, it should be fetched on each iteration.
-        // When prevCalendarDay starts at 7 (Sunday), it should check the bar at
-        // fridayIndex (which is day 5), see it doesn't match, decrement to 6,
-        // check again (still doesn't match), decrement to 5, and then match.
-        // This verifies that previousZonedEndTime is being re-fetched correctly.
-        long previousPeriod = indicator.getPreviousPeriodForTesting(mondayBar, fridayIndex);
-        assertEquals(5L, previousPeriod);
     }
 
     @Test
@@ -2219,6 +2177,8 @@ public class PivotPointIndicatorTest {
         assertFirstSessionUsesPreviousSession("2021-12-31", "2022-01-03");
         // Friday 2024-12-27 (leap year) -> Thursday 2025-01-02
         assertFirstSessionUsesPreviousSession("2024-12-27", "2025-01-02");
+        // Tuesday 2024-12-31 (day of year 366) -> Thursday 2025-01-02
+        assertFirstSessionUsesPreviousSession("2024-12-31", "2025-01-02");
         // within one year: Friday -> Monday
         assertFirstSessionUsesPreviousSession("2024-06-07", "2024-06-10");
     }

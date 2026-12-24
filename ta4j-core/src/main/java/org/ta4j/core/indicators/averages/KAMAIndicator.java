@@ -98,7 +98,9 @@ public class KAMAIndicator extends RecursiveCachedIndicator<Num> {
                 volatility = volatility.plus(price.getValue(i + 1).minus(price.getValue(i)).abs());
             }
         }
-        Num er = change.dividedBy(volatility);
+        // Without any price change ER is 0/0. As in TA-Lib, it is then 1; a NaN here
+        // would stay in every later value through the prior KAMA.
+        Num er = volatility.isZero() ? getBarSeries().numFactory().one() : change.dividedBy(volatility);
         /*
          * Smoothing Constant (SC) SC = [ER x (fastest SC - slowest SC) + slowest SC]2
          * SC = [ER x (2/(2+1) - 2/(30+1)) + 2/(30+1)]2
