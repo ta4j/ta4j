@@ -2217,6 +2217,54 @@ public class PivotPointIndicatorTest {
     }
 
     @Test
+    public void shouldSkipPeriodsWithoutBarsAtEveryTimeLevel() {
+        // no bars in the week from 2024-09-30 to 2024-10-04
+        assertPivotUsesLastPeriodWithBars(WEEK, "2024-09-20", "2024-09-23", "2024-09-27", "2024-10-07", "2024-10-11");
+        // no bars in 2020-W53, the last week of its year
+        assertPivotUsesLastPeriodWithBars(WEEK, "2020-12-18", "2020-12-21", "2020-12-24", "2021-01-04", "2021-01-08");
+        // no bars in December 2023 and January 2024
+        assertPivotUsesLastPeriodWithBars(MONTH, "2023-10-31", "2023-11-01", "2023-11-30", "2024-02-01", "2024-02-29");
+        // no bars in 2022
+        assertPivotUsesLastPeriodWithBars(YEAR, "2020-12-31", "2021-01-04", "2021-12-31", "2023-01-02", "2023-12-29");
+    }
+
+    private static void assertPivotUsesLastPeriodWithBars(TimeLevel timeLevel, String earlier, String previousFirst,
+            String previousLast, String currentFirst, String currentLast) {
+        BarSeries series = new MockBarSeriesBuilder().withName("PeriodGap").build();
+        addSessionBar(series, LocalDate.parse(earlier), 12, 500, 400, 450);
+        addSessionBar(series, LocalDate.parse(previousFirst), 12, 110, 95, 105);
+        addSessionBar(series, LocalDate.parse(previousLast), 12, 120, 100, 101);
+        addSessionBar(series, LocalDate.parse(currentFirst), 12, 130, 90, 100);
+        addSessionBar(series, LocalDate.parse(currentLast), 12, 140, 80, 100);
+
+        PivotPointIndicator pivotPoint = new PivotPointIndicator(series, timeLevel);
+        StandardReversalIndicator resistance1 = new StandardReversalIndicator(pivotPoint, RESISTANCE_1);
+        assertTrue(pivotPoint.getValue(0).isNaN());
+        for (int i = 3; i <= 4; i++) {
+            assertEquals(List.of(2, 1), pivotPoint.getBarsOfPreviousPeriod(i));
+            assertNumEquals((120 + 95 + 101) / 3d, pivotPoint.getValue(i));
+            assertNumEquals(2 * (120 + 95 + 101) / 3d - 95, resistance1.getValue(i));
+        }
+    }
+
+    @Test
+    public void shouldRefreshPivotAfterAGapWhenHeadAdvanceCutsThePreviousPeriod() {
+        BarSeries series = new MockBarSeriesBuilder().withName("PeriodGapHeadAdvance").build();
+        addSessionBar(series, LocalDate.of(2024, 9, 23), 12, 150, 95, 105);
+        addSessionBar(series, LocalDate.of(2024, 9, 27), 12, 120, 100, 101);
+        // no bars in the week from 2024-09-30 to 2024-10-04
+        addSessionBar(series, LocalDate.of(2024, 10, 7), 12, 130, 90, 100);
+        PivotPointIndicator pivotPoint = new PivotPointIndicator(series, WEEK);
+        assertNumEquals((150 + 95 + 101) / 3d, pivotPoint.getValue(2));
+
+        series.setMaximumBarCount(2);
+        assertNumEquals((120 + 100 + 101) / 3d, pivotPoint.getValue(2));
+
+        series.setMaximumBarCount(1);
+        assertTrue(pivotPoint.getValue(2).isNaN());
+    }
+
+    @Test
     public void shouldCalculateEachPeriodOnce() {
         BarSeries series = new MockBarSeriesBuilder().withName("PeriodReuse").build();
         for (int day = 1; day <= 3; day++) {
@@ -2317,7 +2365,7 @@ public class PivotPointIndicatorTest {
         // 2020-W01
         addSessionBar(series, LocalDate.of(2020, 1, 1), 12, 130, 100, 110);
         addSessionBar(series, LocalDate.of(2020, 1, 3), 12, 140, 105, 115);
-        // 2021-W01 directly after 2020-W01: the previous week 2020-W53 has no bars
+        // 2021-W01 directly after 2020-W01, which is the last week with bars
         addSessionBar(series, LocalDate.of(2021, 1, 4), 12, 150, 110, 120);
         addSessionBar(series, LocalDate.of(2021, 1, 8), 12, 160, 115, 125);
         // 2021-W02: its previous week holds only the two bars of 2021-W01
@@ -2329,8 +2377,9 @@ public class PivotPointIndicatorTest {
             assertNumEquals((120 + 90 + 105) / 3d, pivotPoint.getValue(i));
         }
         for (int i = 4; i <= 5; i++) {
-            assertTrue(pivotPoint.getValue(i).isNaN());
-            assertTrue(resistance1.getValue(i).isNaN());
+            assertEquals(List.of(3, 2), pivotPoint.getBarsOfPreviousPeriod(i));
+            assertNumEquals((140 + 100 + 115) / 3d, pivotPoint.getValue(i));
+            assertNumEquals(2 * (140 + 100 + 115) / 3d - 100, resistance1.getValue(i));
         }
         assertNumEquals((160 + 110 + 125) / 3d, pivotPoint.getValue(6));
         assertNumEquals(2 * (160 + 110 + 125) / 3d - 110, resistance1.getValue(6));
