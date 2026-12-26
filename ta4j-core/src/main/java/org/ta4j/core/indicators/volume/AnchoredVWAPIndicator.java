@@ -22,9 +22,9 @@ import org.ta4j.core.serialization.ComponentSerialization;
  * <p>
  * The indicator resets its VWAP window whenever an anchor condition evaluates
  * to {@code true}. Anchors typically correspond to notable events such as
- * earnings reports, major swing highs/lows or policy announcements.
- * A fixed anchor keeps its original index after eviction, but its VWAP uses
- * only the bars still retained by the series.
+ * earnings reports, major swing highs/lows or policy announcements. A fixed
+ * anchor keeps its original index after eviction, but its VWAP uses only the
+ * bars still retained by the series.
  *
  * @since 0.19
  */
@@ -104,7 +104,8 @@ public class AnchoredVWAPIndicator extends AbstractVWAPIndicator {
 
     @Override
     protected boolean requiresFullCacheInvalidationAfterHeadAdvance() {
-        // Every cached window starting at an evicted fixed anchor includes removed volume.
+        // Every cached window starting at an evicted fixed anchor includes removed
+        // volume.
         return anchorSignal == null;
     }
 
