@@ -306,6 +306,21 @@ public abstract class CachedIndicator<T> extends AbstractIndicator<T> {
             BarSeriesChangeSnapshot snapshot = series.getBarSeriesChangeSnapshot(sinceRevision);
             return new ObservedSeriesState(snapshot, LastBarState.capture(series, snapshot.endIndex()));
         }
+
+        private boolean unchangedThrough(int index, ObservedSeriesState current) {
+            if (lastBar == null || current.lastBar == null) {
+                return false;
+            }
+            if (sameSeriesState(snapshot, current.snapshot)) {
+                return lastBar.isSameAs(current.lastBar);
+            }
+            // An append past the requested window is harmless only if it kept
+            // the previous terminal bar and did not revise or prune history.
+            return snapshot.endIndex() >= index && current.snapshot.endIndex() > snapshot.endIndex()
+                    && snapshot.revision() == current.snapshot.revision()
+                    && snapshot.removedThroughIndex() == current.snapshot.removedThroughIndex()
+                    && snapshot.maximumBarCount() == current.snapshot.maximumBarCount() && lastBar.isIntact();
+        }
     }
 
     /**
@@ -1348,8 +1363,7 @@ public abstract class CachedIndicator<T> extends AbstractIndicator<T> {
                 BarSeries series = observedDependencySeries[i].series;
                 ObservedSeriesState prior = before[i];
                 ObservedSeriesState current = ObservedSeriesState.capture(series, prior.snapshot().revision());
-                if (!sameSeriesState(prior.snapshot(), current.snapshot()) || prior.lastBar() == null
-                        || !prior.lastBar().isSameAs(current.lastBar())) {
+                if (!prior.unchangedThrough(index, current)) {
                     return false;
                 }
             }

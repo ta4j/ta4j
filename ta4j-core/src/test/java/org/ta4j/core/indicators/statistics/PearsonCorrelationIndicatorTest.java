@@ -448,6 +448,28 @@ public class PearsonCorrelationIndicatorTest extends AbstractIndicatorTest<Indic
     }
 
     @Test
+    public void appendingBeyondTheHistoricalWindowKeepsItsResult() {
+        BarSeries first = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2, 3).build();
+        BarSeries second = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2, 3).build();
+        var source = new ClosePriceIndicator(second) {
+            @Override
+            public Num getValue(int index) {
+                if (index == 1 && second.getEndIndex() == 2) {
+                    second.barBuilder()
+                            .timePeriod(Duration.ofSeconds(1))
+                            .endTime(second.getLastBar().getEndTime().plusSeconds(1))
+                            .closePrice(4)
+                            .add();
+                }
+                return super.getValue(index);
+            }
+        };
+        var correlation = new PearsonCorrelationIndicator(new ClosePriceIndicator(first), source, 2);
+
+        assertNumEquals(numFactory.one(), correlation.getValue(1), 1e-12);
+    }
+
+    @Test
     public void clearBetweenTheDependencySnapshotAndLastBarReadIsTransient() {
         NumFactory decimals = DecimalNumFactory.getInstance();
         BarSeries first = new MockBarSeriesBuilder().withNumFactory(decimals).withData(1, 2).build();
