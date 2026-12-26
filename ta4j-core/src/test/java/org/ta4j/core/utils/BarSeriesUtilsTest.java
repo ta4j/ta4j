@@ -353,6 +353,54 @@ public class BarSeriesUtilsTest extends AbstractIndicatorTest<BarSeries, Num> {
     }
 
     @Test
+    void conversionPreservesRetainedBarIndexesAndCapacity() {
+        BarSeries source = new BaseBarSeriesBuilder().withName("rolling")
+                .withNumFactory(numFactory)
+                .withMaxBarCount(2)
+                .build();
+        for (int price = 1; price <= 3; price++) {
+            source.barBuilder()
+                    .timePeriod(Duration.ofSeconds(1))
+                    .endTime(Instant.ofEpochSecond(price))
+                    .openPrice(price - 1)
+                    .highPrice(price + 1)
+                    .lowPrice(price - 2)
+                    .closePrice(price)
+                    .volume(price * 2)
+                    .amount(price * 3)
+                    .trades(price)
+                    .add();
+        }
+        NumFactory target = numFactory instanceof DoubleNumFactory ? DecimalNumFactory.getInstance()
+                : DoubleNumFactory.getInstance();
+        BarSeries converted = BarSeriesUtils.convertBarSeries(source, target);
+
+        assertEquals("rolling", converted.getName());
+        assertEquals(1, converted.getBeginIndex());
+        assertEquals(2, converted.getEndIndex());
+        assertEquals(2, converted.getMaximumBarCount());
+        Bar first = converted.getBar(1);
+        assertEquals(Instant.ofEpochSecond(1), first.getBeginTime());
+        assertEquals(Instant.ofEpochSecond(2), first.getEndTime());
+        assertEquals(target.one(), first.getOpenPrice());
+        assertEquals(target.three(), first.getHighPrice());
+        assertEquals(target.zero(), first.getLowPrice());
+        assertEquals(target.two(), first.getClosePrice());
+        assertEquals(target.numOf(4), first.getVolume());
+        assertEquals(target.numOf(6), first.getAmount());
+        assertEquals(2, first.getTrades());
+        assertEquals(target.three(), converted.getBar(2).getClosePrice());
+
+        converted.barBuilder().timePeriod(Duration.ofSeconds(1)).endTime(Instant.ofEpochSecond(4)).closePrice(4).add();
+        assertEquals(2, converted.getBeginIndex());
+        assertEquals(3, converted.getEndIndex());
+        assertEquals(target.three(), converted.getBar(2).getClosePrice());
+        assertEquals(1, source.getBeginIndex());
+        assertEquals(2, source.getEndIndex());
+        assertEquals(numFactory.two(), source.getBar(1).getClosePrice());
+    }
+
+    @Test
     public void findOverlappingBarsTest() {
 
         final List<Bar> bars = new ArrayList<>();

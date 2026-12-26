@@ -15,6 +15,7 @@ import org.ta4j.core.aggregator.DurationBarAggregator;
 import org.ta4j.core.aggregator.BarAggregator;
 import org.ta4j.core.BaseBarSeries;
 import org.ta4j.core.BaseBarSeriesBuilder;
+import org.ta4j.core.bars.TimeBarBuilder;
 import org.ta4j.core.num.NumFactory;
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.num.Num;
@@ -129,27 +130,33 @@ public final class BarSeriesUtils {
     }
 
     /**
-     * Gets a new BarSeries cloned from the provided barSeries with bars converted
-     * by conversionFunction. The returned barSeries inherits {@code beginIndex},
-     * {@code endIndex} and {@code maximumBarCount} from the provided barSeries.
+     * Converts the retained bars to the target number type, preserving their
+     * absolute indexes, the series name and the maximum bar count.
      *
-     * @param barSeries  the BarSeries
-     * @param numFactory produces numbers used in converted barsŚeries; with this,
-     *                   we can convert a {@link Number} to a {@link Num Num
-     *                   implementation}
-     * @return new cloned BarSeries with bars converted by the Num function of num
+     * @param barSeries  the source series
+     * @param numFactory the target number factory
+     * @return a converted copy, or the original series if empty
      */
     public static BarSeries convertBarSeries(BarSeries barSeries, NumFactory numFactory) {
-        List<Bar> bars = barSeries.getBarData();
-        if (bars == null || bars.isEmpty())
+        record RetainedBars(List<Bar> bars, int beginIndex, int maximumBarCount) {
+        }
+        RetainedBars retained = barSeries.withReadLock(() -> {
+            List<Bar> bars = barSeries.getBarData();
+            if (bars == null || bars.isEmpty()) {
+                return null;
+            }
+            int beginIndex = barSeries.getBeginIndex();
+            int start = beginIndex - barSeries.getRemovedBarsCount();
+            return new RetainedBars(bars.subList(start, start + barSeries.getBarCount()), beginIndex,
+                    barSeries.getMaximumBarCount());
+        });
+        if (retained == null) {
             return barSeries;
-        var convertedBarSeries = new BaseBarSeriesBuilder().withName(barSeries.getName())
-                .withNumFactory(numFactory)
-                .build();
-        for (int i = barSeries.getBeginIndex(); i <= barSeries.getEndIndex(); i++) {
-            Bar bar = bars.get(i);
-            convertedBarSeries.barBuilder()
-                    .timePeriod(bar.getTimePeriod())
+        }
+
+        List<Bar> converted = new ArrayList<>(retained.bars().size());
+        for (Bar bar : retained.bars()) {
+            converted.add(new TimeBarBuilder(numFactory).timePeriod(bar.getTimePeriod())
                     .endTime(bar.getEndTime())
                     .openPrice(bar.getOpenPrice().getDelegate())
                     .highPrice(bar.getHighPrice().getDelegate())
@@ -158,14 +165,17 @@ public final class BarSeriesUtils {
                     .volume(bar.getVolume().getDelegate())
                     .amount(bar.getAmount().getDelegate())
                     .trades(bar.getTrades())
-                    .add();
+                    .build());
         }
 
-        if (barSeries.getMaximumBarCount() > 0) {
-            convertedBarSeries.setMaximumBarCount(barSeries.getMaximumBarCount());
+        BaseBarSeriesBuilder builder = new BaseBarSeriesBuilder().withName(barSeries.getName())
+                .withNumFactory(numFactory)
+                .withBeginIndex(retained.beginIndex())
+                .withBars(converted);
+        if (retained.maximumBarCount() > 0) {
+            builder.withMaxBarCount(retained.maximumBarCount());
         }
-
-        return convertedBarSeries;
+        return builder.build();
     }
 
     /**
