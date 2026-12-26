@@ -17,6 +17,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicIntegerFieldUpdater;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.function.IntConsumer;
 import java.util.function.IntFunction;
 import java.util.function.Supplier;
@@ -1310,6 +1311,44 @@ public abstract class CachedIndicator<T> extends AbstractIndicator<T> {
      */
     protected final boolean isCacheWriteLockedByCurrentThread() {
         return cache.isWriteLockedByCurrentThread();
+    }
+
+    /**
+     * Captures the backing series' terminal bar when it is being read, plus the
+     * state of all registered cross-series dependencies. A shared bar can change
+     * before its revision notification arrives. The caller still checks the backing
+     * series revision and retained range.
+     *
+     * @param index the last index read by the calculation
+     * @return a check for unchanged inputs, valid for this calculation only
+     * @since 0.31.2
+     */
+    protected final BooleanSupplier captureDependencyCheck(int index) {
+        BarSeries backing = getBarSeries();
+        boolean terminal = index >= 0 && index == backing.getEndIndex();
+        if (!terminal && observedDependencySeries.length == 0) {
+            return () -> true;
+        }
+        LastBarState last = terminal ? LastBarState.capture(backing, index) : null;
+        ObservedSeriesState[] before = new ObservedSeriesState[observedDependencySeries.length];
+        for (int i = 0; i < before.length; i++) {
+            before[i] = ObservedSeriesState.capture(observedDependencySeries[i].series, -1L);
+        }
+        return () -> {
+            if (terminal && (last == null || !last.isIntact())) {
+                return false;
+            }
+            for (int i = 0; i < before.length; i++) {
+                BarSeries series = observedDependencySeries[i].series;
+                ObservedSeriesState prior = before[i];
+                ObservedSeriesState current = ObservedSeriesState.capture(series, prior.snapshot().revision());
+                if (!sameSeriesState(prior.snapshot(), current.snapshot()) || prior.lastBar() == null
+                        || !prior.lastBar().isSameAs(current.lastBar())) {
+                    return false;
+                }
+            }
+            return true;
+        };
     }
 
     private static boolean sameSeriesState(BarSeriesChangeSnapshot left, BarSeriesChangeSnapshot right) {

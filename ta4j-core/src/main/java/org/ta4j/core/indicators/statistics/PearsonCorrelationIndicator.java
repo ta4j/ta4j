@@ -7,6 +7,7 @@ import static org.ta4j.core.num.NaN.NaN;
 
 import java.math.RoundingMode;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BooleanSupplier;
 import java.util.function.IntFunction;
 
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
@@ -85,7 +86,7 @@ public class PearsonCorrelationIndicator extends RecursiveCachedIndicator<Num> {
         BarSeries second = indicator2.getBarSeries();
         boolean sameSeries = IndicatorUtils.isSameSeries(first, second);
         long firstRevision = first.getBarHistoryRevision();
-        long secondRevision = sameSeries ? firstRevision : second.getBarHistoryRevision();
+        BooleanSupplier dependenciesIntact = captureDependencyCheck(index);
         int beginIndex = Math.max(0, first.getBeginIndex());
         int start = Math.max(beginIndex, index - barCount + 1);
         if (!sameSeries && !CorrelationWindowSupport.windowIsAvailable(second, start, index)) {
@@ -95,8 +96,8 @@ public class PearsonCorrelationIndicator extends RecursiveCachedIndicator<Num> {
         Num result = calculateWindow(index, beginIndex, start, sameSeries);
         // A correction between passes invalidates the returned value as well as
         // the cache entry. Eviction can advance the head without a revision bump.
-        if (first.getBarHistoryRevision() != firstRevision || first.getBeginIndex() > start || (!sameSeries
-                && (second.getBarHistoryRevision() != secondRevision || second.getBeginIndex() > start))) {
+        if (first.getBarHistoryRevision() != firstRevision || first.getBeginIndex() > start
+                || !dependenciesIntact.getAsBoolean()) {
             markResultTransient();
             return NaN;
         }
@@ -104,12 +105,12 @@ public class PearsonCorrelationIndicator extends RecursiveCachedIndicator<Num> {
     }
 
     @SuppressFBWarnings(value = "AT_STALE_THREAD_WRITE_OF_PRIMITIVE", justification = "Rolling aggregate state is read and written only while holding rollingLock.")
-    private Num calculateWindow(int index, int beginIndex, int start, boolean sameSeries) {
+    private Num calculateWindow(int index, int beginIndex, int start, boolean singleSeries) {
         NumFactory numFactory = getBarSeries().numFactory();
         // Evicted windows normalize by retained observations. Warm-up keeps the
         // historical barCount normalization.
         int normalizationCount = beginIndex > 0 ? index - start + 1 : barCount;
-        boolean supported = barCount > 1 && sameSeries && (!(numFactory.zero() instanceof DecimalNum decimal)
+        boolean supported = barCount > 1 && singleSeries && (!(numFactory.zero() instanceof DecimalNum decimal)
                 || decimal.getMathContext().getPrecision() >= 16);
         var snapshot = supported ? synchronizeCacheWithSeries(getBarSeries()) : null;
         boolean terminal = snapshot != null && index == snapshot.endIndex();

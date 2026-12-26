@@ -233,8 +233,12 @@ final class CorrelationWindowSupport {
         // catastrophically for near-constant windows, where the variance is
         // tiny relative to the squared deltas (DecimalNum's 16-digit context
         // would round it to exactly zero).
-        return centeredPearson(numFactory, scaledDeltas(firstValues, firstScale),
-                scaledDeltas(secondValues, secondScale), sampleCount);
+        try {
+            return centeredPearson(numFactory, scaledDeltas(firstValues, firstScale),
+                    scaledDeltas(secondValues, secondScale), sampleCount);
+        } catch (ArithmeticException unrepresentable) {
+            return NaN.NaN;
+        }
     }
 
     private static IntFunction<Num> scaledDeltas(Num[] values, Num scale) {

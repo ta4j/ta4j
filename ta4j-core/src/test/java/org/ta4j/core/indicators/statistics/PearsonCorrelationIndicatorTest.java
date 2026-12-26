@@ -10,11 +10,13 @@ import java.math.MathContext;
 import java.math.RoundingMode;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.BaseBarSeries;
+import org.ta4j.core.ConcurrentBarSeries;
 import org.ta4j.core.ConcurrentBarSeriesBuilder;
 import org.ta4j.core.Indicator;
 import org.ta4j.core.TraceTestLogger;
@@ -357,6 +359,13 @@ public class PearsonCorrelationIndicatorTest extends AbstractIndicatorTest<Indic
 
     @Test
     public void changingAnInputDuringRecoveryMakesTheResultTransient() {
+        assertTransientUpdate(false, false, false);
+        assertTransientUpdate(true, false, false);
+        assertTransientUpdate(true, true, false);
+        assertTransientUpdate(true, false, true);
+    }
+
+    private void assertTransientUpdate(boolean deferPublication, boolean swapInputs, boolean sameSeries) {
         BarSeries first = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2).build();
         BarSeries second = new ConcurrentBarSeriesBuilder().withNumFactory(numFactory).build();
         for (int value = 1; value <= 2; value++) {
@@ -370,23 +379,69 @@ public class PearsonCorrelationIndicatorTest extends AbstractIndicatorTest<Indic
                     .volume(1)
                     .add();
         }
-        var x = new FixedIndicator<>(first, numOf(1e-80), numOf(1e-80 * (1 + 5e-8)));
+        ConcurrentBarSeries writer = new ConcurrentBarSeriesBuilder().withNumFactory(numFactory).build();
+        writer.addBar(second.getLastBar());
+        var x = new FixedIndicator<>(sameSeries ? second : first, numOf(1e-80), numOf(1e-80 * (1 + 5e-8)));
         var y = new ClosePriceIndicator(second) {
             private int lastBarReads;
 
             @Override
             public Num getValue(int index) {
                 Num close = super.getValue(index);
-                if (index == 1 && ++lastBarReads == 3) {
-                    second.addPrice(numFactory.three());
+                // Change the close between the two centered passes. A same-series
+                // read also tries the rolling update before falling back.
+                if (index == 1 && ++lastBarReads == (sameSeries ? 4 : 3)) {
+                    if (deferPublication) {
+                        writer.addPrice(numFactory.three());
+                    } else {
+                        second.addPrice(numFactory.three());
+                    }
                 }
                 return close;
             }
         };
-        var correlation = new PearsonCorrelationIndicator(x, y, 2);
+        PearsonCorrelationIndicator correlation = swapInputs ? new PearsonCorrelationIndicator(y, x, 2)
+                : new PearsonCorrelationIndicator(x, y, 2);
 
-        assertTrue(correlation.getValue(1).isNaN());
+        if (deferPublication) {
+            // The writer notifies the other series only after releasing its lease.
+            writer.withWriteLock(() -> assertTrue(correlation.getValue(1).isNaN()));
+        } else {
+            assertTrue(correlation.getValue(1).isNaN());
+        }
         assertNumEquals(numFactory.one(), correlation.getValue(1), 1e-12);
+    }
+
+    @Test
+    public void detectsChangesToAnIndirectSeriesInBothScanPaths() {
+        for (boolean recovery : new boolean[] { false, true }) {
+            BarSeries first = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2).build();
+            BarSeries other = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2).build();
+            var source = new ClosePriceIndicator(other);
+            var dependent = new ClosePriceIndicator(first) {
+                private int lastBarReads;
+
+                @Override
+                public List<Indicator<?>> getDependencies() {
+                    return List.of(source);
+                }
+
+                @Override
+                public Num getValue(int index) {
+                    Num value = source.getValue(index);
+                    if (index == 1 && ++lastBarReads == (recovery ? 3 : 1)) {
+                        other.addPrice(numFactory.three());
+                    }
+                    return value;
+                }
+            };
+            Num high = recovery ? numOf(1 + 5e-8) : numFactory.two();
+            var values = new FixedIndicator<>(first, numFactory.one(), high);
+            var coefficient = new PearsonCorrelationIndicator(values, dependent, 2);
+
+            assertTrue(coefficient.getValue(1).isNaN());
+            assertNumEquals(numFactory.one(), coefficient.getValue(1), 1e-12);
+        }
     }
 
     @Test
