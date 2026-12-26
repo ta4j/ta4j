@@ -70,11 +70,13 @@ public class AnchoredVWAPIndicatorTest extends AbstractIndicatorTest<Indicator<N
     public void fixedAnchorSurvivesEvictionWhileTheWindowUsesRetainedBars() {
         var anchored = new AnchoredVWAPIndicator(series, 2);
         assertThat(anchored.getAnchorIndex(2)).isEqualTo(2);
+        assertNumEquals((12 * 150 + 13 * 300 + 14 * 250) / 700d, anchored.getValue(4));
 
         series.setMaximumBarCount(2);
 
         assertThat(anchored.getAnchorIndex(4)).isEqualTo(2);
         assertThat(anchored.getWindowStartIndex(4)).isEqualTo(3);
+        assertNumEquals(13, anchored.getValue(3));
         assertNumEquals((13 * 300 + 14 * 250) / 550d, anchored.getValue(4));
     }
 
