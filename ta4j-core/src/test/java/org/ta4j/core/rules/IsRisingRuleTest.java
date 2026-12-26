@@ -59,6 +59,23 @@ public class IsRisingRuleTest {
     }
 
     @Test
+    public void strictRisingRequiresAllHundredComparisons() {
+        double[] prices = new double[102];
+        for (int i = 0; i <= 100; i++) {
+            prices[i] = i;
+        }
+        prices[101] = prices[100];
+        ClosePriceIndicator close = new ClosePriceIndicator(new MockBarSeriesBuilder().withData(prices).build());
+        IsRisingRule strict = new IsRisingRule(close, 100);
+
+        assertFalse(strict.isSatisfied(99));
+        assertTrue(strict.isSatisfied(100));
+        assertFalse(strict.isSatisfied(101));
+        assertFalse(new IsRisingRule(close, 100, 1.0).isSatisfied(101));
+        assertTrue(new IsRisingRule(close, 100, 0.99).isSatisfied(101));
+    }
+
+    @Test
     public void doesNotAnchorLookbackBeforeSeriesBeginIndex() {
         BarSeries trimmedSeries = new MockBarSeriesBuilder().withData(9, 8, 7, 6, 0, 1, 2, 3, 4, 5).build();
         trimmedSeries.setMaximumBarCount(5);
