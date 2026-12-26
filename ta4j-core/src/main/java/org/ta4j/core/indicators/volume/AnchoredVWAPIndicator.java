@@ -129,6 +129,9 @@ public class AnchoredVWAPIndicator extends AbstractVWAPIndicator {
      * Resolves anchor index.
      */
     private int resolveAnchorIndex(int index) {
+        if (anchorSignal == null) {
+            return baseAnchorIndex;
+        }
         synchronized (anchorIndexCache) {
             int offset = index - baseIndex;
             if (offset < 0) {
@@ -163,13 +166,11 @@ public class AnchoredVWAPIndicator extends AbstractVWAPIndicator {
         int lastAnchor = currentSize == 0 ? baseAnchorIndex : anchorIndexCache.get(currentSize - 1);
         for (int i = currentSize; i <= offset; i++) {
             int seriesIndex = baseIndex + i;
-            Boolean signal = null;
-            if (anchorSignal != null) {
-                try {
-                    signal = readNonTransient(anchorSignal::getValue, seriesIndex);
-                } catch (TransientValueException transientRead) {
-                    return false;
-                }
+            Boolean signal;
+            try {
+                signal = readNonTransient(anchorSignal::getValue, seriesIndex);
+            } catch (TransientValueException transientRead) {
+                return false;
             }
             int anchor = nextAnchor(lastAnchor, seriesIndex, signal);
             anchorIndexCache.add(anchor);
