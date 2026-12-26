@@ -23,7 +23,7 @@ import org.ta4j.core.num.NumFactory;
  * the state and numeric precision permit; other requests scan the window. When
  * the product of two finite positive variance terms overflows or underflows in
  * double precision, the denominator uses their separate roots. A constant input
- * in a full window or an unrepresentable denominator yields NaN.
+ * in a full window or unrepresentable arithmetic yields NaN.
  *
  * @see <a href=
  *      "http://www.statisticshowto.com/probability-and-statistics/correlation-coefficient-formula/">
@@ -140,13 +140,17 @@ public class PearsonCorrelationIndicator extends RecursiveCachedIndicator<Num> {
                 constantX = constantX && x.isEqual(firstX);
                 constantY = constantY && y.isEqual(firstY);
             }
-            Sx = Sx.plus(x);
-            Sy = Sy.plus(y);
-            Sxy = Sxy.plus(x.multipliedBy(y));
-            Sxx = Sxx.plus(x.multipliedBy(x));
-            Syy = Syy.plus(y.multipliedBy(y));
-            if (exactIntegerMagnitude != null) {
-                exactIntegerMagnitude = extendExactIntegerMagnitude(exactIntegerMagnitude, x, y);
+            try {
+                Sx = Sx.plus(x);
+                Sy = Sy.plus(y);
+                Sxy = Sxy.plus(x.multipliedBy(y));
+                Sxx = Sxx.plus(x.multipliedBy(x));
+                Syy = Syy.plus(y.multipliedBy(y));
+                if (exactIntegerMagnitude != null) {
+                    exactIntegerMagnitude = extendExactIntegerMagnitude(exactIntegerMagnitude, x, y);
+                }
+            } catch (ArithmeticException unrepresentable) {
+                return NaN;
             }
         }
         if (snapshot != null && !terminal && snapshot.revision() >= 0 && Num.isFinite(Sx) && Num.isFinite(Sy)
@@ -176,19 +180,15 @@ public class PearsonCorrelationIndicator extends RecursiveCachedIndicator<Num> {
             Num xVariance = n.multipliedBy(Sxx).minus(Sx.multipliedBy(Sx));
             Num yVariance = n.multipliedBy(Syy).minus(Sy.multipliedBy(Sy));
             Num covariance = n.multipliedBy(Sxy).minus(Sx.multipliedBy(Sy));
-            return correlation(covariance, xVariance, yVariance);
+            if (!Num.isFinite(covariance) || !Num.isFinite(xVariance) || !Num.isFinite(yVariance)
+                    || !xVariance.isPositive() || !yVariance.isPositive()) {
+                return NaN;
+            }
+            Num result = covariance.dividedBy(CorrelationWindowSupport.denominator(xVariance, yVariance));
+            return Num.isFinite(result) ? result : NaN;
         } catch (ArithmeticException unrepresentable) {
             return NaN;
         }
-    }
-
-    private static Num correlation(Num covariance, Num xVariance, Num yVariance) {
-        if (!Num.isFinite(covariance) || !Num.isFinite(xVariance) || !Num.isFinite(yVariance) || !xVariance.isPositive()
-                || !yVariance.isPositive()) {
-            return NaN;
-        }
-        Num result = covariance.dividedBy(CorrelationWindowSupport.denominator(xVariance, yVariance));
-        return Num.isFinite(result) ? result : NaN;
     }
 
     private Num advance(int expected, int previousStart, long expectedRevision, long revision, int earliestChange,
@@ -269,7 +269,13 @@ public class PearsonCorrelationIndicator extends RecursiveCachedIndicator<Num> {
                     || covariance.abs().isLessThanOrEqual(xyTerm.abs().dividedBy(threshold))) {
                 return null;
             }
-            Num result = correlation(covariance, xVariance, yVariance);
+            Num product = xVariance.multipliedBy(yVariance);
+            // Rescan before taking separate roots so removal errors cannot mask a constant
+            // window.
+            if (!CorrelationWindowSupport.hasUsableVarianceProduct(product)) {
+                return null;
+            }
+            Num result = xVariance.isPositive() && yVariance.isPositive() ? covariance.dividedBy(product.sqrt()) : NaN;
             if (!terminal) {
                 rollingX = sx;
                 rollingY = sy;

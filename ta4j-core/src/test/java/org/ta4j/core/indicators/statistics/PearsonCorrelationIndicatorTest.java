@@ -101,13 +101,36 @@ public class PearsonCorrelationIndicatorTest extends AbstractIndicatorTest<Indic
     }
 
     @Test
-    public void anInexactDenominatorIsUndefinedWhenRoundingIsForbidden() {
+    public void inexactArithmeticIsUndefinedWhenRoundingIsForbidden() {
         NumFactory strict = DecimalNumFactory.getInstance(new MathContext(10, RoundingMode.UNNECESSARY));
         BarSeries series = new MockBarSeriesBuilder().withNumFactory(strict).withData(1, 2, 3).build();
         var x = new FixedIndicator<>(series, strict.zero(), strict.one(), strict.two());
         var y = new FixedIndicator<>(series, strict.zero(), strict.one(), strict.one());
 
         assertTrue(new PearsonCorrelationIndicator(x, y, 3).getValue(2).isNaN());
+
+        Num large = strict.numOf(123456);
+        var constant = new FixedIndicator<>(series, large, large, large);
+        assertTrue(new PearsonCorrelationIndicator(constant, constant, 3).getValue(2).isNaN());
+    }
+
+    @Test
+    public void expiringALargeValueDoesNotAmplifyRoundingInTinyWindows() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2, 3).build();
+        double scale = 1e-100;
+        Num large = numOf(10000 * scale);
+        Num low = numOf(scale);
+        Num high = numOf(3 * scale);
+        var flat = new FixedIndicator<>(series, large, low, low);
+        var constant = new PearsonCorrelationIndicator(flat, flat, 2);
+        assertNumEquals(numFactory.one(), constant.getValue(1), 1e-12);
+        assertTrue(constant.getValue(2).isNaN());
+
+        var x = new FixedIndicator<>(series, large, low, high);
+        var y = new FixedIndicator<>(series, large, high, low);
+        var reversed = new PearsonCorrelationIndicator(x, y, 2);
+        assertNumEquals(numFactory.one(), reversed.getValue(1), 1e-12);
+        assertNumEquals(numFactory.minusOne(), reversed.getValue(2), 1e-12);
     }
 
     @Test
