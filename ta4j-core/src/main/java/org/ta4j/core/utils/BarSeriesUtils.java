@@ -15,7 +15,7 @@ import org.ta4j.core.aggregator.DurationBarAggregator;
 import org.ta4j.core.aggregator.BarAggregator;
 import org.ta4j.core.BaseBarSeries;
 import org.ta4j.core.BaseBarSeriesBuilder;
-import org.ta4j.core.bars.TimeBarBuilder;
+import org.ta4j.core.BaseBar;
 import org.ta4j.core.num.NumFactory;
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.num.Num;
@@ -131,51 +131,64 @@ public final class BarSeriesUtils {
 
     /**
      * Converts the retained bars to the target number type, preserving their
-     * absolute indexes, the series name and the maximum bar count.
+     * absolute indexes, the series name and the maximum bar count. Bar values are
+     * captured in one read scope before numeric conversion. Missing numeric fields
+     * remain null.
      *
      * @param barSeries  the source series
      * @param numFactory the target number factory
      * @return a converted copy, or the original series if empty
+     * @throws IllegalArgumentException if retained bar end times are not strictly
+     *                                  increasing
      */
     public static BarSeries convertBarSeries(BarSeries barSeries, NumFactory numFactory) {
-        record RetainedBars(List<Bar> bars, int beginIndex, int maximumBarCount) {
+        record BarSnapshot(Duration timePeriod, Instant endTime, Num open, Num high, Num low, Num close, Num volume,
+                Num amount, long trades) {
+            Bar convert(NumFactory factory) {
+                return new BaseBar(timePeriod, null, endTime, convertValue(open, factory), convertValue(high, factory),
+                        convertValue(low, factory), convertValue(close, factory), convertValue(volume, factory),
+                        convertValue(amount, factory), trades);
+            }
+        }
+        record RetainedBars(List<BarSnapshot> bars, int beginIndex, int maximumBarCount) {
         }
         RetainedBars retained = barSeries.withReadLock(() -> {
-            List<Bar> bars = barSeries.getBarData();
-            if (bars == null || bars.isEmpty()) {
+            int count = barSeries.getBarCount();
+            if (count == 0) {
                 return null;
             }
             int beginIndex = barSeries.getBeginIndex();
-            int start = beginIndex - barSeries.getRemovedBarsCount();
-            return new RetainedBars(bars.subList(start, start + barSeries.getBarCount()), beginIndex,
-                    barSeries.getMaximumBarCount());
+            List<BarSnapshot> snapshots = new ArrayList<>(count);
+            for (int offset = 0; offset < count; offset++) {
+                Bar bar = barSeries.getBar(beginIndex + offset);
+                snapshots.add(new BarSnapshot(bar.getTimePeriod(), bar.getEndTime(), bar.getOpenPrice(),
+                        bar.getHighPrice(), bar.getLowPrice(), bar.getClosePrice(), bar.getVolume(), bar.getAmount(),
+                        bar.getTrades()));
+            }
+            return new RetainedBars(snapshots, beginIndex, barSeries.getMaximumBarCount());
         });
         if (retained == null) {
             return barSeries;
         }
 
-        List<Bar> converted = new ArrayList<>(retained.bars().size());
-        for (Bar bar : retained.bars()) {
-            converted.add(new TimeBarBuilder(numFactory).timePeriod(bar.getTimePeriod())
-                    .endTime(bar.getEndTime())
-                    .openPrice(bar.getOpenPrice().getDelegate())
-                    .highPrice(bar.getHighPrice().getDelegate())
-                    .lowPrice(bar.getLowPrice().getDelegate())
-                    .closePrice(bar.getClosePrice().getDelegate())
-                    .volume(bar.getVolume().getDelegate())
-                    .amount(bar.getAmount().getDelegate())
-                    .trades(bar.getTrades())
-                    .build());
-        }
-
+        // Seed the absolute index with the first bar, then let addBar enforce time
+        // order.
         BaseBarSeriesBuilder builder = new BaseBarSeriesBuilder().withName(barSeries.getName())
                 .withNumFactory(numFactory)
                 .withBeginIndex(retained.beginIndex())
-                .withBars(converted);
+                .withBars(List.of(retained.bars().getFirst().convert(numFactory)));
         if (retained.maximumBarCount() > 0) {
             builder.withMaxBarCount(retained.maximumBarCount());
         }
-        return builder.build();
+        BaseBarSeries converted = builder.build();
+        for (int offset = 1; offset < retained.bars().size(); offset++) {
+            converted.addBar(retained.bars().get(offset).convert(numFactory));
+        }
+        return converted;
+    }
+
+    private static Num convertValue(Num value, NumFactory factory) {
+        return value == null || value.isNaN() ? value : factory.numOf(value.getDelegate());
     }
 
     /**

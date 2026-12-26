@@ -5,6 +5,7 @@ package org.ta4j.core.utils;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.lang.reflect.Proxy;
@@ -17,7 +18,9 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.ta4j.core.Bar;
 import org.ta4j.core.BarSeries;
+import org.ta4j.core.BaseBarSeries;
 import org.ta4j.core.BaseBarSeriesBuilder;
+import org.ta4j.core.ConcurrentBarSeriesBuilder;
 import org.ta4j.core.indicators.AbstractIndicatorTest;
 import org.ta4j.core.mocks.MockBarBuilder;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
@@ -350,6 +353,67 @@ public class BarSeriesUtilsTest extends AbstractIndicatorTest<BarSeries, Num> {
         assertEquals(DecimalNum.class, decimalBarSeries.getFirstBar().getClosePrice().getClass());
         assertEquals(DoubleNum.class, decimalToDoubleSeries.getFirstBar().getClosePrice().getClass());
         assertEquals(DecimalNum.class, doubleToDecimalSeries.getFirstBar().getClosePrice().getClass());
+    }
+
+    @Test
+    void conversionCapturesValuesBeforeTheReadLockIsReleased() {
+        BarSeries source = new ConcurrentBarSeriesBuilder().withNumFactory(numFactory).withMaxBarCount(1).build();
+        for (int price = 1; price <= 2; price++) {
+            source.barBuilder()
+                    .timePeriod(Duration.ofSeconds(1))
+                    .endTime(Instant.ofEpochSecond(price))
+                    .openPrice(price)
+                    .highPrice(price)
+                    .lowPrice(price)
+                    .closePrice(price)
+                    .volume(1)
+                    .amount(price)
+                    .trades(1)
+                    .add();
+        }
+        BarSeries live = (BarSeries) Proxy.newProxyInstance(BarSeries.class.getClassLoader(),
+                new Class<?>[] { BarSeries.class }, (proxy, method, args) -> {
+                    Object result = method.invoke(source, args);
+                    if ("withReadLock".equals(method.getName())) {
+                        source.addTrade(1, 3);
+                    }
+                    return result;
+                });
+
+        Bar copy = BarSeriesUtils.convertBarSeries(live, numFactory).getBar(1);
+        assertEquals(numFactory.three(), source.getLastBar().getClosePrice());
+        assertEquals(numFactory.two(), copy.getHighPrice());
+        assertEquals(numFactory.two(), copy.getClosePrice());
+        assertEquals(numFactory.one(), copy.getVolume());
+        assertEquals(numFactory.two(), copy.getAmount());
+        assertEquals(1, copy.getTrades());
+    }
+
+    @Test
+    void conversionPreservesMissingFields() {
+        BarSeries source = new BaseBarSeriesBuilder().withNumFactory(numFactory).build();
+        source.barBuilder().timePeriod(Duration.ofSeconds(1)).endTime(Instant.EPOCH).closePrice(2).add();
+
+        Bar copy = BarSeriesUtils.convertBarSeries(source, numFactory).getBar(0);
+        assertEquals(numFactory.two(), copy.getClosePrice());
+        assertNull(copy.getOpenPrice());
+        assertNull(copy.getHighPrice());
+        assertNull(copy.getLowPrice());
+        assertNull(copy.getVolume());
+        assertNull(copy.getAmount());
+    }
+
+    @Test
+    void conversionRejectsDuplicateOrDecreasingEndTimes() {
+        BaseBarSeries source = new BaseBarSeriesBuilder().withNumFactory(numFactory).build();
+        source.barBuilder().timePeriod(Duration.ofSeconds(1)).endTime(Instant.EPOCH).closePrice(1).add();
+        source.barBuilder().timePeriod(Duration.ofSeconds(1)).endTime(Instant.EPOCH.plusSeconds(1)).closePrice(2).add();
+
+        for (Instant end : List.of(Instant.EPOCH, Instant.EPOCH.minusSeconds(1))) {
+            source.replaceBar(1,
+                    source.barBuilder().timePeriod(Duration.ofSeconds(1)).endTime(end).closePrice(2).build());
+            assertThrows(IllegalArgumentException.class, () -> BarSeriesUtils.convertBarSeries(source, numFactory));
+        }
     }
 
     @Test
