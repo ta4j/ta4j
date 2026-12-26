@@ -22,7 +22,8 @@ import org.ta4j.core.num.NumFactory;
  * Sequential requests reuse rolling sums when both inputs share a series and
  * the state and numeric precision permit; other requests scan the window. When
  * the product of two finite positive variance terms overflows or underflows in
- * double precision, the denominator uses their separate roots.
+ * double precision, the denominator uses their separate roots. A constant input
+ * in a full window or an unrepresentable denominator yields NaN.
  *
  * @see <a href=
  *      "http://www.statisticshowto.com/probability-and-statistics/correlation-coefficient-formula/">
@@ -120,6 +121,10 @@ public class PearsonCorrelationIndicator extends RecursiveCachedIndicator<Num> {
         Num Sxx = zero;
         Num Syy = zero;
         Num Sxy = zero;
+        Num firstX = null;
+        Num firstY = null;
+        boolean constantX = true;
+        boolean constantY = true;
         Num exactIntegerMagnitude = snapshot != null && !terminal && snapshot.revision() >= 0
                 && (zero instanceof DoubleNum || zero instanceof DecimalNum) ? zero : null;
 
@@ -128,6 +133,13 @@ public class PearsonCorrelationIndicator extends RecursiveCachedIndicator<Num> {
             Num x = indicator1.getValue(i);
             Num y = indicator2.getValue(i);
 
+            if (i == start) {
+                firstX = x;
+                firstY = y;
+            } else {
+                constantX = constantX && x.isEqual(firstX);
+                constantY = constantY && y.isEqual(firstY);
+            }
             Sx = Sx.plus(x);
             Sy = Sy.plus(y);
             Sxy = Sxy.plus(x.multipliedBy(y));
@@ -155,10 +167,19 @@ public class PearsonCorrelationIndicator extends RecursiveCachedIndicator<Num> {
             }
         }
 
-        Num xVariance = n.multipliedBy(Sxx).minus(Sx.multipliedBy(Sx));
-        Num yVariance = n.multipliedBy(Syy).minus(Sy.multipliedBy(Sy));
-        Num covariance = n.multipliedBy(Sxy).minus(Sx.multipliedBy(Sy));
-        return correlation(covariance, xVariance, yVariance);
+        // Cancellation can leave a positive variance for constant data. Warm-up still
+        // includes implicit zeros.
+        if (normalizationCount == index - start + 1 && (constantX || constantY)) {
+            return NaN;
+        }
+        try {
+            Num xVariance = n.multipliedBy(Sxx).minus(Sx.multipliedBy(Sx));
+            Num yVariance = n.multipliedBy(Syy).minus(Sy.multipliedBy(Sy));
+            Num covariance = n.multipliedBy(Sxy).minus(Sx.multipliedBy(Sy));
+            return correlation(covariance, xVariance, yVariance);
+        } catch (ArithmeticException unrepresentable) {
+            return NaN;
+        }
     }
 
     private static Num correlation(Num covariance, Num xVariance, Num yVariance) {

@@ -6,6 +6,8 @@ package org.ta4j.core.indicators.statistics;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.ta4j.core.TestUtils.assertNumEquals;
 
+import java.math.MathContext;
+import java.math.RoundingMode;
 import java.time.Instant;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -20,6 +22,7 @@ import org.ta4j.core.indicators.helpers.FixedIndicator;
 import org.ta4j.core.indicators.helpers.VolumeIndicator;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
 import org.ta4j.core.mocks.MockIndicator;
+import org.ta4j.core.num.DecimalNumFactory;
 import org.ta4j.core.num.Num;
 import org.ta4j.core.num.NumFactory;
 
@@ -86,6 +89,25 @@ public class PearsonCorrelationIndicatorTest extends AbstractIndicatorTest<Indic
         assertNumEquals(0.1713, coef.getValue(17));
         assertNumEquals(0.9841, coef.getValue(18));
         assertNumEquals(0.9799, coef.getValue(19));
+    }
+
+    @Test
+    public void aConstantWindowIsUndefinedEvenWhenTheVarianceRoundsUp() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2, 3).build();
+        Num value = numOf(3e-100);
+        var constant = new MockIndicator(series, 0, value, value, value);
+
+        assertTrue(new PearsonCorrelationIndicator(constant, constant, 3).getValue(2).isNaN());
+    }
+
+    @Test
+    public void anInexactDenominatorIsUndefinedWhenRoundingIsForbidden() {
+        NumFactory strict = DecimalNumFactory.getInstance(new MathContext(10, RoundingMode.UNNECESSARY));
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(strict).withData(1, 2, 3).build();
+        var x = new FixedIndicator<>(series, strict.zero(), strict.one(), strict.two());
+        var y = new FixedIndicator<>(series, strict.zero(), strict.one(), strict.one());
+
+        assertTrue(new PearsonCorrelationIndicator(x, y, 3).getValue(2).isNaN());
     }
 
     @Test
