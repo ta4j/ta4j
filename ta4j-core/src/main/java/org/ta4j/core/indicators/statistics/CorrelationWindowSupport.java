@@ -108,6 +108,9 @@ final class CorrelationWindowSupport {
     }
 
     static NumericWindow pairedWindow(Indicator<Num> first, Indicator<Num> second, int index, int barCount) {
+        if (barCount > MAX_BAR_COUNT) {
+            return null;
+        }
         int startIndex = index - barCount + 1;
         if (!windowIsAvailable(first.getBarSeries(), startIndex, index)
                 || !windowIsAvailable(second.getBarSeries(), startIndex, index)) {
@@ -187,17 +190,6 @@ final class CorrelationWindowSupport {
         // Subnormal doubles keep too few bits for an accurate root.
         return Num.isFinite(product)
                 && (!(product instanceof DoubleNum) || Math.abs(product.doubleValue()) >= Double.MIN_NORMAL);
-    }
-
-    static Num denominator(Num var1, Num var2) {
-        Num product = var1.multipliedBy(var2);
-        if (hasUsableVarianceProduct(product)) {
-            return product.sqrt();
-        }
-        if (Num.isFinite(var1) && Num.isFinite(var2) && var1.isPositive() && var2.isPositive()) {
-            return var1.sqrt().multipliedBy(var2.sqrt());
-        }
-        return product.sqrt();
     }
 
     static Num pearson(NumFactory numFactory, NumericWindow window) {

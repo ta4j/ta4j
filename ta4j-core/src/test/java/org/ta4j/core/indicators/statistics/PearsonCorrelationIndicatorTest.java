@@ -115,6 +115,49 @@ public class PearsonCorrelationIndicatorTest extends AbstractIndicatorTest<Indic
     }
 
     @Test
+    public void aSpikeLeavingAConstantWindowDoesNotLeaveResidualVariance() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2, 3).build();
+        var values = new FixedIndicator<>(series, numOf(37000), numOf(3.7), numOf(3.7));
+        var correlation = new PearsonCorrelationIndicator(values, values, 2);
+
+        assertNumEquals(numFactory.one(), correlation.getValue(1), 1e-12);
+        assertTrue(correlation.getValue(2).isNaN());
+    }
+
+    @Test
+    public void spikeRoundingCannotLeakIntoLaterWindows() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2, 3, 4, 5).build();
+        var values = new FixedIndicator<>(series, numOf(100000), numOf(10), numOf(3.7), numOf(3.7), numOf(3.7));
+        var correlation = new PearsonCorrelationIndicator(values, values, 3);
+
+        assertNumEquals(numFactory.one(), correlation.getValue(2), 1e-12);
+        assertNumEquals(numFactory.one(), correlation.getValue(3), 1e-12);
+        assertTrue(correlation.getValue(4).isNaN());
+    }
+
+    @Test
+    public void exactDecimalProductsDoNotRequireRescaling() {
+        for (MathContext context : new MathContext[] { MathContext.UNLIMITED,
+                new MathContext(16, RoundingMode.UNNECESSARY) }) {
+            NumFactory exact = DecimalNumFactory.getInstance(context);
+            BarSeries series = new MockBarSeriesBuilder().withNumFactory(exact).withData(1, 2).build();
+            var values = new FixedIndicator<>(series, exact.numOf(100000), exact.numOf(100001));
+            assertNumEquals(exact.one(), new PearsonCorrelationIndicator(values, values, 2).getValue(1));
+        }
+    }
+
+    @Test
+    public void closelySpacedValuesRemainCorrelatedWhenTheVarianceProductUnderflows() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2).build();
+        BarSeries other = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2).build();
+        double scale = 1e-80;
+        var x = new FixedIndicator<>(series, numOf(scale), numOf(scale * (1 + 5e-8)));
+        var y = new FixedIndicator<>(other, numOf(scale), numOf(scale * (1 + 2.5e-8)));
+
+        assertNumEquals(numFactory.one(), new PearsonCorrelationIndicator(x, y, 2).getValue(1), 1e-12);
+    }
+
+    @Test
     public void expiringALargeValueDoesNotAmplifyRoundingInTinyWindows() {
         BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2, 3).build();
         double scale = 1e-100;

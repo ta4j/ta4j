@@ -102,11 +102,21 @@ public class CorrelationCoefficientIndicator extends CachedIndicator<Num> {
                             .dividedBy(numFactory.numOf(numberOfObservations - 1));
                 }
             }
-            return cov.dividedBy(
-                    CorrelationWindowSupport.denominator(variance1.getValue(index), variance2.getValue(index)));
+            return cov.dividedBy(denominator(variance1.getValue(index), variance2.getValue(index)));
         } catch (ArithmeticException nonTerminating) {
             return NaN.NaN;
         }
+    }
+
+    private static Num denominator(Num var1, Num var2) {
+        Num product = var1.multipliedBy(var2);
+        if (CorrelationWindowSupport.hasUsableVarianceProduct(product)) {
+            return product.sqrt();
+        }
+        if (Num.isFinite(var1) && Num.isFinite(var2) && var1.isPositive() && var2.isPositive()) {
+            return var1.sqrt().multipliedBy(var2.sqrt());
+        }
+        return product.sqrt();
     }
 
     @Override

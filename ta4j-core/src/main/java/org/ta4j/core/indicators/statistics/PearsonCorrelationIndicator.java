@@ -5,6 +5,7 @@ package org.ta4j.core.indicators.statistics;
 
 import static org.ta4j.core.num.NaN.NaN;
 
+import java.math.RoundingMode;
 import java.util.concurrent.locks.ReentrantLock;
 
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
@@ -21,9 +22,9 @@ import org.ta4j.core.num.NumFactory;
  *
  * Sequential requests reuse rolling sums when both inputs share a series and
  * the state and numeric precision permit; other requests scan the window. When
- * the product of two finite positive variance terms overflows or underflows in
- * double precision, the denominator uses their separate roots. A constant input
- * in a full window or unrepresentable arithmetic yields NaN.
+ * variance terms lose precision or their product overflows or underflows, full
+ * windows use scaled, centered observations. A constant input in a full window
+ * or unrepresentable arithmetic yields NaN.
  *
  * @see <a href=
  *      "http://www.statisticshowto.com/probability-and-statistics/correlation-coefficient-formula/">
@@ -31,6 +32,7 @@ import org.ta4j.core.num.NumFactory;
  */
 public class PearsonCorrelationIndicator extends RecursiveCachedIndicator<Num> {
 
+    private static final int SIGNIFICANCE_THRESHOLD = 1_000_000_000;
     private static final long EXACT_INTEGER_BOUND = 1L << 49;
     private static final long EXACT_INTEGER_INPUT_BOUND = 1L << 24;
 
@@ -47,6 +49,8 @@ public class PearsonCorrelationIndicator extends RecursiveCachedIndicator<Num> {
     private transient Num rollingXX;
     private transient Num rollingYY;
     private transient Num rollingXY;
+    private transient Num peakXX;
+    private transient Num peakYY;
     private transient Num rollingExactIntegerMagnitude;
 
     /**
@@ -161,6 +165,8 @@ public class PearsonCorrelationIndicator extends RecursiveCachedIndicator<Num> {
                 rollingXX = Sxx;
                 rollingYY = Syy;
                 rollingXY = Sxy;
+                peakXX = Sxx;
+                peakYY = Syy;
                 rollingExactIntegerMagnitude = exactIntegerMagnitude;
                 rollingUpdates = 0;
                 rollingStart = start;
@@ -173,18 +179,39 @@ public class PearsonCorrelationIndicator extends RecursiveCachedIndicator<Num> {
 
         // Cancellation can leave a positive variance for constant data. Warm-up still
         // includes implicit zeros.
-        if (normalizationCount == index - start + 1 && (constantX || constantY)) {
+        boolean fullWindow = normalizationCount == index - start + 1;
+        if (fullWindow && (constantX || constantY)) {
             return NaN;
         }
         try {
-            Num xVariance = n.multipliedBy(Sxx).minus(Sx.multipliedBy(Sx));
-            Num yVariance = n.multipliedBy(Syy).minus(Sy.multipliedBy(Sy));
+            Num xTerm = n.multipliedBy(Sxx);
+            Num yTerm = n.multipliedBy(Syy);
+            Num xVariance = xTerm.minus(Sx.multipliedBy(Sx));
+            Num yVariance = yTerm.minus(Sy.multipliedBy(Sy));
             Num covariance = n.multipliedBy(Sxy).minus(Sx.multipliedBy(Sy));
-            if (!Num.isFinite(covariance) || !Num.isFinite(xVariance) || !Num.isFinite(yVariance)
-                    || !xVariance.isPositive() || !yVariance.isPositive()) {
+            if (!Num.isFinite(covariance) || !Num.isFinite(xVariance) || !Num.isFinite(yVariance)) {
                 return NaN;
             }
-            Num result = covariance.dividedBy(CorrelationWindowSupport.denominator(xVariance, yVariance));
+            Num product = xVariance.multipliedBy(yVariance);
+            boolean usableProduct = CorrelationWindowSupport.hasUsableVarianceProduct(product);
+            Num threshold = numFactory.numOf(SIGNIFICANCE_THRESHOLD);
+            // Separate roots cannot recover digits already lost in the subtraction.
+            // Exact decimal arithmetic has no rounding to recover, and scaling may
+            // require a non-terminating division.
+            boolean exactDecimal = zero instanceof DecimalNum decimal && (decimal.getMathContext().getPrecision() == 0
+                    || decimal.getMathContext().getRoundingMode() == RoundingMode.UNNECESSARY);
+            if (fullWindow && !exactDecimal
+                    && (!usableProduct || xVariance.isLessThanOrEqual(xTerm.dividedBy(threshold))
+                            || yVariance.isLessThanOrEqual(yTerm.dividedBy(threshold)))) {
+                CorrelationWindowSupport.NumericWindow window = CorrelationWindowSupport.pairedWindow(indicator1,
+                        indicator2, index, normalizationCount);
+                return window == null ? NaN : CorrelationWindowSupport.pearson(numFactory, window);
+            }
+            if (!xVariance.isPositive() || !yVariance.isPositive()) {
+                return NaN;
+            }
+            Num denominator = usableProduct ? product.sqrt() : xVariance.sqrt().multipliedBy(yVariance.sqrt());
+            Num result = covariance.dividedBy(denominator);
             return Num.isFinite(result) ? result : NaN;
         } catch (ArithmeticException unrepresentable) {
             return NaN;
@@ -209,7 +236,7 @@ public class PearsonCorrelationIndicator extends RecursiveCachedIndicator<Num> {
             Num syy = rollingYY;
             Num sxy = rollingXY;
             NumFactory factory = getBarSeries().numFactory();
-            Num threshold = factory.numOf(1000000000);
+            Num threshold = factory.numOf(SIGNIFICANCE_THRESHOLD);
             Num exactIntegerMagnitude = rollingExactIntegerMagnitude == null ? null
                     : extendExactIntegerMagnitude(rollingExactIntegerMagnitude, x, y);
             Num xx = x.multipliedBy(x);
@@ -262,16 +289,20 @@ public class PearsonCorrelationIndicator extends RecursiveCachedIndicator<Num> {
             Num xVariance = xTerm.minus(sx.multipliedBy(sx));
             Num yVariance = yTerm.minus(sy.multipliedBy(sy));
             Num covariance = xyTerm.minus(sx.multipliedBy(sy));
+            // Rounding from an expired spike can persist for several updates.
+            // Only a fresh scan resets the scale of the accumulated error.
+            Num nextPeakXX = peakXX.max(sxx);
+            Num nextPeakYY = peakYY.max(syy);
+            Num xScale = exactIntegerMagnitude == null ? n.multipliedBy(nextPeakXX) : xTerm;
+            Num yScale = exactIntegerMagnitude == null ? n.multipliedBy(nextPeakYY) : yTerm;
             if (!Num.isFinite(sx) || !Num.isFinite(sy) || !Num.isFinite(sxx) || !Num.isFinite(syy) || !Num.isFinite(sxy)
                     || !Num.isFinite(xVariance) || !Num.isFinite(yVariance) || !Num.isFinite(covariance)
-                    || xVariance.abs().isLessThanOrEqual(xTerm.abs().dividedBy(threshold))
-                    || yVariance.abs().isLessThanOrEqual(yTerm.abs().dividedBy(threshold))
+                    || xVariance.abs().isLessThanOrEqual(xScale.dividedBy(threshold))
+                    || yVariance.abs().isLessThanOrEqual(yScale.dividedBy(threshold))
                     || covariance.abs().isLessThanOrEqual(xyTerm.abs().dividedBy(threshold))) {
                 return null;
             }
             Num product = xVariance.multipliedBy(yVariance);
-            // Rescan before taking separate roots so removal errors cannot mask a constant
-            // window.
             if (!CorrelationWindowSupport.hasUsableVarianceProduct(product)) {
                 return null;
             }
@@ -282,6 +313,8 @@ public class PearsonCorrelationIndicator extends RecursiveCachedIndicator<Num> {
                 rollingXX = sxx;
                 rollingYY = syy;
                 rollingXY = sxy;
+                peakXX = nextPeakXX;
+                peakYY = nextPeakYY;
                 rollingExactIntegerMagnitude = exactIntegerMagnitude;
                 rollingUpdates++;
                 rollingStart = start;
