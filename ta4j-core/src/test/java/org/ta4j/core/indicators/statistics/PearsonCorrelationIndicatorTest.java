@@ -23,6 +23,7 @@ import org.ta4j.core.indicators.helpers.VolumeIndicator;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
 import org.ta4j.core.mocks.MockIndicator;
 import org.ta4j.core.num.DecimalNumFactory;
+import org.ta4j.core.num.DoubleNumFactory;
 import org.ta4j.core.num.Num;
 import org.ta4j.core.num.NumFactory;
 
@@ -144,6 +145,32 @@ public class PearsonCorrelationIndicatorTest extends AbstractIndicatorTest<Indic
             var values = new FixedIndicator<>(series, exact.numOf(100000), exact.numOf(100001));
             assertNumEquals(exact.one(), new PearsonCorrelationIndicator(values, values, 2).getValue(1));
         }
+    }
+
+    @Test
+    public void overflowingRawMomentsDoNotHideFiniteCorrelation() {
+        NumFactory doubles = DoubleNumFactory.getInstance();
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(doubles).withData(1, 2).build();
+        var x = new FixedIndicator<>(series, doubles.numOf(1e155), doubles.numOf(Math.nextUp(1e155)));
+        var y = new FixedIndicator<>(series, doubles.one(), doubles.two());
+        assertNumEquals(doubles.one(), new PearsonCorrelationIndicator(x, y, 2).getValue(1), 1e-12);
+
+        Num limit = doubles.numOf(Double.MAX_VALUE);
+        var wide = new FixedIndicator<>(series, limit.negate(), limit);
+        assertNumEquals(doubles.one(), new PearsonCorrelationIndicator(wide, y, 2).getValue(1), 1e-12);
+    }
+
+    @Test
+    public void centeringPreservesEqualSpacingBetweenAdjacentDoubles() {
+        NumFactory doubles = DoubleNumFactory.getInstance();
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(doubles).withData(1, 2, 3).build();
+        BarSeries other = new MockBarSeriesBuilder().withNumFactory(doubles).withData(1, 2, 3).build();
+        double gap = Math.ulp(3.0);
+        var x = new FixedIndicator<>(series, doubles.numOf(3 + 3 * gap), doubles.numOf(3 + 4 * gap),
+                doubles.numOf(3 + 5 * gap));
+        var y = new FixedIndicator<>(other, doubles.zero(), doubles.one(), doubles.zero());
+
+        assertNumEquals(doubles.zero(), new PearsonCorrelationIndicator(x, y, 3).getValue(2), 1e-12);
     }
 
     @Test
@@ -324,6 +351,17 @@ public class PearsonCorrelationIndicatorTest extends AbstractIndicatorTest<Indic
         } finally {
             capture.close();
         }
+    }
+
+    @Test
+    public void aMissingPairedObservationCannotBeReplacedByTheFirstRetainedBar() {
+        BarSeries first = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1e100, 2e100, 3e100).build();
+        BarSeries second = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1e100, 2e100, 3e100).build();
+        second.setMaximumBarCount(2);
+        var coefficient = new PearsonCorrelationIndicator(new ClosePriceIndicator(first),
+                new ClosePriceIndicator(second), 3);
+
+        assertTrue(coefficient.getValue(2).isNaN());
     }
 
     @Test

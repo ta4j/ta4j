@@ -4,6 +4,7 @@
 package org.ta4j.core.indicators.statistics;
 
 import java.util.Arrays;
+import java.util.function.IntFunction;
 
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.Indicator;
@@ -108,9 +109,6 @@ final class CorrelationWindowSupport {
     }
 
     static NumericWindow pairedWindow(Indicator<Num> first, Indicator<Num> second, int index, int barCount) {
-        if (barCount > MAX_BAR_COUNT) {
-            return null;
-        }
         int startIndex = index - barCount + 1;
         if (!windowIsAvailable(first.getBarSeries(), startIndex, index)
                 || !windowIsAvailable(second.getBarSeries(), startIndex, index)) {
@@ -235,13 +233,22 @@ final class CorrelationWindowSupport {
         // catastrophically for near-constant windows, where the variance is
         // tiny relative to the squared deltas (DecimalNum's 16-digit context
         // would round it to exactly zero).
-        Num firstAnchor = firstValues[0].dividedBy(firstScale);
-        Num secondAnchor = secondValues[0].dividedBy(secondScale);
+        return centeredPearson(numFactory, scaledDeltas(firstValues, firstScale),
+                scaledDeltas(secondValues, secondScale), sampleCount);
+    }
+
+    private static IntFunction<Num> scaledDeltas(Num[] values, Num scale) {
+        Num anchor = values[0].dividedBy(scale);
+        return i -> values[i].dividedBy(scale).minus(anchor);
+    }
+
+    static Num centeredPearson(NumFactory numFactory, IntFunction<Num> firstDelta, IntFunction<Num> secondDelta,
+            int sampleCount) {
         Num firstDeltaSum = numFactory.zero();
         Num secondDeltaSum = numFactory.zero();
         for (int i = 0; i < sampleCount; i++) {
-            firstDeltaSum = firstDeltaSum.plus(firstValues[i].dividedBy(firstScale).minus(firstAnchor));
-            secondDeltaSum = secondDeltaSum.plus(secondValues[i].dividedBy(secondScale).minus(secondAnchor));
+            firstDeltaSum = firstDeltaSum.plus(firstDelta.apply(i));
+            secondDeltaSum = secondDeltaSum.plus(secondDelta.apply(i));
         }
         Num count = numFactory.numOf(sampleCount);
         Num firstMeanDelta = firstDeltaSum.dividedBy(count);
@@ -250,8 +257,8 @@ final class CorrelationWindowSupport {
         Num firstVariance = numFactory.zero();
         Num secondVariance = numFactory.zero();
         for (int i = 0; i < sampleCount; i++) {
-            Num firstCentered = firstValues[i].dividedBy(firstScale).minus(firstAnchor).minus(firstMeanDelta);
-            Num secondCentered = secondValues[i].dividedBy(secondScale).minus(secondAnchor).minus(secondMeanDelta);
+            Num firstCentered = firstDelta.apply(i).minus(firstMeanDelta);
+            Num secondCentered = secondDelta.apply(i).minus(secondMeanDelta);
             covariance = covariance.plus(firstCentered.multipliedBy(secondCentered));
             firstVariance = firstVariance.plus(firstCentered.multipliedBy(firstCentered));
             secondVariance = secondVariance.plus(secondCentered.multipliedBy(secondCentered));
@@ -296,7 +303,7 @@ final class CorrelationWindowSupport {
     record NumericWindow(Num[] firstValues, Num[] secondValues, int sampleCount) {
     }
 
-    private static boolean windowIsAvailable(BarSeries series, int startIndex, int endIndex) {
+    static boolean windowIsAvailable(BarSeries series, int startIndex, int endIndex) {
         return startIndex >= series.getBeginIndex() && endIndex <= series.getEndIndex() && startIndex <= endIndex;
     }
 

@@ -7,6 +7,7 @@ import static org.ta4j.core.num.NaN.NaN;
 
 import java.math.RoundingMode;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.IntFunction;
 
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import org.ta4j.core.Indicator;
@@ -89,10 +90,12 @@ public class PearsonCorrelationIndicator extends RecursiveCachedIndicator<Num> {
         // actually iterated. The warm-up phase keeps the historical barCount
         // normalization for backward compatibility.
         final int normalizationCount = beginIndex > 0 ? index - start + 1 : barCount;
-        boolean supported = barCount > 1
-                && IndicatorUtils.isSameSeries(indicator2.getBarSeries(), indicator1.getBarSeries())
-                && (!(numFactory.zero() instanceof DecimalNum decimal)
-                        || decimal.getMathContext().getPrecision() >= 16);
+        boolean sameSeries = IndicatorUtils.isSameSeries(indicator2.getBarSeries(), indicator1.getBarSeries());
+        if (!sameSeries && !CorrelationWindowSupport.windowIsAvailable(indicator2.getBarSeries(), start, index)) {
+            return NaN;
+        }
+        boolean supported = barCount > 1 && sameSeries && (!(numFactory.zero() instanceof DecimalNum decimal)
+                || decimal.getMathContext().getPrecision() >= 16);
         var snapshot = supported ? synchronizeCacheWithSeries(getBarSeries()) : null;
         boolean terminal = snapshot != null && index == snapshot.endIndex();
         if (snapshot != null) {
@@ -189,9 +192,7 @@ public class PearsonCorrelationIndicator extends RecursiveCachedIndicator<Num> {
             Num xVariance = xTerm.minus(Sx.multipliedBy(Sx));
             Num yVariance = yTerm.minus(Sy.multipliedBy(Sy));
             Num covariance = n.multipliedBy(Sxy).minus(Sx.multipliedBy(Sy));
-            if (!Num.isFinite(covariance) || !Num.isFinite(xVariance) || !Num.isFinite(yVariance)) {
-                return NaN;
-            }
+            boolean finiteMoments = Num.isFinite(covariance) && Num.isFinite(xVariance) && Num.isFinite(yVariance);
             Num product = xVariance.multipliedBy(yVariance);
             boolean usableProduct = CorrelationWindowSupport.hasUsableVarianceProduct(product);
             Num threshold = numFactory.numOf(SIGNIFICANCE_THRESHOLD);
@@ -201,13 +202,14 @@ public class PearsonCorrelationIndicator extends RecursiveCachedIndicator<Num> {
             boolean exactDecimal = zero instanceof DecimalNum decimal && (decimal.getMathContext().getPrecision() == 0
                     || decimal.getMathContext().getRoundingMode() == RoundingMode.UNNECESSARY);
             if (fullWindow && !exactDecimal
-                    && (!usableProduct || xVariance.isLessThanOrEqual(xTerm.dividedBy(threshold))
+                    && (!finiteMoments || !usableProduct || xVariance.isLessThanOrEqual(xTerm.dividedBy(threshold))
                             || yVariance.isLessThanOrEqual(yTerm.dividedBy(threshold)))) {
-                CorrelationWindowSupport.NumericWindow window = CorrelationWindowSupport.pairedWindow(indicator1,
-                        indicator2, index, normalizationCount);
-                return window == null ? NaN : CorrelationWindowSupport.pearson(numFactory, window);
+                IntFunction<Num> xDelta = scaledDeltas(indicator1, start, index);
+                IntFunction<Num> yDelta = scaledDeltas(indicator2, start, index);
+                return xDelta == null || yDelta == null ? NaN
+                        : CorrelationWindowSupport.centeredPearson(numFactory, xDelta, yDelta, normalizationCount);
             }
-            if (!xVariance.isPositive() || !yVariance.isPositive()) {
+            if (!finiteMoments || !xVariance.isPositive() || !yVariance.isPositive()) {
                 return NaN;
             }
             Num denominator = usableProduct ? product.sqrt() : xVariance.sqrt().multipliedBy(yVariance.sqrt());
@@ -216,6 +218,33 @@ public class PearsonCorrelationIndicator extends RecursiveCachedIndicator<Num> {
         } catch (ArithmeticException unrepresentable) {
             return NaN;
         }
+    }
+
+    // Read by index so recovery does not require a pair of window-sized arrays.
+    private static IntFunction<Num> scaledDeltas(Indicator<Num> input, int start, int end) {
+        Num anchor = input.getValue(start);
+        if (!Num.isFinite(anchor)) {
+            return null;
+        }
+        Num maximum = anchor.abs();
+        for (int i = start + 1; i <= end; i++) {
+            Num value = input.getValue(i);
+            if (!Num.isFinite(value)) {
+                return null;
+            }
+            maximum = maximum.max(value.abs());
+        }
+        if (maximum.isZero()) {
+            return null;
+        }
+        Num scale = maximum;
+        return offset -> {
+            Num value = input.getValue(start + offset);
+            // Scaling first can distort adjacent gaps. Opposite extremes can
+            // overflow the subtraction and need to be scaled first.
+            Num delta = value.minus(anchor);
+            return Num.isFinite(delta) ? delta.dividedBy(scale) : value.dividedBy(scale).minus(anchor.dividedBy(scale));
+        };
     }
 
     private Num advance(int expected, int previousStart, long expectedRevision, long revision, int earliestChange,
