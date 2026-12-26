@@ -10,6 +10,7 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.IntFunction;
 
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
+import org.ta4j.core.BarSeries;
 import org.ta4j.core.Indicator;
 import org.ta4j.core.indicators.IndicatorUtils;
 import org.ta4j.core.indicators.RecursiveCachedIndicator;
@@ -79,21 +80,35 @@ public class PearsonCorrelationIndicator extends RecursiveCachedIndicator<Num> {
     }
 
     @Override
-    @SuppressFBWarnings(value = "AT_STALE_THREAD_WRITE_OF_PRIMITIVE", justification = "Rolling aggregate state is read and written only while holding rollingLock.")
     protected Num calculate(int index) {
-
-        final var numFactory = getBarSeries().numFactory();
-        final int beginIndex = Math.max(0, getBarSeries().getBeginIndex());
-        final int start = Math.max(beginIndex, index - barCount + 1);
-        // Once bar eviction has advanced the begin index, the retained window may be
-        // smaller than the requested barCount; normalize by the number of values
-        // actually iterated. The warm-up phase keeps the historical barCount
-        // normalization for backward compatibility.
-        final int normalizationCount = beginIndex > 0 ? index - start + 1 : barCount;
-        boolean sameSeries = IndicatorUtils.isSameSeries(indicator2.getBarSeries(), indicator1.getBarSeries());
-        if (!sameSeries && !CorrelationWindowSupport.windowIsAvailable(indicator2.getBarSeries(), start, index)) {
+        BarSeries first = indicator1.getBarSeries();
+        BarSeries second = indicator2.getBarSeries();
+        boolean sameSeries = IndicatorUtils.isSameSeries(first, second);
+        long firstRevision = first.getBarHistoryRevision();
+        long secondRevision = sameSeries ? firstRevision : second.getBarHistoryRevision();
+        int beginIndex = Math.max(0, first.getBeginIndex());
+        int start = Math.max(beginIndex, index - barCount + 1);
+        if (!sameSeries && !CorrelationWindowSupport.windowIsAvailable(second, start, index)) {
             return NaN;
         }
+
+        Num result = calculateWindow(index, beginIndex, start, sameSeries);
+        // A correction between passes invalidates the returned value as well as
+        // the cache entry. Eviction can advance the head without a revision bump.
+        if (first.getBarHistoryRevision() != firstRevision || first.getBeginIndex() > start || (!sameSeries
+                && (second.getBarHistoryRevision() != secondRevision || second.getBeginIndex() > start))) {
+            markResultTransient();
+            return NaN;
+        }
+        return result;
+    }
+
+    @SuppressFBWarnings(value = "AT_STALE_THREAD_WRITE_OF_PRIMITIVE", justification = "Rolling aggregate state is read and written only while holding rollingLock.")
+    private Num calculateWindow(int index, int beginIndex, int start, boolean sameSeries) {
+        NumFactory numFactory = getBarSeries().numFactory();
+        // Evicted windows normalize by retained observations. Warm-up keeps the
+        // historical barCount normalization.
+        int normalizationCount = beginIndex > 0 ? index - start + 1 : barCount;
         boolean supported = barCount > 1 && sameSeries && (!(numFactory.zero() instanceof DecimalNum decimal)
                 || decimal.getMathContext().getPrecision() >= 16);
         var snapshot = supported ? synchronizeCacheWithSeries(getBarSeries()) : null;
@@ -161,7 +176,8 @@ public class PearsonCorrelationIndicator extends RecursiveCachedIndicator<Num> {
             }
         }
         if (snapshot != null && !terminal && snapshot.revision() >= 0 && Num.isFinite(Sx) && Num.isFinite(Sy)
-                && Num.isFinite(Sxx) && Num.isFinite(Syy) && Num.isFinite(Sxy) && rollingLock.tryLock()) {
+                && Num.isFinite(Sxx) && Num.isFinite(Syy) && Num.isFinite(Sxy) && !isResultTransient()
+                && rollingLock.tryLock()) {
             try {
                 rollingX = Sx;
                 rollingY = Sy;
@@ -238,18 +254,12 @@ public class PearsonCorrelationIndicator extends RecursiveCachedIndicator<Num> {
             return null;
         }
         Num scale = maximum;
-        return offset -> {
-            Num value = input.getValue(start + offset);
-            // Scaling first can distort adjacent gaps. Opposite extremes can
-            // overflow the subtraction and need to be scaled first.
-            Num delta = value.minus(anchor);
-            return Num.isFinite(delta) ? delta.dividedBy(scale) : value.dividedBy(scale).minus(anchor.dividedBy(scale));
-        };
+        return offset -> CorrelationWindowSupport.scaledDelta(input.getValue(start + offset), anchor, scale);
     }
 
     private Num advance(int expected, int previousStart, long expectedRevision, long revision, int earliestChange,
             int removedThrough, int target, int start, int count, Num x, Num y, Num oldX, Num oldY, boolean terminal) {
-        if (expectedRevision < 0 || revision < 0 || !Num.isFinite(x) || !Num.isFinite(y)
+        if (isResultTransient() || expectedRevision < 0 || revision < 0 || !Num.isFinite(x) || !Num.isFinite(y)
                 || (oldX != null && (!Num.isFinite(oldX) || !Num.isFinite(oldY))) || !rollingLock.tryLock()) {
             return null;
         }

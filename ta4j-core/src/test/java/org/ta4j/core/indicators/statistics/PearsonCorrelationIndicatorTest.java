@@ -8,12 +8,14 @@ import static org.ta4j.core.TestUtils.assertNumEquals;
 
 import java.math.MathContext;
 import java.math.RoundingMode;
+import java.time.Duration;
 import java.time.Instant;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.BaseBarSeries;
+import org.ta4j.core.ConcurrentBarSeriesBuilder;
 import org.ta4j.core.Indicator;
 import org.ta4j.core.TraceTestLogger;
 import org.ta4j.core.indicators.AbstractIndicatorTest;
@@ -351,6 +353,40 @@ public class PearsonCorrelationIndicatorTest extends AbstractIndicatorTest<Indic
         } finally {
             capture.close();
         }
+    }
+
+    @Test
+    public void changingAnInputDuringRecoveryMakesTheResultTransient() {
+        BarSeries first = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2).build();
+        BarSeries second = new ConcurrentBarSeriesBuilder().withNumFactory(numFactory).build();
+        for (int value = 1; value <= 2; value++) {
+            second.barBuilder()
+                    .timePeriod(Duration.ofSeconds(1))
+                    .endTime(Instant.ofEpochSecond(value))
+                    .openPrice(value)
+                    .highPrice(value)
+                    .lowPrice(value)
+                    .closePrice(value)
+                    .volume(1)
+                    .add();
+        }
+        var x = new FixedIndicator<>(first, numOf(1e-80), numOf(1e-80 * (1 + 5e-8)));
+        var y = new ClosePriceIndicator(second) {
+            private int lastBarReads;
+
+            @Override
+            public Num getValue(int index) {
+                Num close = super.getValue(index);
+                if (index == 1 && ++lastBarReads == 3) {
+                    second.addPrice(numFactory.three());
+                }
+                return close;
+            }
+        };
+        var correlation = new PearsonCorrelationIndicator(x, y, 2);
+
+        assertTrue(correlation.getValue(1).isNaN());
+        assertNumEquals(numFactory.one(), correlation.getValue(1), 1e-12);
     }
 
     @Test

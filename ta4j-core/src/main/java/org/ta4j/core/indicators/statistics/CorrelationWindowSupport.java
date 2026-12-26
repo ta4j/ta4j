@@ -238,8 +238,19 @@ final class CorrelationWindowSupport {
     }
 
     private static IntFunction<Num> scaledDeltas(Num[] values, Num scale) {
+        if (values[0] instanceof DoubleNum) {
+            return i -> scaledDelta(values[i], values[0], scale);
+        }
+        // Other factories retain their existing rounding order.
         Num anchor = values[0].dividedBy(scale);
         return i -> values[i].dividedBy(scale).minus(anchor);
+    }
+
+    static Num scaledDelta(Num value, Num anchor, Num scale) {
+        // Scaling first can distort adjacent gaps. Opposite extremes can
+        // overflow the subtraction and need to be scaled first.
+        Num delta = value.minus(anchor);
+        return Num.isFinite(delta) ? delta.dividedBy(scale) : value.dividedBy(scale).minus(anchor.dividedBy(scale));
     }
 
     static Num centeredPearson(NumFactory numFactory, IntFunction<Num> firstDelta, IntFunction<Num> secondDelta,
