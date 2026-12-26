@@ -320,7 +320,13 @@ public abstract class CachedIndicator<T> extends AbstractIndicator<T> {
             if (endIndex < 0) {
                 return new LastBarState(null, 0L, null, null, null, null, null, null);
             }
-            Bar bar = series.getLastBar();
+            Bar bar;
+            try {
+                bar = series.getLastBar();
+            } catch (IndexOutOfBoundsException cleared) {
+                // The series can be cleared after the non-empty snapshot.
+                return null;
+            }
             try {
                 return new LastBarState(bar, bar.getTrades(), bar.getOpenPrice(), bar.getHighPrice(), bar.getLowPrice(),
                         bar.getClosePrice(), bar.getVolume(), bar.getAmount());

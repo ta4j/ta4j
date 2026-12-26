@@ -3,6 +3,7 @@
  */
 package org.ta4j.core.indicators.statistics;
 
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.ta4j.core.TestUtils.assertNumEquals;
 
@@ -11,9 +12,11 @@ import java.math.RoundingMode;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.ta4j.core.Bar;
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.BaseBarSeries;
 import org.ta4j.core.ConcurrentBarSeries;
@@ -442,6 +445,50 @@ public class PearsonCorrelationIndicatorTest extends AbstractIndicatorTest<Indic
             assertTrue(coefficient.getValue(1).isNaN());
             assertNumEquals(numFactory.one(), coefficient.getValue(1), 1e-12);
         }
+    }
+
+    @Test
+    public void clearBetweenTheDependencySnapshotAndLastBarReadIsTransient() {
+        NumFactory decimals = DecimalNumFactory.getInstance();
+        BarSeries first = new MockBarSeriesBuilder().withNumFactory(decimals).withData(1, 2).build();
+        AtomicBoolean clearOnCapture = new AtomicBoolean();
+        BarSeries second = new BaseBarSeries("cleared", first.getBarData()) {
+            @Override
+            public Bar getLastBar() {
+                if (clearOnCapture.getAndSet(false)) {
+                    clear();
+                }
+                return super.getLastBar();
+            }
+        };
+        var source = new ClosePriceIndicator(second) {
+            private boolean armed;
+
+            @Override
+            public Num getValue(int index) {
+                Num value = super.getValue(index);
+                if (index == 1 && !armed) {
+                    armed = true;
+                    clearOnCapture.set(true);
+                }
+                return value;
+            }
+        };
+        var correlation = new PearsonCorrelationIndicator(new ClosePriceIndicator(first), source, 2);
+
+        assertTrue(correlation.getValue(1).isNaN());
+        assertTrue(second.isEmpty());
+        first.getBarData().forEach(second::addBar);
+        assertNumEquals(decimals.one(), correlation.getValue(1), 1e-12);
+    }
+
+    @Test
+    public void missingInputOnUnchangedSeriesStillThrows() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2).build();
+        var incomplete = new FixedIndicator<>(series, numFactory.one());
+        var correlation = new PearsonCorrelationIndicator(new ClosePriceIndicator(series), incomplete, 2);
+
+        assertThrows(IndexOutOfBoundsException.class, () -> correlation.getValue(1));
     }
 
     @Test

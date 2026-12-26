@@ -89,19 +89,30 @@ public class PearsonCorrelationIndicator extends RecursiveCachedIndicator<Num> {
         BooleanSupplier dependenciesIntact = captureDependencyCheck(index);
         int beginIndex = Math.max(0, first.getBeginIndex());
         int start = Math.max(beginIndex, index - barCount + 1);
-        if (!sameSeries && !CorrelationWindowSupport.windowIsAvailable(second, start, index)) {
+        Num result;
+        try {
+            result = sameSeries || CorrelationWindowSupport.windowIsAvailable(second, start, index)
+                    ? calculateWindow(index, beginIndex, start, sameSeries)
+                    : NaN;
+        } catch (IndexOutOfBoundsException missingBar) {
+            if (inputsIntact(first, firstRevision, start, dependenciesIntact)) {
+                throw missingBar;
+            }
+            markResultTransient();
             return NaN;
         }
-
-        Num result = calculateWindow(index, beginIndex, start, sameSeries);
         // A correction between passes invalidates the returned value as well as
         // the cache entry. Eviction can advance the head without a revision bump.
-        if (first.getBarHistoryRevision() != firstRevision || first.getBeginIndex() > start
-                || !dependenciesIntact.getAsBoolean()) {
+        if (!inputsIntact(first, firstRevision, start, dependenciesIntact)) {
             markResultTransient();
             return NaN;
         }
         return result;
+    }
+
+    private static boolean inputsIntact(BarSeries first, long revision, int start, BooleanSupplier dependenciesIntact) {
+        return first.getBarHistoryRevision() == revision && first.getBeginIndex() <= start
+                && dependenciesIntact.getAsBoolean();
     }
 
     @SuppressFBWarnings(value = "AT_STALE_THREAD_WRITE_OF_PRIMITIVE", justification = "Rolling aggregate state is read and written only while holding rollingLock.")
