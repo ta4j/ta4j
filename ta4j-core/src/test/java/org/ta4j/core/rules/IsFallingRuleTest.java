@@ -49,6 +49,23 @@ public class IsFallingRuleTest {
     }
 
     @Test
+    public void strictFallingRequiresAllHundredComparisons() {
+        double[] prices = new double[102];
+        for (int i = 0; i <= 100; i++) {
+            prices[i] = 100 - i;
+        }
+        prices[101] = prices[100];
+        ClosePriceIndicator close = new ClosePriceIndicator(new MockBarSeriesBuilder().withData(prices).build());
+        IsFallingRule strict = new IsFallingRule(close, 100);
+
+        assertFalse(strict.isSatisfied(99));
+        assertTrue(strict.isSatisfied(100));
+        assertFalse(strict.isSatisfied(101));
+        assertFalse(new IsFallingRule(close, 100, 1.0).isSatisfied(101));
+        assertTrue(new IsFallingRule(close, 100, 0.99).isSatisfied(101));
+    }
+
+    @Test
     public void doesNotAnchorLookbackBeforeSeriesBeginIndex() {
         BarSeries trimmedSeries = new MockBarSeriesBuilder().withData(0, 0, 0, 0, 6, 5, 4, 3, 2, 1).build();
         trimmedSeries.setMaximumBarCount(5);

@@ -9,7 +9,8 @@ import org.ta4j.core.num.Num;
 
 /**
  * Satisfied when the values of the {@link Indicator indicator} increase within
- * the {@code barCount}.
+ * the {@code barCount}. With the default strength of 1, all {@code barCount}
+ * comparisons must show a strict increase.
  *
  * <p>
  * This rule does not use the {@code tradingRecord}.
@@ -47,7 +48,7 @@ public class IsRisingRule extends AbstractRule {
     public IsRisingRule(Indicator<Num> ref, int barCount, double minStrenght) {
         this.ref = ref;
         this.barCount = barCount;
-        this.minStrength = minStrenght >= 1 ? 0.99 : minStrenght;
+        this.minStrength = Math.min(minStrenght, 1.0);
         this.trend = ref == null || ref.getBarSeries() == null ? null : new TrendStrengthIndicator(ref, barCount, true);
     }
 
