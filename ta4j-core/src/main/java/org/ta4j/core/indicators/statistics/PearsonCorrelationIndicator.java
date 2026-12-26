@@ -20,7 +20,9 @@ import org.ta4j.core.num.NumFactory;
  * Indicator-Pearson-Correlation
  *
  * Sequential requests reuse rolling sums when both inputs share a series and
- * the state and numeric precision permit; other requests scan the window.
+ * the state and numeric precision permit; other requests scan the window. When
+ * the product of two finite positive variance terms overflows or underflows in
+ * double precision, the denominator uses their separate roots.
  *
  * @see <a href=
  *      "http://www.statisticshowto.com/probability-and-statistics/correlation-coefficient-formula/">
@@ -153,17 +155,19 @@ public class PearsonCorrelationIndicator extends RecursiveCachedIndicator<Num> {
             }
         }
 
-        // (n * Sxx - Sx * Sx) * (n * Syy - Sy * Sy)
-        Num toSqrt = (n.multipliedBy(Sxx).minus(Sx.multipliedBy(Sx)))
-                .multipliedBy(n.multipliedBy(Syy).minus(Sy.multipliedBy(Sy)));
+        Num xVariance = n.multipliedBy(Sxx).minus(Sx.multipliedBy(Sx));
+        Num yVariance = n.multipliedBy(Syy).minus(Sy.multipliedBy(Sy));
+        Num covariance = n.multipliedBy(Sxy).minus(Sx.multipliedBy(Sy));
+        return correlation(covariance, xVariance, yVariance);
+    }
 
-        if (toSqrt.isGreaterThan(numFactory.zero())) {
-            // pearson = (n * Sxy - Sx * Sy) / sqrt((n * Sxx - Sx * Sx) * (n * Syy - Sy *
-            // Sy))
-            return (n.multipliedBy(Sxy).minus(Sx.multipliedBy(Sy))).dividedBy(toSqrt.sqrt());
+    private static Num correlation(Num covariance, Num xVariance, Num yVariance) {
+        if (!Num.isFinite(covariance) || !Num.isFinite(xVariance) || !Num.isFinite(yVariance) || !xVariance.isPositive()
+                || !yVariance.isPositive()) {
+            return NaN;
         }
-
-        return NaN;
+        Num result = covariance.dividedBy(CorrelationWindowSupport.denominator(xVariance, yVariance));
+        return Num.isFinite(result) ? result : NaN;
     }
 
     private Num advance(int expected, int previousStart, long expectedRevision, long revision, int earliestChange,
@@ -244,12 +248,7 @@ public class PearsonCorrelationIndicator extends RecursiveCachedIndicator<Num> {
                     || covariance.abs().isLessThanOrEqual(xyTerm.abs().dividedBy(threshold))) {
                 return null;
             }
-            Num toSqrt = xVariance.multipliedBy(yVariance);
-            if (!Num.isFinite(toSqrt)) {
-                return null;
-            }
-            Num result = toSqrt.isGreaterThan(getBarSeries().numFactory().zero()) ? covariance.dividedBy(toSqrt.sqrt())
-                    : NaN;
+            Num result = correlation(covariance, xVariance, yVariance);
             if (!terminal) {
                 rollingX = sx;
                 rollingY = sy;

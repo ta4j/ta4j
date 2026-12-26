@@ -7,6 +7,7 @@ import java.util.Arrays;
 
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.Indicator;
+import org.ta4j.core.num.DoubleNum;
 import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.Num;
 import org.ta4j.core.num.NumFactory;
@@ -180,6 +181,19 @@ final class CorrelationWindowSupport {
             sampleCount++;
         }
         return new NumericWindow(firstValues, secondValues, sampleCount);
+    }
+
+    static Num denominator(Num var1, Num var2) {
+        Num product = var1.multipliedBy(var2);
+        // Subnormal doubles keep too few bits for an accurate root.
+        if (Num.isFinite(product)
+                && (!(product instanceof DoubleNum) || Math.abs(product.doubleValue()) >= Double.MIN_NORMAL)) {
+            return product.sqrt();
+        }
+        if (Num.isFinite(var1) && Num.isFinite(var2) && var1.isPositive() && var2.isPositive()) {
+            return var1.sqrt().multipliedBy(var2.sqrt());
+        }
+        return product.sqrt();
     }
 
     static Num pearson(NumFactory numFactory, NumericWindow window) {

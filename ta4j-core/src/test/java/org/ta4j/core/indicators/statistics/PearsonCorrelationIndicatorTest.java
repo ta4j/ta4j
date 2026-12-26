@@ -19,6 +19,7 @@ import org.ta4j.core.indicators.helpers.ClosePriceIndicator;
 import org.ta4j.core.indicators.helpers.FixedIndicator;
 import org.ta4j.core.indicators.helpers.VolumeIndicator;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
+import org.ta4j.core.mocks.MockIndicator;
 import org.ta4j.core.num.Num;
 import org.ta4j.core.num.NumFactory;
 
@@ -85,6 +86,27 @@ public class PearsonCorrelationIndicatorTest extends AbstractIndicatorTest<Indic
         assertNumEquals(0.1713, coef.getValue(17));
         assertNumEquals(0.9841, coef.getValue(18));
         assertNumEquals(0.9799, coef.getValue(19));
+    }
+
+    @Test
+    public void correlationSurvivesOverflowAndUnderflowOfTheVarianceProduct() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2, 3).build();
+        BarSeries other = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2, 3).build();
+        for (double scale : new double[] { 1, 1e100, 1e-100, 1.4e-81 }) {
+            Num low = numOf(scale);
+            Num high = numOf(3 * scale);
+            var x = new MockIndicator(series, 0, low, high, low);
+            var y = new MockIndicator(series, 0, high, low, high);
+            var rolling = new PearsonCorrelationIndicator(x, y, 2);
+            var scanned = new PearsonCorrelationIndicator(x, new MockIndicator(other, 0, low, high, low), 2);
+
+            for (int index = 1; index <= 2; index++) {
+                assertNumEquals(numFactory.minusOne(), rolling.getValue(index), 1e-12);
+                assertNumEquals(numFactory.one(), scanned.getValue(index), 1e-12);
+            }
+            var constant = new MockIndicator(series, 0, low, low, low);
+            assertTrue(new PearsonCorrelationIndicator(x, constant, 2).getValue(1).isNaN());
+        }
     }
 
     @Test
