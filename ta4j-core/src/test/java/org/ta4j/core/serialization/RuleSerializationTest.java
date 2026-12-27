@@ -16,6 +16,7 @@ import java.net.URLClassLoader;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.IntStream;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -29,6 +30,8 @@ import org.ta4j.core.Strategy;
 import org.ta4j.core.TradingRecord;
 import org.ta4j.core.Trade.TradeType;
 import org.ta4j.core.indicators.ATRIndicator;
+import org.ta4j.core.indicators.MACDIndicator;
+import org.ta4j.core.indicators.averages.EMAIndicator;
 import org.ta4j.core.indicators.averages.SMAIndicator;
 import org.ta4j.core.indicators.helpers.ClosePriceIndicator;
 import org.ta4j.core.indicators.helpers.ConstantIndicator;
@@ -41,18 +44,24 @@ import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.Num;
 import org.ta4j.core.rules.AndRule;
 import org.ta4j.core.rules.AbstractRule;
+import org.ta4j.core.rules.AndWithThresholdRule;
 import org.ta4j.core.rules.BooleanRule;
 import org.ta4j.core.rules.CrossedDownIndicatorRule;
 import org.ta4j.core.rules.CrossedUpIndicatorRule;
 import org.ta4j.core.rules.DayOfWeekRule;
 import org.ta4j.core.rules.FixedRule;
+import org.ta4j.core.rules.InPipeRule;
 import org.ta4j.core.rules.NotRule;
 import org.ta4j.core.rules.OrRule;
 import org.ta4j.core.rules.named.NamedRule;
 import org.ta4j.core.rules.InSlopeRule;
+import org.ta4j.core.rules.LossTriggeredCooldownRule;
+import org.ta4j.core.rules.OrWithThresholdRule;
 import org.ta4j.core.rules.OverIndicatorRule;
+import org.ta4j.core.rules.RuleCopies;
 import org.ta4j.core.rules.TrailingFixedAmountStopGainRule;
 import org.ta4j.core.rules.TrailingFixedAmountStopLossRule;
+import org.ta4j.core.rules.TriggeredRule;
 import org.ta4j.core.rules.UnderIndicatorRule;
 import org.ta4j.core.rules.VoteRule;
 import org.ta4j.core.rules.XorRule;
@@ -1516,5 +1525,123 @@ public class RuleSerializationTest {
 
         assertSame(NotRule.class, restored.getClass());
         assertThat(restored.isSatisfied(3)).isFalse();
+    }
+
+    @Test
+    void chainedRulesKeepEveryOperand() {
+        Rule a = new FixedRule(1);
+        Rule b = new FixedRule(2);
+        Rule c = new FixedRule(3);
+        Rule aOrB = a.or(b);
+        Rule all = aOrB.or(c);
+
+        assertCopySatisfiedAt(aOrB.or(c), 1, 2, 3);
+        assertCopySatisfiedAt(a.or(b.or(c)), 1, 2, 3);
+        assertCopySatisfiedAt(all.or(new FixedRule(4)), 1, 2, 3, 4);
+        assertCopySatisfiedAt(all.and(aOrB).and(b), 2);
+        assertCopySatisfiedAt(aOrB.and(new FixedRule(2, 3)), 2);
+        assertCopySatisfiedAt(a.xor(b).xor(c), 1, 2, 3);
+        assertCopySatisfiedAt(all.negation(), 0, 4, 5);
+        assertCopySatisfiedAt(a.negation().or(c), 0, 2, 3, 4, 5);
+        assertCopySatisfiedAt(new AndWithThresholdRule(aOrB, c, 2), 3);
+        assertCopySatisfiedAt(new OrWithThresholdRule(aOrB, c, 1), 1, 2, 3);
+        assertCopySatisfiedAt(new VoteRule(1, all, new FixedRule(5)), 1, 2, 3, 5);
+    }
+
+    @Test
+    void optionalRuleStaysAbsentWhenAnotherRuleIsChained() {
+        Rule all = new FixedRule(1).or(new FixedRule(2)).or(new FixedRule(3));
+        TriggeredRule.Stage stage = new TriggeredRule.Stage(new FixedRule(4), new FixedRule(5));
+
+        ComponentDescriptor withoutReset = RuleSerialization.describe(new TriggeredRule(all, stage));
+        ComponentDescriptor withReset = RuleSerialization.describe(new TriggeredRule(new FixedRule(0), all, stage));
+
+        // Active rule, trigger and delegate
+        assertThat(withoutReset.getComponents()).hasSize(3);
+        assertCopySatisfiedAt(new TriggeredRule(all, stage), 1, 2, 3, 5);
+        // The reset rule follows the active rule and keeps its own chain
+        assertThat(withReset.getComponents()).hasSize(4);
+        assertThat(withReset.getComponents().get(1).getComponents()).extracting(ComponentDescriptor::getType)
+                .containsExactly("OrRule", "FixedRule");
+    }
+
+    @Test
+    void cooldownKeepsChainedResetRule() {
+        BarSeries series = new MockBarSeriesBuilder().withData(10, 9, 9, 9, 9, 9).build();
+        TradingRecord record = new BaseTradingRecord();
+        record.enter(0, series.getBar(0).getClosePrice(), series.numFactory().one());
+        record.exit(1, series.getBar(1).getClosePrice(), series.numFactory().one());
+        Rule reset = new FixedRule(2).or(new FixedRule(3)).or(new FixedRule(4));
+        Rule rule = new LossTriggeredCooldownRule(series, 10, reset, TradeType.BUY);
+
+        Rule restored = RuleSerialization.fromDescriptor(series, RuleSerialization.describe(rule));
+
+        assertThat(satisfiedIndexes(restored, series, record)).containsExactly(2, 3, 4);
+    }
+
+    @Test
+    void indicatorRulesKeepOperandsNextToCompositeIndicators() {
+        BarSeries series = new MockBarSeriesBuilder().withData(5, 7, 6, 9, 4, 8, 3, 11, 10, 2, 12, 6, 7, 5, 9).build();
+        ClosePriceIndicator close = new ClosePriceIndicator(series);
+        MACDIndicator macd = new MACDIndicator(close, 2, 4);
+        EMAIndicator signal = macd.getSignalLine(3);
+
+        for (Rule rule : List.of(new OverIndicatorRule(macd, signal), new UnderIndicatorRule(macd, signal),
+                new CrossedDownIndicatorRule(macd, signal), new InPipeRule(close, 8, 4))) {
+            Rule restored = RuleSerialization.fromDescriptor(series, RuleSerialization.describe(rule));
+
+            List<Integer> expected = satisfiedIndexes(rule, series, null);
+            assertThat(expected).isNotEmpty().hasSizeLessThan(series.getBarCount());
+            assertThat(satisfiedIndexes(restored, series, null)).as(rule.getClass().getSimpleName())
+                    .isEqualTo(expected);
+        }
+    }
+
+    @Test
+    void fieldsNamedUnlikeTheirParametersComeBeforeNestedComponents() {
+        BarSeries series = new MockBarSeriesBuilder().withData(5, 7, 6, 9, 4, 8, 3, 11, 10, 2).build();
+        MACDIndicator macd = new MACDIndicator(new ClosePriceIndicator(series), 2, 4);
+        Rule chained = new FixedRule(1).or(new FixedRule(2));
+        Rule rule = new RenamedFieldsRule(chained, new NotRule(new FixedRule(3)), macd, new SMAIndicator(macd, 3));
+
+        ComponentDescriptor descriptor = RuleSerialization.describe(rule);
+
+        assertThat(descriptor.getComponents()).extracting(ComponentDescriptor::getType)
+                .containsExactly("OrRule", "NotRule", "MACDIndicator", "SMAIndicator");
+    }
+
+    private static void assertCopySatisfiedAt(Rule rule, Integer... indexes) {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3, 4, 5, 6).build();
+
+        assertThat(satisfiedIndexes(RuleCopies.copy(rule), series, null)).containsExactly(indexes);
+        assertThat(satisfiedIndexes(Rule.fromJson(series, rule.toJson()), series, null)).containsExactly(indexes);
+    }
+
+    private static List<Integer> satisfiedIndexes(Rule rule, BarSeries series, TradingRecord record) {
+        return IntStream.rangeClosed(series.getBeginIndex(), series.getEndIndex())
+                .filter(index -> rule.isSatisfied(index, record))
+                .boxed()
+                .toList();
+    }
+
+    public static final class RenamedFieldsRule extends AbstractRule {
+        private final Rule left;
+        private final Rule right;
+        private final Indicator<Num> fast;
+        private final Indicator<Num> slow;
+
+        public RenamedFieldsRule(Rule firstRule, Rule secondRule, Indicator<Num> firstIndicator,
+                Indicator<Num> secondIndicator) {
+            this.left = firstRule;
+            this.right = secondRule;
+            this.fast = firstIndicator;
+            this.slow = secondIndicator;
+        }
+
+        @Override
+        public boolean isSatisfied(int index, TradingRecord tradingRecord) {
+            return (left.isSatisfied(index, tradingRecord) || right.isSatisfied(index, tradingRecord))
+                    && fast.getValue(index).isGreaterThan(slow.getValue(index));
+        }
     }
 }
