@@ -23,6 +23,10 @@ import org.ta4j.core.num.Num;
  * pressure. For more information, @see: <a href=
  * "https://school.stockcharts.com/doku.php?id=technical_indicators:money_flow_index_mfi"></a>
  * </p>
+ * <p>
+ * The value is 100 without negative money flow, 0 without positive money flow
+ * and 50 without either.
+ * </p>
  */
 public class MoneyFlowIndexIndicator extends CachedIndicator<Num> {
 
@@ -86,12 +90,14 @@ public class MoneyFlowIndexIndicator extends CachedIndicator<Num> {
             }
         }
 
-        // Calculate money flow ratio and index
-        Num moneyFlowRatio = sumOfPositiveMoneyFlowVolume.max(numFactory.one())
-                .dividedBy(sumOfNegativeMoneyFlowVolume.max(numFactory.one()));
+        Num totalMoneyFlowVolume = sumOfPositiveMoneyFlowVolume.plus(sumOfNegativeMoneyFlowVolume);
+        if (totalMoneyFlowVolume.isZero()) {
+            return numFactory.numOf(50);
+        }
 
-        // Calculate MFI. max function is used to prevent division by zero.
-        return numFactory.hundred().minus((numFactory.hundred().dividedBy((numFactory.one().plus(moneyFlowRatio)))));
+        // Same as 100 - 100 / (1 + positive / negative), but also defined without
+        // negative money flow
+        return numFactory.hundred().multipliedBy(sumOfPositiveMoneyFlowVolume).dividedBy(totalMoneyFlowVolume);
     }
 
     private Indicator<Num> moneyFlow(BarSeries series, boolean positive) {
