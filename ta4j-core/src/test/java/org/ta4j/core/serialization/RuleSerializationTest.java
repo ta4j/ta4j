@@ -5,6 +5,7 @@ package org.ta4j.core.serialization;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -1610,10 +1611,45 @@ public class RuleSerializationTest {
                 .containsExactly("OrRule", "NotRule", "MACDIndicator", "SMAIndicator");
     }
 
+    @Test
+    void fieldNamedLikeLaterParameterIsNotTakenByEarlierOne() {
+        BarSeries series = new MockBarSeriesBuilder().withData(5, 7, 6, 9, 4, 8, 3, 11, 10, 2).build();
+        ClosePriceIndicator close = new ClosePriceIndicator(series);
+        SMAIndicator sma = new SMAIndicator(close, 3);
+        Rule rule = new PartlyRenamedFieldsRule(new FixedRule(1, 2, 3, 5, 6), new FixedRule(2), close, sma);
+        List<Integer> expected = satisfiedIndexes(rule, series, null);
+
+        // Swapping either pair of operands gives other indexes
+        assertThat(expected).containsExactly(1, 3, 5);
+        Rule copy = RuleCopies.copy(rule);
+        assertNotSame(rule, copy);
+        assertThat(satisfiedIndexes(copy, series, null)).isEqualTo(expected);
+        ComponentDescriptor descriptor = ComponentSerialization.parse(rule.toJson());
+        assertThat(satisfiedIndexes(RuleSerialization.fromTrustedDescriptor(series, descriptor), series, null))
+                .isEqualTo(expected);
+    }
+
+    @Test
+    void nestedComponentsStandInForCompositeFieldBeforeLaterOperand() {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3, 4, 5).build();
+        ClosePriceIndicator close = new ClosePriceIndicator(series);
+        SMAIndicator sma = new SMAIndicator(close, 3);
+        EMAIndicator ema = new EMAIndicator(close, 3);
+
+        for (Rule rule : List.of(new GuardedCrossRule(sma, ema, close), new RenamedGuardedCrossRule(sma, ema, close))) {
+            assertThat(RuleSerialization.describe(rule).getComponents()).as(rule.getClass().getSimpleName())
+                    .extracting(ComponentDescriptor::getType)
+                    .containsExactly("SMAIndicator", "EMAIndicator", "ClosePriceIndicator");
+        }
+    }
+
     private static void assertCopySatisfiedAt(Rule rule, Integer... indexes) {
         BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3, 4, 5, 6).build();
 
-        assertThat(satisfiedIndexes(RuleCopies.copy(rule), series, null)).containsExactly(indexes);
+        // A failed copy returns the source, which would satisfy the check below
+        Rule copy = RuleCopies.copy(rule);
+        assertNotSame(rule, copy);
+        assertThat(satisfiedIndexes(copy, series, null)).containsExactly(indexes);
         assertThat(satisfiedIndexes(Rule.fromJson(series, rule.toJson()), series, null)).containsExactly(indexes);
     }
 
@@ -1622,6 +1658,58 @@ public class RuleSerializationTest {
                 .filter(index -> rule.isSatisfied(index, record))
                 .boxed()
                 .toList();
+    }
+
+    public static final class GuardedCrossRule extends AbstractRule {
+        private final CrossIndicator cross;
+        private final Indicator<Num> reference;
+
+        public GuardedCrossRule(Indicator<Num> first, Indicator<Num> second, Indicator<Num> reference) {
+            this.cross = new CrossIndicator(second, first);
+            this.reference = reference;
+        }
+
+        @Override
+        public boolean isSatisfied(int index, TradingRecord tradingRecord) {
+            return cross.getValue(index) && !reference.getValue(index).isNaN();
+        }
+    }
+
+    public static final class RenamedGuardedCrossRule extends AbstractRule {
+        private final CrossIndicator cross;
+        private final Indicator<Num> baseline;
+
+        public RenamedGuardedCrossRule(Indicator<Num> first, Indicator<Num> second, Indicator<Num> reference) {
+            this.cross = new CrossIndicator(second, first);
+            this.baseline = reference;
+        }
+
+        @Override
+        public boolean isSatisfied(int index, TradingRecord tradingRecord) {
+            return cross.getValue(index) && !baseline.getValue(index).isNaN();
+        }
+    }
+
+    /** Declares the fields of its second and fourth parameters first. */
+    public static final class PartlyRenamedFieldsRule extends AbstractRule {
+        private final Rule guard;
+        private final Rule left;
+        private final Indicator<Num> slow;
+        private final Indicator<Num> fast;
+
+        public PartlyRenamedFieldsRule(Rule firstOperand, Rule guard, Indicator<Num> firstIndicator,
+                Indicator<Num> slow) {
+            this.guard = guard;
+            this.left = firstOperand;
+            this.slow = slow;
+            this.fast = firstIndicator;
+        }
+
+        @Override
+        public boolean isSatisfied(int index, TradingRecord tradingRecord) {
+            return left.isSatisfied(index, tradingRecord) && !guard.isSatisfied(index, tradingRecord)
+                    && fast.getValue(index).isGreaterThan(slow.getValue(index));
+        }
     }
 
     public static final class RenamedFieldsRule extends AbstractRule {
