@@ -1643,6 +1643,19 @@ public class RuleSerializationTest {
         }
     }
 
+    @Test
+    void nestedComponentsStandInForCompositeFieldNextToNamedBooleanOperand() {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3, 4, 5).build();
+        ClosePriceIndicator close = new ClosePriceIndicator(series);
+        SMAIndicator sma = new SMAIndicator(close, 3);
+        EMAIndicator ema = new EMAIndicator(close, 3);
+        Rule rule = new BooleanGuardedCrossRule(new CrossIndicator(close, sma), sma, ema);
+
+        assertThat(RuleSerialization.describe(rule).getComponents()).extracting(ComponentDescriptor::getType)
+                .containsExactly("CrossIndicator", "SMAIndicator", "EMAIndicator");
+        assertNotSame(rule, RuleCopies.copy(rule));
+    }
+
     private static void assertCopySatisfiedAt(Rule rule, Integer... indexes) {
         BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3, 4, 5, 6).build();
 
@@ -1687,6 +1700,22 @@ public class RuleSerializationTest {
         @Override
         public boolean isSatisfied(int index, TradingRecord tradingRecord) {
             return cross.getValue(index) && !baseline.getValue(index).isNaN();
+        }
+    }
+
+    /** The cross field could fill the guard parameter, but the guard field does. */
+    public static final class BooleanGuardedCrossRule extends AbstractRule {
+        private final Indicator<Boolean> guard;
+        private final CrossIndicator cross;
+
+        public BooleanGuardedCrossRule(Indicator<Boolean> guard, Indicator<Num> first, Indicator<Num> second) {
+            this.guard = guard;
+            this.cross = new CrossIndicator(second, first);
+        }
+
+        @Override
+        public boolean isSatisfied(int index, TradingRecord tradingRecord) {
+            return guard.getValue(index) && cross.getValue(index);
         }
     }
 

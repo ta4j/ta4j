@@ -1556,11 +1556,11 @@ public final class RuleSerialization {
 
         /**
          * Lists, in field order, the rules and indicators for parameters that no field
-         * is named after. A field that can fill a parameter counts as an operand; its
-         * nested components are parts of that operand and are left out, so they cannot
-         * replace another operand or fill an optional one that is absent. The nested
-         * components of any other field, such as a {@link CrossIndicator}, stand in for
-         * it.
+         * is named after. A field that is named after a parameter, or that can fill one
+         * no field is named after, counts as an operand; its nested components are
+         * parts of that operand and are left out, so they cannot replace another
+         * operand or fill an optional one that is absent. The nested components of any
+         * other field, such as a {@link CrossIndicator}, stand in for it.
          */
         private static Map<String, Object> unnamedComponents(Rule rule, Parameter[] parameters,
                 Map<String, Object> values) {
@@ -1569,12 +1569,14 @@ public final class RuleSerialization {
             for (int index = 0; index < parameters.length; index++) {
                 Parameter parameter = parameters[index];
                 String name = parameterName(parameter, index);
+                if (acceptsComponent(rule, parameter, values.get(name))) {
+                    operands.add(name);
+                    named.add(name);
+                    continue;
+                }
                 values.forEach((key, value) -> {
                     if (acceptsComponent(rule, parameter, value)) {
                         operands.add(key);
-                        if (key.equals(name)) {
-                            named.add(key);
-                        }
                     }
                 });
             }
