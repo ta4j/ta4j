@@ -18,6 +18,7 @@ import org.ta4j.core.serialization.DescriptorTrust.ResolvedType;
 
 import java.lang.reflect.*;
 import java.util.*;
+import java.util.function.Predicate;
 
 /**
  * Serializes and deserializes {@link Rule} instances into structured
@@ -1425,7 +1426,8 @@ public final class RuleSerialization {
                 }
 
                 if (Rule.class.isAssignableFrom(type)) {
-                    Match match = findMatch(values, used, value -> value instanceof Rule && value != rule);
+                    Match match = findComponentMatch(values, used, name,
+                            value -> value instanceof Rule && value != rule);
                     if (match == null) {
                         return Optional.empty();
                     }
@@ -1434,7 +1436,8 @@ public final class RuleSerialization {
                 }
 
                 if (Indicator.class.isAssignableFrom(type)) {
-                    Match match = findIndicatorMatch(values, used, parameter);
+                    Match match = findComponentMatch(values, used, name,
+                            value -> value instanceof Indicator<?> indicator && indicatorAccepts(parameter, indicator));
                     if (match == null) {
                         return Optional.empty();
                     }
@@ -1543,22 +1546,22 @@ public final class RuleSerialization {
             return "arg" + index;
         }
 
-        private static Match findIndicatorMatch(Map<String, Object> values, Set<String> used, Parameter parameter) {
-            for (Map.Entry<String, Object> entry : values.entrySet()) {
-                if (used.contains(entry.getKey())) {
-                    continue;
-                }
-                Object value = entry.getValue();
-                if (!(value instanceof Indicator<?> indicator)) {
-                    continue;
-                }
-                if (!indicatorAccepts(parameter, indicator)) {
-                    continue;
-                }
-                used.add(entry.getKey());
-                return new Match(entry.getKey(), indicator);
+        /**
+         * Finds the rule or indicator for a constructor parameter: the field with the
+         * parameter's name, else the rule's first unused field, else the first unused
+         * component nested in a field. Taking a nested component while a field is still
+         * unused would replace an operand with a part of another operand.
+         */
+        private static Match findComponentMatch(Map<String, Object> values, Set<String> used, String name,
+                Predicate<Object> filter) {
+            Match match = findMatchByName(values, used, name, filter);
+            if (match != null) {
+                return match;
             }
-            return null;
+            Map<String, Object> fields = new LinkedHashMap<>(values);
+            fields.keySet().removeIf(key -> key.contains(FieldExtractor.NESTED_KEY_SEPARATOR));
+            match = findMatch(fields, used, filter);
+            return match != null ? match : findMatch(values, used, filter);
         }
 
         private static boolean indicatorAccepts(Parameter parameter, Indicator<?> indicator) {
@@ -1601,7 +1604,7 @@ public final class RuleSerialization {
         }
 
         private static Match findMatchByName(Map<String, Object> values, Set<String> used, String key,
-                java.util.function.Predicate<Object> filter) {
+                Predicate<Object> filter) {
             if (key == null || key.isBlank() || used.contains(key)) {
                 return null;
             }
@@ -1613,8 +1616,7 @@ public final class RuleSerialization {
             return null;
         }
 
-        private static Match findMatch(Map<String, Object> values, Set<String> used,
-                java.util.function.Predicate<Object> filter) {
+        private static Match findMatch(Map<String, Object> values, Set<String> used, Predicate<Object> filter) {
             for (Map.Entry<String, Object> entry : values.entrySet()) {
                 if (used.contains(entry.getKey())) {
                     continue;
@@ -2015,6 +2017,8 @@ public final class RuleSerialization {
 
     private static final class FieldExtractor {
 
+        private static final String NESTED_KEY_SEPARATOR = ".";
+
         private static Map<String, Object> extract(Rule rule) {
             Map<String, Object> values = new LinkedHashMap<>();
             Class<?> type = rule.getClass();
@@ -2069,6 +2073,7 @@ public final class RuleSerialization {
          * This method uses reflection to find getter methods that return
          * {@link Indicator} or {@link Rule} types, and extracts those nested components
          * so they can be matched against constructor parameters during deserialization.
+         * Rules nested in a rule field are not extracted.
          *
          * @param value    the field value (may be a composite indicator or rule)
          * @param fieldKey the field name to use as a prefix for nested component keys
@@ -2106,6 +2111,12 @@ public final class RuleSerialization {
                     continue;
                 }
 
+                // A rule field is an operand of its own. Offering its operands too would let
+                // them fill parameters whose own field is null, such as an optional rule.
+                if (isRule && value instanceof Rule) {
+                    continue;
+                }
+
                 // Skip if this is just the field's own getter (would cause infinite recursion)
                 // We're looking for getters that return nested components, not the field itself
                 if (methodName.equals("getClass") || methodName.equals("getBarSeries")) {
@@ -2117,7 +2128,7 @@ public final class RuleSerialization {
                     if (nestedValue != null) {
                         // Use method name (without "get" prefix, lowercased) as suffix
                         String suffix = methodName.substring(3); // Remove "get" prefix
-                        String nestedKey = fieldKey + "." + Character.toLowerCase(suffix.charAt(0))
+                        String nestedKey = fieldKey + NESTED_KEY_SEPARATOR + Character.toLowerCase(suffix.charAt(0))
                                 + suffix.substring(1);
                         values.put(nestedKey, nestedValue);
                     }
