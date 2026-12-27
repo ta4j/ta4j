@@ -337,7 +337,8 @@ public abstract class CachedIndicator<T> extends AbstractIndicator<T> {
             }
             Bar bar;
             try {
-                bar = series.getLastBar();
+                // An append can move the terminal index after the snapshot.
+                bar = series.getBar(endIndex);
             } catch (IndexOutOfBoundsException cleared) {
                 // The series can be cleared after the non-empty snapshot.
                 return null;

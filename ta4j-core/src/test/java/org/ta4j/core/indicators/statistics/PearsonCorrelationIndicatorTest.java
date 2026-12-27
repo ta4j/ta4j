@@ -476,11 +476,11 @@ public class PearsonCorrelationIndicatorTest extends AbstractIndicatorTest<Indic
         AtomicBoolean clearOnCapture = new AtomicBoolean();
         BarSeries second = new BaseBarSeries("cleared", first.getBarData()) {
             @Override
-            public Bar getLastBar() {
+            public Bar getBar(int index) {
                 if (clearOnCapture.getAndSet(false)) {
                     clear();
                 }
-                return super.getLastBar();
+                return super.getBar(index);
             }
         };
         var source = new ClosePriceIndicator(second) {
