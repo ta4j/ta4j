@@ -1414,6 +1414,7 @@ public final class RuleSerialization {
             Parameter[] parameters = constructor.getParameters();
             List<Argument> arguments = new ArrayList<>(parameters.length);
             Set<String> used = new LinkedHashSet<>();
+            Map<String, Object> unnamed = unnamedComponents(rule, parameters, values);
 
             for (int index = 0; index < parameters.length; index++) {
                 Parameter parameter = parameters[index];
@@ -1426,8 +1427,8 @@ public final class RuleSerialization {
                 }
 
                 if (Rule.class.isAssignableFrom(type)) {
-                    Match match = findComponentMatch(values, used, name,
-                            value -> value instanceof Rule && value != rule);
+                    Match match = findComponentMatch(values, unnamed, used, name,
+                            value -> acceptsComponent(rule, parameter, value));
                     if (match == null) {
                         return Optional.empty();
                     }
@@ -1436,8 +1437,8 @@ public final class RuleSerialization {
                 }
 
                 if (Indicator.class.isAssignableFrom(type)) {
-                    Match match = findComponentMatch(values, used, name,
-                            value -> value instanceof Indicator<?> indicator && indicatorAccepts(parameter, indicator));
+                    Match match = findComponentMatch(values, unnamed, used, name,
+                            value -> acceptsComponent(rule, parameter, value));
                     if (match == null) {
                         return Optional.empty();
                     }
@@ -1546,22 +1547,49 @@ public final class RuleSerialization {
             return "arg" + index;
         }
 
-        /**
-         * Finds the rule or indicator for a constructor parameter: the field with the
-         * parameter's name, else the rule's first unused field, else the first unused
-         * component nested in a field. Taking a nested component while a field is still
-         * unused would replace an operand with a part of another operand.
-         */
-        private static Match findComponentMatch(Map<String, Object> values, Set<String> used, String name,
-                Predicate<Object> filter) {
-            Match match = findMatchByName(values, used, name, filter);
-            if (match != null) {
-                return match;
+        private static boolean acceptsComponent(Rule owner, Parameter parameter, Object value) {
+            if (Rule.class.isAssignableFrom(parameter.getType())) {
+                return parameter.getType().isInstance(value) && value != owner;
             }
-            Map<String, Object> fields = new LinkedHashMap<>(values);
-            fields.keySet().removeIf(key -> key.contains(FieldExtractor.NESTED_KEY_SEPARATOR));
-            match = findMatch(fields, used, filter);
-            return match != null ? match : findMatch(values, used, filter);
+            return value instanceof Indicator<?> indicator && indicatorAccepts(parameter, indicator);
+        }
+
+        /**
+         * Lists, in field order, the rules and indicators for parameters that no field
+         * is named after. A field that can fill a parameter counts as an operand; its
+         * nested components are parts of that operand and are left out, so they cannot
+         * replace another operand or fill an optional one that is absent. The nested
+         * components of any other field, such as a {@link CrossIndicator}, stand in for
+         * it.
+         */
+        private static Map<String, Object> unnamedComponents(Rule rule, Parameter[] parameters,
+                Map<String, Object> values) {
+            Set<String> operands = new HashSet<>();
+            Set<String> named = new HashSet<>();
+            for (int index = 0; index < parameters.length; index++) {
+                Parameter parameter = parameters[index];
+                String name = parameterName(parameter, index);
+                values.forEach((key, value) -> {
+                    if (acceptsComponent(rule, parameter, value)) {
+                        operands.add(key);
+                        if (key.equals(name)) {
+                            named.add(key);
+                        }
+                    }
+                });
+            }
+            Map<String, Object> unnamed = new LinkedHashMap<>(values);
+            unnamed.keySet().removeIf(key -> {
+                int separator = key.indexOf(FieldExtractor.NESTED_KEY_SEPARATOR);
+                return separator < 0 ? named.contains(key) : operands.contains(key.substring(0, separator));
+            });
+            return unnamed;
+        }
+
+        private static Match findComponentMatch(Map<String, Object> values, Map<String, Object> unnamed,
+                Set<String> used, String name, Predicate<Object> filter) {
+            Match match = findMatchByName(values, used, name, filter);
+            return match != null ? match : findMatch(unnamed, used, filter);
         }
 
         private static boolean indicatorAccepts(Parameter parameter, Indicator<?> indicator) {
@@ -2073,7 +2101,6 @@ public final class RuleSerialization {
          * This method uses reflection to find getter methods that return
          * {@link Indicator} or {@link Rule} types, and extracts those nested components
          * so they can be matched against constructor parameters during deserialization.
-         * Rules nested in a rule field are not extracted.
          *
          * @param value    the field value (may be a composite indicator or rule)
          * @param fieldKey the field name to use as a prefix for nested component keys
@@ -2108,12 +2135,6 @@ public final class RuleSerialization {
                 boolean isRule = Rule.class.isAssignableFrom(returnType);
 
                 if (!isIndicator && !isRule) {
-                    continue;
-                }
-
-                // A rule field is an operand of its own. Offering its operands too would let
-                // them fill parameters whose own field is null, such as an optional rule.
-                if (isRule && value instanceof Rule) {
                     continue;
                 }
 
