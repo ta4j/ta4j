@@ -235,7 +235,8 @@ public class PearsonCorrelationIndicator extends RecursiveCachedIndicator<Num> {
                 IntFunction<Num> xDelta = scaledDeltas(indicator1, start, index);
                 IntFunction<Num> yDelta = scaledDeltas(indicator2, start, index);
                 return xDelta == null || yDelta == null ? NaN
-                        : CorrelationWindowSupport.centeredPearson(numFactory, xDelta, yDelta, normalizationCount);
+                        : CorrelationWindowSupport.centeredPearson(numFactory, xDelta, yDelta, normalizationCount,
+                                PearsonCorrelationIndicator::markResultTransient);
             }
             if (!finiteMoments || !xVariance.isPositive() || !yVariance.isPositive()) {
                 return NaN;

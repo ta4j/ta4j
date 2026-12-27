@@ -362,13 +362,14 @@ public class PearsonCorrelationIndicatorTest extends AbstractIndicatorTest<Indic
 
     @Test
     public void changingAnInputDuringRecoveryMakesTheResultTransient() {
-        assertTransientUpdate(false, false, false);
-        assertTransientUpdate(true, false, false);
-        assertTransientUpdate(true, true, false);
-        assertTransientUpdate(true, false, true);
+        assertTransientUpdate(-1, false, false);
+        assertTransientUpdate(0, false, false);
+        assertTransientUpdate(1, false, false);
+        assertTransientUpdate(1, true, false);
+        assertTransientUpdate(1, false, true);
     }
 
-    private void assertTransientUpdate(boolean deferPublication, boolean swapInputs, boolean sameSeries) {
+    private void assertTransientUpdate(int sharedIndex, boolean swapInputs, boolean sameSeries) {
         BarSeries first = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2).build();
         BarSeries second = new ConcurrentBarSeriesBuilder().withNumFactory(numFactory).build();
         for (int value = 1; value <= 2; value++) {
@@ -383,7 +384,10 @@ public class PearsonCorrelationIndicatorTest extends AbstractIndicatorTest<Indic
                     .add();
         }
         ConcurrentBarSeries writer = new ConcurrentBarSeriesBuilder().withNumFactory(numFactory).build();
-        writer.addBar(second.getLastBar());
+        boolean deferPublication = sharedIndex >= 0;
+        if (deferPublication) {
+            writer.addBar(second.getBar(sharedIndex));
+        }
         var x = new FixedIndicator<>(sameSeries ? second : first, numOf(1e-80), numOf(1e-80 * (1 + 5e-8)));
         var y = new ClosePriceIndicator(second) {
             private int lastBarReads;
@@ -395,7 +399,7 @@ public class PearsonCorrelationIndicatorTest extends AbstractIndicatorTest<Indic
                 // read also tries the rolling update before falling back.
                 if (index == 1 && ++lastBarReads == (sameSeries ? 4 : 3)) {
                     if (deferPublication) {
-                        writer.addPrice(numFactory.three());
+                        writer.addPrice(sharedIndex == 0 ? numFactory.numOf("2e31") : numFactory.three());
                     } else {
                         second.addPrice(numFactory.three());
                     }
@@ -412,7 +416,7 @@ public class PearsonCorrelationIndicatorTest extends AbstractIndicatorTest<Indic
         } else {
             assertTrue(correlation.getValue(1).isNaN());
         }
-        assertNumEquals(numFactory.one(), correlation.getValue(1), 1e-12);
+        assertNumEquals(numOf(sharedIndex == 0 ? -1 : 1), correlation.getValue(1), 1e-12);
     }
 
     @Test

@@ -235,7 +235,7 @@ final class CorrelationWindowSupport {
         // would round it to exactly zero).
         try {
             return centeredPearson(numFactory, scaledDeltas(firstValues, firstScale),
-                    scaledDeltas(secondValues, secondScale), sampleCount);
+                    scaledDeltas(secondValues, secondScale), sampleCount, null);
         } catch (ArithmeticException unrepresentable) {
             return NaN.NaN;
         }
@@ -258,7 +258,7 @@ final class CorrelationWindowSupport {
     }
 
     static Num centeredPearson(NumFactory numFactory, IntFunction<Num> firstDelta, IntFunction<Num> secondDelta,
-            int sampleCount) {
+            int sampleCount, Runnable onInputChange) {
         Num firstDeltaSum = numFactory.zero();
         Num secondDeltaSum = numFactory.zero();
         for (int i = 0; i < sampleCount; i++) {
@@ -271,14 +271,28 @@ final class CorrelationWindowSupport {
         Num covariance = numFactory.zero();
         Num firstVariance = numFactory.zero();
         Num secondVariance = numFactory.zero();
+        Num firstCheck = numFactory.zero();
+        Num secondCheck = numFactory.zero();
         for (int i = 0; i < sampleCount; i++) {
-            Num firstCentered = firstDelta.apply(i).minus(firstMeanDelta);
-            Num secondCentered = secondDelta.apply(i).minus(secondMeanDelta);
+            Num x = firstDelta.apply(i);
+            Num y = secondDelta.apply(i);
+            if (onInputChange != null) {
+                firstCheck = firstCheck.plus(x);
+                secondCheck = secondCheck.plus(y);
+            }
+            Num firstCentered = x.minus(firstMeanDelta);
+            Num secondCentered = y.minus(secondMeanDelta);
             covariance = covariance.plus(firstCentered.multipliedBy(secondCentered));
             firstVariance = firstVariance.plus(firstCentered.multipliedBy(firstCentered));
             secondVariance = secondVariance.plus(secondCentered.multipliedBy(secondCentered));
         }
 
+        // A peer series can defer publishing a shared bar's change. Check that
+        // the means still describe the second pass. Array inputs are stable.
+        if (onInputChange != null && (!firstCheck.isEqual(firstDeltaSum) || !secondCheck.isEqual(secondDeltaSum))) {
+            onInputChange.run();
+            return NaN.NaN;
+        }
         Num denominatorSquared = firstVariance.multipliedBy(secondVariance);
         if (!Num.isFinite(denominatorSquared) || !denominatorSquared.isPositive()) {
             return NaN.NaN;
