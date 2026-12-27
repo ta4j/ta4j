@@ -1644,16 +1644,50 @@ public class RuleSerializationTest {
     }
 
     @Test
-    void nestedComponentsStandInForCompositeFieldNextToNamedBooleanOperand() {
+    void nestedComponentsStandInForCompositeFieldNextToBooleanOperand() {
         BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3, 4, 5).build();
         ClosePriceIndicator close = new ClosePriceIndicator(series);
         SMAIndicator sma = new SMAIndicator(close, 3);
         EMAIndicator ema = new EMAIndicator(close, 3);
-        Rule rule = new BooleanGuardedCrossRule(new CrossIndicator(close, sma), sma, ema);
+        CrossIndicator guard = new CrossIndicator(close, sma);
+
+        for (Rule rule : List.of(new BooleanGuardedCrossRule(guard, sma, ema),
+                new RenamedBooleanGuardedCrossRule(guard, sma, ema))) {
+            assertThat(RuleSerialization.describe(rule).getComponents()).as(rule.getClass().getSimpleName())
+                    .extracting(ComponentDescriptor::getType)
+                    .containsExactly("CrossIndicator", "SMAIndicator", "EMAIndicator");
+            assertNotSame(rule, RuleCopies.copy(rule));
+        }
+    }
+
+    @Test
+    void nestedComponentsAreIgnoredWhenFieldsFillEveryParameter() {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3, 4, 5).build();
+        ClosePriceIndicator close = new ClosePriceIndicator(series);
+        Rule rule = new DerivedCrossRule(new CrossIndicator(close, new SMAIndicator(close, 3)),
+                new EMAIndicator(close, 3));
 
         assertThat(RuleSerialization.describe(rule).getComponents()).extracting(ComponentDescriptor::getType)
-                .containsExactly("CrossIndicator", "SMAIndicator", "EMAIndicator");
-        assertNotSame(rule, RuleCopies.copy(rule));
+                .containsExactly("CrossIndicator", "EMAIndicator");
+    }
+
+    @Test
+    void nestedComponentsOfTwoCompositeFieldsStayApart() {
+        BarSeries series = new MockBarSeriesBuilder().withData(5, 7, 6, 9, 4, 8, 3, 11, 10, 2).build();
+        ClosePriceIndicator close = new ClosePriceIndicator(series);
+        Rule rule = new TwoCrossesRule(close, new SMAIndicator(close, 2), new EMAIndicator(close, 3),
+                new SMAIndicator(close, 4));
+        List<ComponentDescriptor> expected = RuleSerialization.describe(rule).getComponents();
+
+        assertThat(expected).extracting(ComponentDescriptor::getType)
+                .containsExactly("ClosePriceIndicator", "SMAIndicator", "EMAIndicator", "SMAIndicator");
+        assertThat(expected).extracting(ComponentDescriptor::getLabel).doesNotHaveDuplicates();
+        Rule copy = RuleCopies.copy(rule);
+        assertNotSame(rule, copy);
+        assertThat(RuleSerialization.describe(copy).getComponents()).isEqualTo(expected);
+        ComponentDescriptor descriptor = ComponentSerialization.parse(rule.toJson());
+        Rule restored = RuleSerialization.fromTrustedDescriptor(series, descriptor);
+        assertThat(RuleSerialization.describe(restored).getComponents()).isEqualTo(expected);
     }
 
     private static void assertCopySatisfiedAt(Rule rule, Integer... indexes) {
@@ -1716,6 +1750,58 @@ public class RuleSerializationTest {
         @Override
         public boolean isSatisfied(int index, TradingRecord tradingRecord) {
             return guard.getValue(index) && cross.getValue(index);
+        }
+    }
+
+    /**
+     * Like {@link BooleanGuardedCrossRule}, but no field has a parameter's name.
+     */
+    public static final class RenamedBooleanGuardedCrossRule extends AbstractRule {
+        private final Indicator<Boolean> condition;
+        private final CrossIndicator cross;
+
+        public RenamedBooleanGuardedCrossRule(Indicator<Boolean> guard, Indicator<Num> first, Indicator<Num> second) {
+            this.condition = guard;
+            this.cross = new CrossIndicator(second, first);
+        }
+
+        @Override
+        public boolean isSatisfied(int index, TradingRecord tradingRecord) {
+            return condition.getValue(index) && cross.getValue(index);
+        }
+    }
+
+    /** Derives the cross field, which is not an operand, from its reference. */
+    public static final class DerivedCrossRule extends AbstractRule {
+        private final Indicator<Boolean> guard;
+        private final CrossIndicator cross;
+        private final Indicator<Num> baseline;
+
+        public DerivedCrossRule(Indicator<Boolean> guard, Indicator<Num> reference) {
+            this.guard = guard;
+            this.cross = new CrossIndicator(new SMAIndicator(reference, 2), new SMAIndicator(reference, 3));
+            this.baseline = reference;
+        }
+
+        @Override
+        public boolean isSatisfied(int index, TradingRecord tradingRecord) {
+            return guard.getValue(index) && cross.getValue(index) && !baseline.getValue(index).isNaN();
+        }
+    }
+
+    public static final class TwoCrossesRule extends AbstractRule {
+        private final CrossIndicator entry;
+        private final CrossIndicator filter;
+
+        public TwoCrossesRule(Indicator<Num> firstUp, Indicator<Num> firstLow, Indicator<Num> secondUp,
+                Indicator<Num> secondLow) {
+            this.entry = new CrossIndicator(firstLow, firstUp);
+            this.filter = new CrossIndicator(secondLow, secondUp);
+        }
+
+        @Override
+        public boolean isSatisfied(int index, TradingRecord tradingRecord) {
+            return entry.getValue(index) || filter.getValue(index);
         }
     }
 

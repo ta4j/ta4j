@@ -1414,6 +1414,7 @@ public final class RuleSerialization {
             Parameter[] parameters = constructor.getParameters();
             List<Argument> arguments = new ArrayList<>(parameters.length);
             Set<String> used = new LinkedHashSet<>();
+            Set<String> labels = new HashSet<>();
             Map<String, Object> unnamed = unnamedComponents(rule, parameters, values);
 
             for (int index = 0; index < parameters.length; index++) {
@@ -1432,7 +1433,7 @@ public final class RuleSerialization {
                     if (match == null) {
                         return Optional.empty();
                     }
-                    arguments.add(Argument.rule(name, type, (Rule) match.value, match.label()));
+                    arguments.add(Argument.rule(name, type, (Rule) match.value, match.label(labels)));
                     continue;
                 }
 
@@ -1442,7 +1443,7 @@ public final class RuleSerialization {
                     if (match == null) {
                         return Optional.empty();
                     }
-                    arguments.add(Argument.indicator(name, type, (Indicator<?>) match.value, match.label()));
+                    arguments.add(Argument.indicator(name, type, (Indicator<?>) match.value, match.label(labels)));
                     continue;
                 }
 
@@ -1556,29 +1557,36 @@ public final class RuleSerialization {
 
         /**
          * Lists, in field order, the rules and indicators for parameters that no field
-         * is named after. A field that is named after a parameter, or that can fill one
-         * no field is named after, counts as an operand; its nested components are
-         * parts of that operand and are left out, so they cannot replace another
-         * operand or fill an optional one that is absent. The nested components of any
-         * other field, such as a {@link CrossIndicator}, stand in for it.
+         * is named after. Fields fill parameters first by name, then in order. The
+         * nested components of a field that fills one are parts of that operand and are
+         * left out, so they cannot replace another operand or fill an optional one that
+         * is absent. The nested components of any other field, such as a
+         * {@link CrossIndicator}, stand in for it when the fields alone leave a
+         * parameter open.
          */
         private static Map<String, Object> unnamedComponents(Rule rule, Parameter[] parameters,
                 Map<String, Object> values) {
-            Set<String> operands = new HashSet<>();
+            Map<String, Object> fields = new LinkedHashMap<>(values);
+            fields.keySet().removeIf(key -> key.contains(FieldExtractor.NESTED_KEY_SEPARATOR));
             Set<String> named = new HashSet<>();
+            List<Parameter> open = new ArrayList<>();
             for (int index = 0; index < parameters.length; index++) {
                 Parameter parameter = parameters[index];
-                String name = parameterName(parameter, index);
-                if (acceptsComponent(rule, parameter, values.get(name))) {
-                    operands.add(name);
-                    named.add(name);
-                    continue;
+                boolean component = Rule.class.isAssignableFrom(parameter.getType())
+                        || Indicator.class.isAssignableFrom(parameter.getType());
+                if (component && findMatchByName(fields, named, parameterName(parameter, index),
+                        value -> acceptsComponent(rule, parameter, value)) == null) {
+                    open.add(parameter);
                 }
-                values.forEach((key, value) -> {
-                    if (acceptsComponent(rule, parameter, value)) {
-                        operands.add(key);
-                    }
-                });
+            }
+            Set<String> operands = new HashSet<>(named);
+            boolean fieldsSuffice = true;
+            for (Parameter parameter : open) {
+                fieldsSuffice &= findMatch(fields, operands, value -> acceptsComponent(rule, parameter, value)) != null;
+            }
+            if (fieldsSuffice) {
+                fields.keySet().removeAll(named);
+                return fields;
             }
             Map<String, Object> unnamed = new LinkedHashMap<>(values);
             unnamed.keySet().removeIf(key -> {
@@ -1716,9 +1724,17 @@ public final class RuleSerialization {
     }
 
     private record Match(String key, Object value) {
-        private String label() {
-            int lastDot = key.lastIndexOf('.');
-            return lastDot >= 0 ? key.substring(lastDot + 1) : key;
+        /**
+         * Returns a label no earlier component of the same rule has, because a
+         * component is looked up by its label when the rule is rebuilt.
+         */
+        private String label(Set<String> labels) {
+            String name = key.substring(key.lastIndexOf('.') + 1);
+            String label = name;
+            for (int suffix = 2; !labels.add(label); suffix++) {
+                label = name + suffix;
+            }
+            return label;
         }
     }
 
