@@ -4,6 +4,8 @@
 package org.ta4j.core.analysis;
 
 import java.util.ConcurrentModificationException;
+import java.util.List;
+
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.util.Objects;
 import java.util.stream.Stream;
@@ -173,9 +175,8 @@ public final class CumulativePnL implements PerformanceIndicator {
      * Calculates the cumulative PnL for a single position.
      *
      * <p>
-     * A position whose exit has fills on several bars counts as closed at the first
-     * one. Build the curve from the position or its trading record to value each
-     * fill at its own bar.
+     * A position whose exit has fills on several bars is valued fill by fill, each
+     * at its own bar, as in a curve built from the position.
      *
      * @param position   the position
      * @param finalIndex the final index to calculate up to
@@ -186,11 +187,11 @@ public final class CumulativePnL implements PerformanceIndicator {
      */
     @Override
     public void calculatePosition(Position position, int finalIndex) {
-        AnalysisPositionSupport.PricedPosition priced = AnalysisPositionSupport.pricePosition(this, barSeries, position,
-                finalIndex, window, true);
-        if (priced != null) {
+        List<AnalysisPositionSupport.PricedPosition> priced = AnalysisPositionSupport.pricePositions(this, barSeries,
+                position, finalIndex, window, true);
+        if (!priced.isEmpty()) {
             AnalysisPositionSupport.updateCapturedCurve(barSeries, window, priced, values,
-                    staged -> calculatePosition(position, finalIndex, window, staged, priced));
+                    (staged, part) -> calculatePosition(part.position(), finalIndex, window, staged, part));
         }
     }
 

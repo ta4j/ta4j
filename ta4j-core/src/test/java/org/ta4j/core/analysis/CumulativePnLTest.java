@@ -24,6 +24,7 @@ import org.ta4j.core.ExecutionMatchPolicy;
 import org.ta4j.core.ExecutionSide;
 import org.ta4j.core.Position;
 import org.ta4j.core.Trade;
+import org.ta4j.core.TradeFill;
 import org.ta4j.core.ConstrainedSeriesSupport;
 import org.ta4j.core.Trade.TradeType;
 import org.ta4j.core.analysis.cost.FixedTransactionCostModel;
@@ -1072,5 +1073,24 @@ public class CumulativePnLTest extends AbstractIndicatorTest<org.ta4j.core.Indic
                 () -> curve.calculatePosition(race.position(), PreWindowCostRace.WINDOW_END));
 
         assertEquals(before, curve.stream().toList());
+    }
+
+    @Test
+    public void calculatePositionMatchesConstructorForAggregateExit() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory)
+                .withData(100d, 100d, 100d, 100d, 110d)
+                .build();
+        Trade entry = Trade.fromFills(TradeType.BUY, List.of(new TradeFill(0, numFactory.hundred(), numFactory.two())));
+        Trade exit = Trade.fromFills(TradeType.SELL, List.of(new TradeFill(2, numFactory.hundred(), numFactory.one()),
+                new TradeFill(4, numFactory.numOf(110), numFactory.one())));
+        Position position = new Position(entry, exit);
+
+        CumulativePnL expected = new CumulativePnL(series, position);
+        CumulativePnL actual = new CumulativePnL(series, new BaseTradingRecord());
+        actual.calculatePosition(position, 4);
+
+        for (int i = 0; i <= 4; i++) {
+            assertNumEquals(expected.getValue(i), actual.getValue(i));
+        }
     }
 }
