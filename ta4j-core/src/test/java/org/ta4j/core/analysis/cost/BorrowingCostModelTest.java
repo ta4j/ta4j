@@ -289,6 +289,18 @@ class BorrowingCostModelTest {
     }
 
     @Test
+    void seriesClearedDuringTheCalculationIsUndefined() {
+        NumFactory factory = DoubleNumFactory.getInstance();
+        BarSeries series = sessionWeek(factory);
+        BorrowingCostModel model = new BorrowingCostModel(series, 0.001, (after, through) -> {
+            series.clear();
+            return HOURLY.accrualsBetween(after, through);
+        }, Applicability.SHORT_ONLY);
+
+        assertTrue(model.calculate(shortPosition(factory, model, 0, 2)).isNaN());
+    }
+
+    @Test
     void missingInputsDoNotMatterWhileNothingIsHeld() {
         NumFactory factory = DoubleNumFactory.getInstance();
         BarSeries series = sessionWeek(factory);

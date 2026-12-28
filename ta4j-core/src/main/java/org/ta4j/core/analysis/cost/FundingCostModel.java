@@ -163,16 +163,13 @@ public final class FundingCostModel implements CostModel {
             end = Math.min(end, lastFillIndex(exit));
         }
         for (long index = start; index <= end; index++) {
-            Num settlement = settlement(entry, exit, (int) index);
+            Num settlement = settlement(entry, exit, (int) index, rateWindow, markWindow);
             if (settlement != null) {
                 total = accumulate(total, settlement);
             }
         }
         if (start <= end) {
-            rateWindow.validate(rates);
-            if (marks != rates) {
-                markWindow.validate(marks);
-            }
+            validateHistory(rateWindow, markWindow);
         }
         return total;
     }
@@ -216,7 +213,7 @@ public final class FundingCostModel implements CostModel {
 
         Num total = rates.numFactory().zero();
         for (long index = start; index < firstIndex && index <= end; index++) {
-            Num settlement = settlement(entry, exit, (int) index);
+            Num settlement = settlement(entry, exit, (int) index, rateWindow, markWindow);
             if (settlement != null) {
                 total = accumulate(total, settlement);
             }
@@ -225,7 +222,7 @@ public final class FundingCostModel implements CostModel {
         for (int offset = 0; offset < costs.length; offset++) {
             int index = firstIndex + offset;
             if (index >= start && index <= end) {
-                Num settlement = settlement(entry, exit, index);
+                Num settlement = settlement(entry, exit, index, rateWindow, markWindow);
                 if (settlement != null) {
                     total = accumulate(total, settlement);
                     cost = total;
@@ -234,10 +231,7 @@ public final class FundingCostModel implements CostModel {
             costs[offset] = index < entry.getIndex() ? zero : cost;
         }
         if (start <= end) {
-            rateWindow.validate(rates);
-            if (marks != rates) {
-                markWindow.validate(marks);
-            }
+            validateHistory(rateWindow, markWindow);
         }
         return costs;
     }
@@ -257,6 +251,25 @@ public final class FundingCostModel implements CostModel {
             return Num.isFinite(sum) ? sum : NaN.NaN;
         } catch (ArithmeticException e) {
             return NaN.NaN;
+        }
+    }
+
+    private void validateHistory(InputWindow rateWindow, InputWindow markWindow) {
+        BarSeries rates = fundingRate.getBarSeries();
+        BarSeries marks = markPrice.getBarSeries();
+        rateWindow.validate(rates);
+        if (marks != rates) {
+            markWindow.validate(marks);
+        }
+    }
+
+    private Num settlement(Trade entry, Trade exit, int index, InputWindow rateWindow, InputWindow markWindow) {
+        try {
+            return settlement(entry, exit, index);
+        } catch (IndexOutOfBoundsException e) {
+            // bars removed mid-calculation call for a retry, not this exception
+            validateHistory(rateWindow, markWindow);
+            throw e;
         }
     }
 
