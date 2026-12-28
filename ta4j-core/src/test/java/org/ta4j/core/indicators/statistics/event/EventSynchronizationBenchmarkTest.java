@@ -19,10 +19,10 @@ import org.ta4j.core.mocks.MockBarSeriesBuilder;
 import org.ta4j.core.num.DoubleNumFactory;
 
 /**
- * Regression instrument for the CF-453 performance requirements: sparse events
- * over 100,000 bars with roughly 1,000 predicted and 1,000 reference events,
- * evaluated both as one terminal range and as every rolling window of a 200-bar
- * indicator.
+ * Regression instrument for the event-synchronization performance requirements:
+ * sparse events over 100,000 bars with roughly 1,000 predicted and 1,000
+ * reference events, evaluated both as one terminal range and as every rolling
+ * window of a 200-bar indicator.
  *
  * <p>
  * This is not a brittle wall-clock assertion: it verifies result correctness at

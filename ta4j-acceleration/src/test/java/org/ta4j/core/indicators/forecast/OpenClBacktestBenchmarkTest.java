@@ -42,7 +42,7 @@ class OpenClBacktestBenchmarkTest {
         long elapsed = NativeBenchmarkSupport.evaluate(new OpenClAccelerationProvider(), forecast, from,
                 forecast.getBarSeries().getEndIndex());
         Path output = Path.of(System.getProperty("ta4j.acceleration.benchmark.output",
-                ".agents/benchmarks/cf-336-validation/cf-336-transparent-opencl-backtest.json"));
+                ".agents/benchmarks/opencl-validation/transparent-opencl-backtest.json"));
         Files.createDirectories(output.toAbsolutePath().normalize().getParent());
         String report = "{\n  \"schemaVersion\": 1,\n  \"backend\": \"opencl\",\n"
                 + "  \"dispatchMode\": \"explicit-native\",\n  \"scalarNanos\": " + scalarNanos + ",\n"
