@@ -443,7 +443,7 @@ unless `--retrospective` is given, and ranks by enrollment order unless
 score, not a forecast: poor calibration or worse-than-baseline loss are
 reported results, and nothing here claims predictive efficacy.
 
-### Parent/child scale relations (`CF-588`)
+### Parent/child scale relations
 
 An `explore` recipe may add a `hierarchy` to ask whether a coarse-scale impulse
 is subdivided at a finer scale:
@@ -494,7 +494,7 @@ lists its child pivots with their confirmation bars and every predicate with its
 explanation, and says so when more child pivots exist than the sidecar stores. Runs without a
 `hierarchy` write no `relations/` directory.
 
-### Corrective families (`CF-589`, experimental)
+### Corrective families (experimental)
 
 On top of a `hierarchy`, an `explore` recipe may opt into corrective-family
 experiments. Each profile is a strict, independently selectable hypothesis, not
