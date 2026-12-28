@@ -134,7 +134,7 @@ public class InPositionPercentageCriterion extends AbstractAnalysisCriterion {
         }
         int beginIndex = tradingRecord.getStartIndex(series);
         int endIndex = tradingRecord.getEndIndex(series);
-        if (endIndex < beginIndex || tradingRecord.getPositionCount() == 0) {
+        if (endIndex < beginIndex) {
             return numFactory.zero();
         }
         var totalDuration = durationBetween(series, beginIndex, endIndex);
