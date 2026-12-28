@@ -206,7 +206,12 @@ public final class BorrowingCostModel implements CostModel {
             window = FundingCostModel.InputWindow.capture(series);
             entryRetained = window.beginIndex() <= entryIndex && entryIndex <= window.endIndex();
             if (entryRetained) {
-                costs = accruals.calculate(position, firstIndex, finalIndex);
+                try {
+                    costs = accruals.calculate(position, firstIndex, finalIndex);
+                } catch (IndexOutOfBoundsException e) {
+                    window.validate(series);
+                    throw e;
+                }
             } else {
                 costs = FundingCostModel.costsForRange(firstIndex, finalIndex);
                 Arrays.fill(costs, series.numFactory().zero());
