@@ -171,6 +171,9 @@ public final class BorrowingCostModel implements CostModel {
     /**
      * Single-pass override of {@link CostModel#calculate(Position, int, int)}.
      *
+     * @throws NullPointerException            if the position is null
+     * @throws IllegalArgumentException        if the range is negative, reversed or
+     *                                         too long
      * @throws ConcurrentModificationException if the series kept changing during
      *                                         the calculation
      * @since 0.31.2
@@ -178,12 +181,13 @@ public final class BorrowingCostModel implements CostModel {
     @Override
     public Num[] calculate(Position position, int firstIndex, int finalIndex) {
         Objects.requireNonNull(position, "position");
-        int endIndex = mark.getBarSeries().getEndIndex();
-        Num[] costs = accruals.calculate(position, firstIndex, finalIndex);
         if (!borrows(position)) {
+            Num[] costs = FundingCostModel.costsForRange(firstIndex, finalIndex);
             Arrays.fill(costs, mark.getBarSeries().numFactory().zero());
             return costs;
         }
+        int endIndex = mark.getBarSeries().getEndIndex();
+        Num[] costs = accruals.calculate(position, firstIndex, finalIndex);
         for (int offset = 0; offset < costs.length; offset++) {
             costs[offset] = borrowingCost(position, firstIndex + offset, endIndex, costs[offset]);
         }

@@ -244,6 +244,21 @@ class BorrowingCostModelTest {
     }
 
     @Test
+    void sideThatDoesNotBorrowNeverReadsTheAccrualInputs() {
+        NumFactory factory = DoubleNumFactory.getInstance();
+        BarSeries series = sessionWeek(factory);
+        BorrowingCostModel model = new BorrowingCostModel(series, 0.001, (after, through) -> {
+            throw new IllegalStateException("schedule read");
+        }, Applicability.LONG_ONLY);
+        Position position = shortPosition(factory, model, 0, 3);
+
+        assertNumEquals(0, model.calculate(position));
+        assertCosts(model.calculate(position, 0, 4), 0, 0, 0, 0, 0);
+        assertThrows(IllegalArgumentException.class, () -> model.calculate(position, 2, 1));
+        assertThrows(IllegalArgumentException.class, () -> model.calculate(position, -1, 1));
+    }
+
+    @Test
     void schedulesCountHalfOpenRanges() {
         Instant ten = Instant.parse("2026-01-10T10:00:00Z");
         assertEquals(0, HOURLY.accrualsBetween(ten, ten.plusSeconds(3599)));

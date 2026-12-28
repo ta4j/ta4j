@@ -191,11 +191,7 @@ public final class FundingCostModel implements CostModel {
     }
 
     private Num[] evaluate(Position position, int firstIndex, int finalIndex) {
-        long length = (long) finalIndex - firstIndex + 1;
-        if (firstIndex < 0 || finalIndex < firstIndex || length > Integer.MAX_VALUE) {
-            throw new IllegalArgumentException("Invalid index range");
-        }
-        Num[] costs = new Num[(int) length];
+        Num[] costs = costsForRange(firstIndex, finalIndex);
         Trade entry = position.getEntry();
         if (entry == null) {
             Arrays.fill(costs, calculate(position, firstIndex));
@@ -244,6 +240,14 @@ public final class FundingCostModel implements CostModel {
             }
         }
         return costs;
+    }
+
+    static Num[] costsForRange(int firstIndex, int finalIndex) {
+        long length = (long) finalIndex - firstIndex + 1;
+        if (firstIndex < 0 || finalIndex < firstIndex || length > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException("Invalid index range");
+        }
+        return new Num[(int) length];
     }
 
     private static Num accumulate(Num total, Num settlement) {
