@@ -4,6 +4,7 @@
 package org.ta4j.core.analysis.cost;
 
 import java.math.BigDecimal;
+import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -54,7 +55,7 @@ import org.ta4j.core.num.Num;
  *
  * <p>
  * The cost is {@code NaN} when it cannot be determined: a rate or mark needed
- * for an accrual is missing, the series no longer retains the entry bar, or a
+ * for an accrual is missing, the series does not hold the entry bar, or a
  * position closed after the last bar. An open position accrues through the last
  * bar.
  *
@@ -161,11 +162,10 @@ public final class BorrowingCostModel implements CostModel {
     @Override
     public Num calculate(Position position, int finalIndex) {
         Objects.requireNonNull(position, "position");
-        if (!borrows(position)) {
+        if (!borrows(position) || finalIndex <= position.getEntry().getIndex()) {
             return mark.getBarSeries().numFactory().zero();
         }
-        int endIndex = mark.getBarSeries().getEndIndex();
-        return borrowingCost(position, finalIndex, endIndex, accruals.calculate(position, finalIndex));
+        return calculate(position, finalIndex, finalIndex)[0];
     }
 
     /**
@@ -186,10 +186,27 @@ public final class BorrowingCostModel implements CostModel {
             Arrays.fill(costs, mark.getBarSeries().numFactory().zero());
             return costs;
         }
-        int endIndex = mark.getBarSeries().getEndIndex();
-        Num[] costs = accruals.calculate(position, firstIndex, finalIndex);
+        BarSeries series = mark.getBarSeries();
+        int exitIndex = position.isClosed() ? FundingCostModel.lastFillIndex(position.getExit()) : -1;
+        int requiredEnd = Math.min(finalIndex, exitIndex);
+        int endIndex;
+        Num[] costs;
+        do {
+            endIndex = series.getEndIndex();
+            costs = accruals.calculate(position, firstIndex, finalIndex);
+            // The exit bar was appended meanwhile, so it is priced after all.
+        } while (endIndex < requiredEnd && requiredEnd <= series.getEndIndex());
+
+        // Read after the accruals to notice an eviction during their calculation.
+        int entryIndex = position.getEntry().getIndex();
+        boolean entryRetained = series.getBeginIndex() <= entryIndex && entryIndex <= series.getEndIndex();
         for (int offset = 0; offset < costs.length; offset++) {
-            costs[offset] = borrowingCost(position, firstIndex + offset, endIndex, costs[offset]);
+            int index = firstIndex + offset;
+            if (index > entryIndex && (!entryRetained || Math.min(index, exitIndex) > endIndex)) {
+                costs[offset] = NaN.NaN;
+            } else if (position.getEntry().isSell() && !costs[offset].isZero()) {
+                costs[offset] = costs[offset].negate();
+            }
         }
         return costs;
     }
@@ -201,20 +218,6 @@ public final class BorrowingCostModel implements CostModel {
         case LONG_ONLY -> entry.isBuy();
         case SHORT_ONLY -> entry.isSell();
         };
-    }
-
-    // The begin index is read after the accruals so that an eviction during their
-    // calculation is noticed.
-    private Num borrowingCost(Position position, int index, int endIndex, Num signedCost) {
-        Trade entry = position.getEntry();
-        if (index > entry.getIndex()) {
-            boolean closedAfterEnd = position.isClosed()
-                    && Math.min(index, FundingCostModel.lastFillIndex(position.getExit())) > endIndex;
-            if (closedAfterEnd || entry.getIndex() < mark.getBarSeries().getBeginIndex()) {
-                return NaN.NaN;
-            }
-        }
-        return entry.isBuy() || signedCost.isZero() ? signedCost : signedCost.negate();
     }
 
     /**
@@ -332,18 +335,29 @@ public final class BorrowingCostModel implements CostModel {
             BarSeries series = getBarSeries();
             Instant previousEnd = series.getBar(index - 1).getEndTime();
             Instant end = series.getBar(index).getEndTime();
-            long total = schedule.accrualsBetween(previousEnd, end);
-            long beforeEnd = schedule.accrualsBetween(previousEnd, end.minusNanos(1));
-            if (beforeEnd < 0 || total < beforeEnd) {
+            try {
+                long total = schedule.accrualsBetween(previousEnd, end);
+                long beforeEnd = schedule.accrualsBetween(previousEnd, end.minusNanos(1));
+                if (beforeEnd < 0 || total < beforeEnd) {
+                    return NaN.NaN;
+                }
+                return charge(index - 1, beforeEnd).plus(charge(index, total - beforeEnd));
+            } catch (ArithmeticException | DateTimeException e) {
+                // unrepresentable result, or a bar time outside the calendar's range
                 return NaN.NaN;
             }
-            return charge(index - 1, beforeEnd).plus(charge(index, total - beforeEnd));
         }
 
         private Num charge(int index, long count) {
             Num accrualCount = getBarSeries().numFactory().numOf(count);
-            return count == 0 ? accrualCount
-                    : rate.getValue(index).multipliedBy(mark.getValue(index)).multipliedBy(accrualCount);
+            if (count == 0) {
+                return accrualCount;
+            }
+            Num rateValue = rate.getValue(index);
+            Num markValue = mark.getValue(index);
+            Num charge = rateValue.multipliedBy(markValue);
+            boolean underflow = charge.isZero() && !rateValue.isZero() && !markValue.isZero();
+            return underflow ? NaN.NaN : charge.multipliedBy(accrualCount);
         }
 
         @Override

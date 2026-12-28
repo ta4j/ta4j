@@ -251,9 +251,13 @@ public final class FundingCostModel implements CostModel {
     }
 
     private static Num accumulate(Num total, Num settlement) {
-        // two finite settlements can still overflow the running total
-        Num sum = total.plus(settlement);
-        return Num.isFinite(sum) ? sum : NaN.NaN;
+        try {
+            // two finite settlements can still overflow the running total
+            Num sum = total.plus(settlement);
+            return Num.isFinite(sum) ? sum : NaN.NaN;
+        } catch (ArithmeticException e) {
+            return NaN.NaN;
+        }
     }
 
     private Num settlement(Trade entry, Trade exit, int index) {
@@ -261,12 +265,20 @@ public final class FundingCostModel implements CostModel {
         if (!Num.isValid(rate) || rate.isZero()) {
             return null;
         }
+        Num held = heldAmount(entry, exit, index);
+        if (held.isZero()) {
+            return null;
+        }
         Num mark = stableRead(markPrice, index);
-        Num cost = rate.multipliedBy(mark).multipliedBy(heldAmount(entry, exit, index));
-        if (!Num.isFinite(rate) || !Num.isFinite(mark) || !Num.isFinite(cost)) {
+        try {
+            Num cost = rate.multipliedBy(mark).multipliedBy(held);
+            if (!Num.isFinite(rate) || !Num.isFinite(mark) || !Num.isFinite(cost)) {
+                return NaN.NaN;
+            }
+            return entry.isBuy() ? cost : cost.negate();
+        } catch (ArithmeticException e) {
             return NaN.NaN;
         }
-        return entry.isBuy() ? cost : cost.negate();
     }
 
     private static Num stableRead(Indicator<Num> indicator, int index) {

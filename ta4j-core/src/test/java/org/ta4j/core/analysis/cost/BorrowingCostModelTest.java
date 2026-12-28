@@ -9,6 +9,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.ta4j.core.TestUtils.assertNumEquals;
 
+import java.math.MathContext;
+import java.math.RoundingMode;
 import java.time.DayOfWeek;
 import java.time.Duration;
 import java.time.Instant;
@@ -256,6 +258,76 @@ class BorrowingCostModelTest {
         assertCosts(model.calculate(position, 0, 4), 0, 0, 0, 0, 0);
         assertThrows(IllegalArgumentException.class, () -> model.calculate(position, 2, 1));
         assertThrows(IllegalArgumentException.class, () -> model.calculate(position, -1, 1));
+    }
+
+    @Test
+    void exitBarAppendedDuringTheCalculationIsPriced() {
+        NumFactory factory = DoubleNumFactory.getInstance();
+        BarSeries series = series(factory);
+        addBar(series, "2026-01-10T10:00:00Z", 100);
+        addBar(series, "2026-01-10T11:00:00Z", 100);
+        BorrowingCostModel model = new BorrowingCostModel(series, 0.001, (after, through) -> {
+            if (series.getEndIndex() == 1) {
+                addBar(series, "2026-01-10T12:00:00Z", 100);
+            }
+            return HOURLY.accrualsBetween(after, through);
+        }, Applicability.SHORT_ONLY);
+
+        assertNumEquals(2, model.calculate(shortPosition(factory, model, 0, 2)));
+    }
+
+    @Test
+    void clearedSeriesIsUndefined() {
+        NumFactory factory = DoubleNumFactory.getInstance();
+        BarSeries series = sessionWeek(factory);
+        BorrowingCostModel model = new BorrowingCostModel(series, 0.001, HOURLY, Applicability.SHORT_ONLY);
+        Position open = new Position(Trade.sellAt(0, factory.hundred(), factory.two()), new ZeroCostModel(), model);
+        series.clear();
+
+        assertNumEquals(0, model.calculate(open, 0));
+        assertTrue(model.calculate(open, 1).isNaN());
+    }
+
+    @Test
+    void missingInputsDoNotMatterWhileNothingIsHeld() {
+        NumFactory factory = DoubleNumFactory.getInstance();
+        BarSeries series = sessionWeek(factory);
+        Indicator<Num> rates = new FixedNumIndicator(series, 0.001, Double.NaN, Double.NaN, Double.NaN);
+        BorrowingCostModel model = new BorrowingCostModel(rates, new ClosePriceIndicator(series),
+                AccrualSchedule.daily(LocalTime.MIDNIGHT, NEW_YORK), Applicability.SHORT_ONLY);
+        Trade entry = Trade.fromFills(TradeType.SELL, List.of(new TradeFill(0, factory.hundred(), factory.numOf(10))));
+        Trade exit = Trade.fromFills(TradeType.BUY, List.of(new TradeFill(1, factory.hundred(), factory.numOf(10)),
+                new TradeFill(3, factory.hundred(), factory.one())));
+
+        assertNumEquals(1, model.calculate(new Position(entry, exit, RecordedTradeCostModel.INSTANCE, model)));
+    }
+
+    @Test
+    void unrepresentableChargesAreUndefined() {
+        BarSeries tiny = series(DoubleNumFactory.getInstance());
+        addBar(tiny, "2026-01-10T10:00:00Z", 1e-200);
+        addBar(tiny, "2026-01-10T11:00:00Z", 1e-200);
+        BorrowingCostModel underflow = new BorrowingCostModel(tiny, 1e-200, HOURLY, Applicability.SHORT_ONLY);
+        assertTrue(underflow.calculate(shortPosition(tiny.numFactory(), underflow, 0, 1)).isNaN());
+
+        NumFactory exact = DecimalNumFactory.getInstance(new MathContext(2, RoundingMode.UNNECESSARY));
+        BarSeries inexact = series(exact);
+        addBar(inexact, "2026-01-10T10:00:00Z", 1.1);
+        addBar(inexact, "2026-01-10T11:00:00Z", 1.1);
+        BorrowingCostModel model = new BorrowingCostModel(inexact, 0.11, HOURLY, Applicability.SHORT_ONLY);
+        Position position = new Position(Trade.sellAt(0, exact.one(), exact.one()), new ZeroCostModel(), model);
+        assertTrue(model.calculate(position, 1).isNaN());
+    }
+
+    @Test
+    void barTimesOutsideTheCalendarAreUndefined() {
+        BarSeries series = series(DoubleNumFactory.getInstance());
+        addBar(series, "2026-01-10T10:00:00Z", 100);
+        addBar(series, Instant.MAX.toString(), 100);
+        BorrowingCostModel model = new BorrowingCostModel(series, 0.001,
+                AccrualSchedule.daily(LocalTime.MIDNIGHT, NEW_YORK), Applicability.SHORT_ONLY);
+
+        assertTrue(model.calculate(shortPosition(series.numFactory(), model, 0, 1)).isNaN());
     }
 
     @Test
