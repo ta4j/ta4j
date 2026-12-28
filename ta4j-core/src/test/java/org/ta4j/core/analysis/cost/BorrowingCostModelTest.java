@@ -322,6 +322,13 @@ class BorrowingCostModelTest {
         BorrowingCostModel underflow = new BorrowingCostModel(tiny, 1e-200, HOURLY, Applicability.SHORT_ONLY);
         assertTrue(underflow.calculate(shortPosition(tiny.numFactory(), underflow, 0, 1)).isNaN());
 
+        BarSeries unit = series(tiny.numFactory());
+        addBar(unit, "2026-01-10T10:00:00Z", 1);
+        addBar(unit, "2026-01-10T11:00:00Z", 1);
+        BorrowingCostModel tinyAmount = new BorrowingCostModel(unit, 1e-200, HOURLY, Applicability.SHORT_ONLY);
+        Trade dust = Trade.sellAt(0, unit.numFactory().one(), unit.numFactory().numOf(1e-200));
+        assertTrue(tinyAmount.calculate(new Position(dust, new ZeroCostModel(), tinyAmount), 1).isNaN());
+
         NumFactory exact = DecimalNumFactory.getInstance(new MathContext(2, RoundingMode.UNNECESSARY));
         BarSeries inexact = series(exact);
         addBar(inexact, "2026-01-10T10:00:00Z", 1.1);

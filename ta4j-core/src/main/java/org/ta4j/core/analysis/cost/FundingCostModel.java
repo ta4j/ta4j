@@ -285,7 +285,8 @@ public final class FundingCostModel implements CostModel {
         Num mark = stableRead(markPrice, index);
         try {
             Num cost = rate.multipliedBy(mark).multipliedBy(held);
-            if (!Num.isFinite(rate) || !Num.isFinite(mark) || !Num.isFinite(cost)) {
+            boolean underflow = cost.isZero() && !mark.isZero();
+            if (!Num.isFinite(rate) || !Num.isFinite(mark) || !Num.isFinite(cost) || underflow) {
                 return NaN.NaN;
             }
             return entry.isBuy() ? cost : cost.negate();
