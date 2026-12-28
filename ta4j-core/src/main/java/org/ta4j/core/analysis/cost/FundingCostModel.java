@@ -285,7 +285,7 @@ public final class FundingCostModel implements CostModel {
             try {
                 return readNonTransient(indicator::getValue, index);
             } catch (TransientValueException e) {
-                throw new ConcurrentModificationException("Transient funding input at index " + index, e);
+                throw new ConcurrentModificationException("Transient holding cost input at index " + index, e);
             }
         }
     }
@@ -319,7 +319,7 @@ public final class FundingCostModel implements CostModel {
 
     // An aggregate exit's index is its first fill; funding continues until its
     // last fill closes the remaining quantity.
-    private static int lastFillIndex(Trade exit) {
+    static int lastFillIndex(Trade exit) {
         int last = exit.getIndex();
         List<TradeFill> fills = exit.getRecordedFills();
         if (fills != null) {
@@ -364,7 +364,7 @@ public final class FundingCostModel implements CostModel {
             series.withReadLock(() -> {
                 if (series.getBeginIndex() != beginIndex || series.getEndIndex() < endIndex
                         || series.getBarHistoryRevision() != revision) {
-                    throw new ConcurrentModificationException("Funding input history changed during evaluation");
+                    throw new ConcurrentModificationException("Holding cost input history changed during evaluation");
                 }
             });
         }
