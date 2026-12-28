@@ -5,6 +5,7 @@ package org.ta4j.core.backtest;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Duration;
 import java.util.List;
@@ -19,10 +20,16 @@ import org.ta4j.core.BarSeries;
 import org.ta4j.core.BarSeries.BarSeriesChangeSnapshot;
 import org.ta4j.core.ConcurrentBarSeries;
 import org.ta4j.core.ConstrainedSeriesSupport;
+import org.ta4j.core.Position;
+import org.ta4j.core.Trade;
+import org.ta4j.core.analysis.cost.BorrowingCostModel;
+import org.ta4j.core.analysis.cost.LinearBorrowingCostModel.Applicability;
+import org.ta4j.core.analysis.cost.ZeroCostModel;
 import org.ta4j.core.indicators.ParabolicSarIndicator;
 import org.ta4j.core.indicators.helpers.ClosePriceIndicator;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
 import org.ta4j.core.num.DoubleNumFactory;
+import org.ta4j.core.num.Num;
 import org.ta4j.core.num.NumFactory;
 
 public class RunWindowBarSeriesTest {
@@ -158,6 +165,22 @@ public class RunWindowBarSeriesTest {
             }
             new ParabolicSarIndicator(window).getValue(window.getBeginIndex());
         }
+    }
+
+    @Test
+    public void borrowingCostOfAnEntryBeforeTheWindowIsUndefined() {
+        BarSeries delegate = ConstrainedSeriesSupport.offsetSeries("run_window_borrowing", numFactory, 2, 3, 0, 10d,
+                11d, 12d, 13d);
+        BorrowingCostModel model = new BorrowingCostModel(new RunWindowBarSeries(delegate, 3), 0.001,
+                (after, through) -> 1, Applicability.BOTH);
+        Position position = new Position(Trade.buyAt(1, numFactory.numOf(11), numFactory.one()),
+                Trade.sellAt(3, numFactory.numOf(13), numFactory.one()), new ZeroCostModel(), model);
+
+        assertTrue(model.calculate(position).isNaN());
+        Num[] costs = model.calculate(position, 1, 3);
+        assertTrue(costs[0].isZero());
+        assertTrue(costs[1].isNaN());
+        assertTrue(costs[2].isNaN());
     }
 
     private record RunWindowCase(String name, BarSeries delegate, int windowEnd, int beginIndex, int endIndex,

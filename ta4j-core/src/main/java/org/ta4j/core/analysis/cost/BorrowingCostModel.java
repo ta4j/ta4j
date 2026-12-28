@@ -198,17 +198,23 @@ public final class BorrowingCostModel implements CostModel {
         BarSeries series = mark.getBarSeries();
         int exitIndex = position.isClosed() ? FundingCostModel.lastFillIndex(position.getExit()) : -1;
         int requiredEnd = Math.min(finalIndex, exitIndex);
+        int entryIndex = position.getEntry().getIndex();
         FundingCostModel.InputWindow window;
+        boolean entryRetained;
         Num[] costs;
         do {
             window = FundingCostModel.InputWindow.capture(series);
-            costs = accruals.calculate(position, firstIndex, finalIndex);
+            entryRetained = window.beginIndex() <= entryIndex && entryIndex <= window.endIndex();
+            if (entryRetained) {
+                costs = accruals.calculate(position, firstIndex, finalIndex);
+            } else {
+                costs = FundingCostModel.costsForRange(firstIndex, finalIndex);
+                Arrays.fill(costs, series.numFactory().zero());
+            }
             window.validate(series);
             // The exit bar was appended meanwhile, so it is priced after all.
         } while (window.endIndex() < requiredEnd && requiredEnd <= series.getEndIndex());
 
-        int entryIndex = position.getEntry().getIndex();
-        boolean entryRetained = window.beginIndex() <= entryIndex && entryIndex <= window.endIndex();
         for (int offset = 0; offset < costs.length; offset++) {
             int index = firstIndex + offset;
             if (index > entryIndex && (!entryRetained || Math.min(index, exitIndex) > window.endIndex())) {
