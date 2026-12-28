@@ -21,6 +21,7 @@ import org.ta4j.core.analysis.cost.CostModel;
 import org.ta4j.core.analysis.cost.LinearBorrowingCostModel.Applicability;
 import org.ta4j.core.analysis.cost.LinearTransactionCostModel;
 import org.ta4j.core.backtest.BarSeriesManager;
+import org.ta4j.core.backtest.TradeOnCurrentCloseModel;
 import org.ta4j.core.indicators.averages.SMAIndicator;
 import org.ta4j.core.indicators.helpers.ClosePriceIndicator;
 import org.ta4j.core.num.Num;
@@ -54,7 +55,8 @@ public class TradeCost {
                 AccrualSchedule.every(Duration.ofHours(1)), Applicability.SHORT_ONLY);
 
         // Running the strategy
-        BarSeriesManager seriesManager = new BarSeriesManager(series, transactionCostModel, borrowingCostModel);
+        BarSeriesManager seriesManager = new BarSeriesManager(series, transactionCostModel, borrowingCostModel,
+                new TradeOnCurrentCloseModel());
         Trade.TradeType entryTrade = Trade.TradeType.SELL;
         TradingRecord tradingRecord = seriesManager.run(strategy, entryTrade);
 
