@@ -571,11 +571,27 @@ determine the holding duration.
 For example, borrowing two assets at an entry price of 100 for four index steps
 at 1% per step costs 8, even if the exit price is 250. A Friday-to-Monday hold
 spanning one index step costs 2 with those same inputs; it does not automatically
-charge for three calendar days. A daily or annual rate must not be substituted
-without choosing the intended time and mark convention. Exchange/instrument
-calendar, mark and rate inputs belong to an explicitly selected holding-cost
-model through the existing `CostModel` seam, rather than a silent change to the
-legacy formula.
+charge for three calendar days, so do not supply a daily or annual rate.
+
+`BorrowingCostModel` charges `rate * mark * held quantity` at each of the venue's
+own accrual times instead. The rate is per accrual, and an `AccrualSchedule` says
+when the venue accrues:
+
+| Venue convention | Schedule |
+| -- | -- |
+| Around the clock, hourly | `AccrualSchedule.every(Duration.ofHours(1))` |
+| Every calendar day, weekends included | `AccrualSchedule.daily(time, zone)` |
+| Trading calendar: none on holidays, several on some days | `AccrualSchedule.daily(time, zone, accrualsPerDate)` |
+| Anything else | your own `AccrualSchedule` |
+
+Each accrual uses the rate and mark of the last bar ended by then. Ten shares
+shorted at Friday's close of 110 with a rate of `0.36 / 360` cost 1.10 per day,
+so 3.30 by Monday's close with a midnight schedule. Pass indicators for
+historical rates or another mark, such as a 102% collateral mark. A missing rate,
+mark or entry bar makes the cost `NaN` instead of undercharging, so keep the bars
+of the whole hold when limiting the series length. ta4j ships no venue rates or
+holiday calendars. Use `FundingCostModel` for perpetual futures funding, which
+one side pays to the other.
 
 Fair-value/NAV marks remain the default and intentionally exclude hypothetical
 exit costs. Accrued borrowing and realized transaction fees are distinct from a

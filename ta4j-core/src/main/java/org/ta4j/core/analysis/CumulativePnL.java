@@ -172,6 +172,11 @@ public final class CumulativePnL implements PerformanceIndicator {
     /**
      * Calculates the cumulative PnL for a single position.
      *
+     * <p>
+     * A position whose exit has fills on several bars counts as closed at the first
+     * one. Build the curve from the position or its trading record to value each
+     * fill at its own bar.
+     *
      * @param position   the position
      * @param finalIndex the final index to calculate up to
      * @throws ConcurrentModificationException if a bar this curve was materialized
