@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.ta4j.core.TestUtils.assertNumEquals;
 
+import java.math.BigDecimal;
 import java.math.MathContext;
 import java.math.RoundingMode;
 import java.time.DayOfWeek;
@@ -301,6 +302,25 @@ class BorrowingCostModelTest {
     }
 
     @Test
+    void exitBarRemovedDuringTheCalculationIsUndefined() {
+        NumFactory factory = DoubleNumFactory.getInstance();
+        BarSeries series = series(factory);
+        addBar(series, "2026-01-10T10:00:00Z", 100);
+        addBar(series, "2026-01-10T11:00:00Z", 100);
+        addBar(series, "2026-01-10T12:00:00Z", 100);
+        BorrowingCostModel model = new BorrowingCostModel(series, 0.001, (after, through) -> {
+            if (series.getEndIndex() == 2) {
+                series.clear();
+                addBar(series, "2026-01-10T10:00:00Z", 100);
+                addBar(series, "2026-01-10T11:00:00Z", 100);
+            }
+            return HOURLY.accrualsBetween(after, through);
+        }, Applicability.SHORT_ONLY);
+
+        assertTrue(model.calculate(shortPosition(factory, model, 0, 2)).isNaN());
+    }
+
+    @Test
     void missingInputsDoNotMatterWhileNothingIsHeld() {
         NumFactory factory = DoubleNumFactory.getInstance();
         BarSeries series = sessionWeek(factory);
@@ -387,6 +407,8 @@ class BorrowingCostModelTest {
         Indicator<Num> close = new ClosePriceIndicator(series);
         assertThrows(IllegalArgumentException.class,
                 () -> new BorrowingCostModel(series, Double.NaN, HOURLY, Applicability.BOTH));
+        assertThrows(IllegalArgumentException.class,
+                () -> new BorrowingCostModel(series, new BigDecimal("1E-400"), HOURLY, Applicability.BOTH));
         assertThrows(IllegalArgumentException.class,
                 () -> new BorrowingCostModel(new ClosePriceIndicator(other), close, HOURLY, Applicability.BOTH));
         assertThrows(NullPointerException.class, () -> new BorrowingCostModel(series, 0.001, null, Applicability.BOTH));

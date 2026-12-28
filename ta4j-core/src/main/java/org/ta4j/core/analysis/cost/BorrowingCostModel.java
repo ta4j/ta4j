@@ -79,7 +79,8 @@ public final class BorrowingCostModel implements CostModel {
      * @param schedule       when the venue accrues
      * @param applicability  which position sides borrow
      * @throws NullPointerException     if any argument is null
-     * @throws IllegalArgumentException if the rate is not finite
+     * @throws IllegalArgumentException if the rate is not finite or not
+     *                                  representable by the series' numeric type
      * @since 0.31.2
      */
     public BorrowingCostModel(BarSeries series, Number ratePerAccrual, AccrualSchedule schedule,
@@ -116,7 +117,11 @@ public final class BorrowingCostModel implements CostModel {
         Objects.requireNonNull(ratePerAccrual, "ratePerAccrual");
         try {
             BigDecimal value = new BigDecimal(ratePerAccrual.toString());
-            return new ConstantIndicator<>(series, series.numFactory().numOf(value));
+            Num rate = series.numFactory().numOf(value);
+            if (!Num.isFinite(rate) || rate.isZero() && value.signum() != 0) {
+                throw new IllegalArgumentException("Rate is not representable by the series' numeric type");
+            }
+            return new ConstantIndicator<>(series, rate);
         } catch (NumberFormatException exception) {
             throw new IllegalArgumentException("Rate must be finite", exception);
         }
@@ -196,6 +201,7 @@ public final class BorrowingCostModel implements CostModel {
             costs = accruals.calculate(position, firstIndex, finalIndex);
             // The exit bar was appended meanwhile, so it is priced after all.
         } while (endIndex < requiredEnd && requiredEnd <= series.getEndIndex());
+        endIndex = Math.min(endIndex, series.getEndIndex());
 
         // Read after the accruals to notice an eviction during their calculation.
         int entryIndex = position.getEntry().getIndex();

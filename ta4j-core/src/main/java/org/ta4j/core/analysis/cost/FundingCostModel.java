@@ -278,12 +278,12 @@ public final class FundingCostModel implements CostModel {
         if (!Num.isValid(rate) || rate.isZero()) {
             return null;
         }
-        Num held = heldAmount(entry, exit, index);
-        if (held.isZero()) {
-            return null;
-        }
-        Num mark = stableRead(markPrice, index);
         try {
+            Num held = heldAmount(entry, exit, index);
+            if (held.isZero()) {
+                return null;
+            }
+            Num mark = stableRead(markPrice, index);
             Num cost = rate.multipliedBy(mark).multipliedBy(held);
             boolean underflow = cost.isZero() && !mark.isZero();
             if (!Num.isFinite(rate) || !Num.isFinite(mark) || !Num.isFinite(cost) || underflow) {
