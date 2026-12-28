@@ -191,24 +191,27 @@ public final class BorrowingCostModel implements CostModel {
             Arrays.fill(costs, mark.getBarSeries().numFactory().zero());
             return costs;
         }
+        return FundingCostModel.retrying(() -> evaluate(position, firstIndex, finalIndex));
+    }
+
+    private Num[] evaluate(Position position, int firstIndex, int finalIndex) {
         BarSeries series = mark.getBarSeries();
         int exitIndex = position.isClosed() ? FundingCostModel.lastFillIndex(position.getExit()) : -1;
         int requiredEnd = Math.min(finalIndex, exitIndex);
-        int endIndex;
+        FundingCostModel.InputWindow window;
         Num[] costs;
         do {
-            endIndex = series.getEndIndex();
+            window = FundingCostModel.InputWindow.capture(series);
             costs = accruals.calculate(position, firstIndex, finalIndex);
+            window.validate(series);
             // The exit bar was appended meanwhile, so it is priced after all.
-        } while (endIndex < requiredEnd && requiredEnd <= series.getEndIndex());
-        endIndex = Math.min(endIndex, series.getEndIndex());
+        } while (window.endIndex() < requiredEnd && requiredEnd <= series.getEndIndex());
 
-        // Read after the accruals to notice an eviction during their calculation.
         int entryIndex = position.getEntry().getIndex();
-        boolean entryRetained = series.getBeginIndex() <= entryIndex && entryIndex <= series.getEndIndex();
+        boolean entryRetained = window.beginIndex() <= entryIndex && entryIndex <= window.endIndex();
         for (int offset = 0; offset < costs.length; offset++) {
             int index = firstIndex + offset;
-            if (index > entryIndex && (!entryRetained || Math.min(index, exitIndex) > endIndex)) {
+            if (index > entryIndex && (!entryRetained || Math.min(index, exitIndex) > window.endIndex())) {
                 costs[offset] = NaN.NaN;
             } else if (position.getEntry().isSell() && !costs[offset].isZero()) {
                 costs[offset] = costs[offset].negate();

@@ -20,6 +20,7 @@ import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.Set;
 import java.util.stream.Stream;
 
@@ -318,6 +319,35 @@ class BorrowingCostModelTest {
         }, Applicability.SHORT_ONLY);
 
         assertTrue(model.calculate(shortPosition(factory, model, 0, 2)).isNaN());
+    }
+
+    @Test
+    void exitBarReplacedDuringTheCalculationIsPriced() {
+        NumFactory factory = DoubleNumFactory.getInstance();
+        BarSeries series = series(factory);
+        addBar(series, "2026-01-10T10:00:00Z", 100);
+        addBar(series, "2026-01-10T11:00:00Z", 100);
+        addBar(series, "2026-01-10T12:00:00Z", 100);
+        AtomicInteger calls = new AtomicInteger();
+        BorrowingCostModel model = new BorrowingCostModel(series, 0.001, (after, through) -> {
+            int call = calls.incrementAndGet();
+            if (call == 1) {
+                series.clear();
+                addBar(series, "2026-01-10T10:00:00Z", 100);
+                addBar(series, "2026-01-10T11:00:00Z", 100);
+            } else if (call == 3) {
+                addBar(series, "2026-01-10T12:00:00Z", 100);
+            }
+            return HOURLY.accrualsBetween(after, through);
+        }, Applicability.SHORT_ONLY);
+        Position position = shortPosition(factory, model, 0, 2);
+
+        Num scalar = model.calculate(position);
+        calls.set(0);
+        Num[] range = model.calculate(position, 0, 2);
+
+        assertNumEquals(2, scalar);
+        assertCosts(range, 0, 1, 2);
     }
 
     @Test

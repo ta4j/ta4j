@@ -360,7 +360,7 @@ public final class FundingCostModel implements CostModel {
         return last;
     }
 
-    private static <T> T retrying(Supplier<T> calculation) {
+    static <T> T retrying(Supplier<T> calculation) {
         for (int attempt = 1;; attempt++) {
             try {
                 return calculation.get();
@@ -383,14 +383,14 @@ public final class FundingCostModel implements CostModel {
                 && markPrice == other.markPrice;
     }
 
-    private record InputWindow(int beginIndex, int endIndex, long revision) {
+    record InputWindow(int beginIndex, int endIndex, long revision) {
 
-        private static InputWindow capture(BarSeries series) {
+        static InputWindow capture(BarSeries series) {
             return series.withReadLock(() -> new InputWindow(series.getBeginIndex(), series.getEndIndex(),
                     series.getBarHistoryRevision()));
         }
 
-        private void validate(BarSeries series) {
+        void validate(BarSeries series) {
             series.withReadLock(() -> {
                 if (series.getBeginIndex() != beginIndex || series.getEndIndex() < endIndex
                         || series.getBarHistoryRevision() != revision) {
