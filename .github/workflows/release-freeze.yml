@@ -2,11 +2,8 @@ name: Release Merge Freeze
 
 on:
   workflow_dispatch:
-  pull_request_target:
-    branches: [master]
-    types: [opened, reopened, synchronize, ready_for_review, edited, labeled, unlabeled, closed]
   workflow_run:
-    workflows: [Run Verify]
+    workflows: [Run Verify, Release Freeze Signal]
     types: [completed]
 
 concurrency:

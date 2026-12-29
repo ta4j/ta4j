@@ -1,0 +1,16 @@
+name: Release Freeze Signal
+
+# Unprivileged wake-up for Release Merge Freeze on PR changes that do not start Run Verify.
+on:
+  pull_request:
+    branches: [master]
+    types: [edited, labeled, unlabeled, closed, ready_for_review]
+
+permissions: {}
+
+jobs:
+  signal:
+    name: Signal release freeze reconciliation
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "Release Merge Freeze reconciles from the default branch via workflow_run."
