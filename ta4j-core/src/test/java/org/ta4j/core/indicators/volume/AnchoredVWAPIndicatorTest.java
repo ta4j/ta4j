@@ -80,6 +80,27 @@ public class AnchoredVWAPIndicatorTest extends AbstractIndicatorTest<Indicator<N
         assertNumEquals((13 * 300 + 14 * 250) / 550d, anchored.getValue(4));
     }
 
+    @Test
+    public void deviationAndBandDropEvictedBarsFromTheirFixedWindow() {
+        var anchored = new AnchoredVWAPIndicator(series, 2);
+        var deviation = new VWAPStandardDeviationIndicator(anchored);
+        var upper = new VWAPBandIndicator(anchored, deviation, 2, VWAPBandIndicator.BandType.UPPER);
+        for (int index : new int[] { 4, 3 }) {
+            deviation.getValue(index);
+            upper.getValue(index);
+        }
+
+        series.setMaximumBarCount(2);
+
+        // At index 3 only the price 13 remains in the window.
+        assertNumEquals(0, deviation.getValue(3));
+        assertNumEquals(13, upper.getValue(3));
+        var fresh = new AnchoredVWAPIndicator(series, 2);
+        assertNumEquals(new VWAPStandardDeviationIndicator(fresh).getValue(4), deviation.getValue(4));
+        assertNumEquals(new VWAPBandIndicator(fresh, 2, VWAPBandIndicator.BandType.UPPER).getValue(4),
+                upper.getValue(4));
+    }
+
     /**
      * Implements anchor resets on signal.
      */
