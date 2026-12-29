@@ -94,10 +94,16 @@ public class MoneyFlowIndexIndicator extends CachedIndicator<Num> {
         if (totalMoneyFlowVolume.isZero()) {
             return numFactory.numOf(50);
         }
+        if (!Num.isFinite(totalMoneyFlowVolume)) {
+            // Two finite sums can have a total beyond the double range, their halves cannot
+            Num half = numFactory.numOf(0.5);
+            sumOfPositiveMoneyFlowVolume = sumOfPositiveMoneyFlowVolume.multipliedBy(half);
+            totalMoneyFlowVolume = sumOfPositiveMoneyFlowVolume.plus(sumOfNegativeMoneyFlowVolume.multipliedBy(half));
+        }
 
         // Same as 100 - 100 / (1 + positive / negative), but also defined without
-        // negative money flow
-        return numFactory.hundred().multipliedBy(sumOfPositiveMoneyFlowVolume).dividedBy(totalMoneyFlowVolume);
+        // negative money flow. Dividing first keeps the product in range.
+        return sumOfPositiveMoneyFlowVolume.dividedBy(totalMoneyFlowVolume).multipliedBy(numFactory.hundred());
     }
 
     private Indicator<Num> moneyFlow(BarSeries series, boolean positive) {
