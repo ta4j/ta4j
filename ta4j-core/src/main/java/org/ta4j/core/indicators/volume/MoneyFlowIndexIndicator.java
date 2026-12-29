@@ -77,11 +77,12 @@ public class MoneyFlowIndexIndicator extends CachedIndicator<Num> {
             sumOfPositiveMoneyFlowVolume = numFactory.numOf(sums.positive());
             sumOfNegativeMoneyFlowVolume = numFactory.numOf(sums.negative());
         } else if (barCount > 1 && startIndex >= getBarSeries().getBeginIndex()
-                && (!(numFactory.zero() instanceof DecimalNum decimal)
-                        || decimal.getMathContext().getPrecision() >= 16)) {
+                && !(numFactory.zero() instanceof DecimalNum)) {
             sumOfPositiveMoneyFlowVolume = positiveTotal.getValue(index);
             sumOfNegativeMoneyFlowVolume = negativeTotal.getValue(index);
         } else {
+            // Decimals are rounded too, so a total that subtracts the outgoing flow
+            // could keep an error larger than the flows left in the window
             sumOfPositiveMoneyFlowVolume = numFactory.zero();
             sumOfNegativeMoneyFlowVolume = numFactory.zero();
             for (int i = startIndex; i <= index; i++) {
