@@ -308,4 +308,14 @@ public class CorrelationCoefficientIndicatorTest extends AbstractIndicatorTest<I
                     .isBetween(-1d, -1d + 1e-7);
         }
     }
+
+    @Test
+    public void overflowingCorrelationIsUnavailable() {
+        NumFactory doubles = DoubleNumFactory.getInstance();
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(doubles).withData(1, 2).build();
+        Indicator<Num> up = new FixedIndicator<>(series, doubles.numOf(-1e154), doubles.numOf(1e154));
+        Indicator<Num> down = new FixedIndicator<>(series, doubles.numOf(1e154), doubles.numOf(-1e154));
+
+        assertThat(CorrelationCoefficientIndicator.ofSample(up, down, 2).getValue(1).isNaN()).isTrue();
+    }
 }

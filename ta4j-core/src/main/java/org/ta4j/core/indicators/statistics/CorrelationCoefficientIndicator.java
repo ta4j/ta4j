@@ -112,6 +112,10 @@ public class CorrelationCoefficientIndicator extends CachedIndicator<Num> {
     // Covariance and variances round independently, so a perfect correlation can
     // land just outside [-1, 1].
     private Num clamp(Num correlation) {
+        // A raw DoubleNum NaN compares greater than 1.
+        if (!Num.isFinite(correlation)) {
+            return NaN.NaN;
+        }
         Num one = getBarSeries().numFactory().one();
         if (correlation.isGreaterThan(one)) {
             return one;
