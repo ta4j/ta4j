@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import org.ta4j.core.Indicator;
 import org.ta4j.core.indicators.AbstractIndicatorTest;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
+import org.ta4j.core.num.DoubleNumFactory;
 import org.ta4j.core.num.Num;
 import org.ta4j.core.num.NumFactory;
 
@@ -93,6 +94,28 @@ public class MoneyFlowIndexIndicatorTest extends AbstractIndicatorTest<Indicator
         assertNumEquals(75.0, lastValueWithVolume(10));
         // the same bars with the volume in a unit that is 1000 times smaller
         assertNumEquals(75.0, lastValueWithVolume(10_000));
+    }
+
+    @Test
+    public void givenMoneyFlowsNearDoubleRange_whenGetValue_thenDoNotOverflow() {
+        // 100 * positive overflows, positive + negative does not
+        assertNumEquals(200.0 / 3, valueForDoubleMoneyFlows(2e306, 1e306));
+        assertNumEquals(100.0 / 3, valueForDoubleMoneyFlows(1e306, 2e306));
+        // positive + negative overflows as well
+        assertNumEquals(50, valueForDoubleMoneyFlows(1e308, 1e308));
+        assertNumEquals(60, valueForDoubleMoneyFlows(1.5e308, 1e308));
+        assertNumEquals(40, valueForDoubleMoneyFlows(1e308, 1.5e308));
+        assertNumEquals(100, valueForDoubleMoneyFlows(1e308, 0));
+        assertNumEquals(0, valueForDoubleMoneyFlows(0, 1e308));
+    }
+
+    private static Num valueForDoubleMoneyFlows(double positive, double negative) {
+        var series = new MockBarSeriesBuilder().withNumFactory(DoubleNumFactory.getInstance()).build();
+        series.barBuilder().openPrice(1).closePrice(1).highPrice(1).lowPrice(1).volume(0).add();
+        // typical price 2 after 1, then 1 after 2
+        series.barBuilder().openPrice(2).closePrice(2).highPrice(2).lowPrice(2).volume(positive / 2).add();
+        series.barBuilder().openPrice(1).closePrice(1).highPrice(1).lowPrice(1).volume(negative).add();
+        return new MoneyFlowIndexIndicator(series, 2).getValue(2);
     }
 
     private Num lastValueWithVolume(int volume) {
