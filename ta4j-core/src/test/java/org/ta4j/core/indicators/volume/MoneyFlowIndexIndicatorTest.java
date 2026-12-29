@@ -3,13 +3,28 @@
  */
 package org.ta4j.core.indicators.volume;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.ta4j.core.TestUtils.assertNumEquals;
 
+import java.lang.reflect.Proxy;
+import java.math.BigDecimal;
+import java.math.MathContext;
+import java.util.Collections;
+import java.util.List;
+import java.util.Random;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+
 import org.junit.jupiter.api.Test;
+import org.ta4j.core.Bar;
+import org.ta4j.core.BarSeries;
+import org.ta4j.core.BaseBarSeriesBuilder;
 import org.ta4j.core.Indicator;
 import org.ta4j.core.indicators.AbstractIndicatorTest;
+import org.ta4j.core.indicators.helpers.TypicalPriceIndicator;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
 import org.ta4j.core.num.DoubleNumFactory;
 import org.ta4j.core.num.Num;
@@ -107,6 +122,257 @@ public class MoneyFlowIndexIndicatorTest extends AbstractIndicatorTest<Indicator
         assertNumEquals(40, valueForDoubleMoneyFlows(1e308, 1.5e308));
         assertNumEquals(100, valueForDoubleMoneyFlows(1e308, 0));
         assertNumEquals(0, valueForDoubleMoneyFlows(0, 1e308));
+    }
+
+    @Test
+    public void givenDirectionalDoubleSumBeyondRange_whenGetValue_thenReturnShare() {
+        double[] prices = { 1, 2, 3, 2, 3, 4, 3, 4 };
+        double[] volumes = { 0, 8e307, 5e307, 1e307, 5e307, 4e307, 5e307, 4e307 };
+        var series = doubleSeries(prices, volumes);
+        var mfi = new MoneyFlowIndexIndicator(series, 4);
+        for (int i = 4; i < prices.length; i++) {
+            assertEquals(exactValue(series, 4, i), mfi.getValue(i).doubleValue(), 1e-10);
+        }
+    }
+
+    @Test
+    public void givenDoubleFlowsOfVeryDifferentSize_whenLargeFlowLeavesWindow_thenKeepSmallFlows() {
+        assertLastDoubleValue(100, new double[] { 5, 4, 3, 2, 2, 2, 3 },
+                new double[] { 0, 1e9, 333.3, 1e-4, 5, 5, 1e-7 });
+        assertLastDoubleValue(50, new double[] { 5, 4, 3, 2, 2, 2, 2 }, new double[] { 0, 1e9, 333.3, 1e-4, 5, 5, 5 });
+        assertLastDoubleValue(50, new double[] { 5, 4, 3, 2, 2, 3 }, new double[] { 0, 1e9, 333.3, 1e-4, 5, 2e-4 / 3 });
+    }
+
+    @Test
+    public void givenDoubleSeries_whenReadInAnyOrder_thenReturnSameValueAsExactSum() {
+        var random = new Random(1858);
+        var series = randomDoubleSeries(random, 400);
+        for (int barCount : new int[] { 1, 2, 3, 5, 14, 50, 200 }) {
+            var forward = new MoneyFlowIndexIndicator(series, barCount);
+            var backward = new MoneyFlowIndexIndicator(series, barCount);
+            var shuffled = new MoneyFlowIndexIndicator(series, barCount);
+            for (int i = 399; i >= 0; i--) {
+                backward.getValue(i);
+            }
+            List<Integer> order = IntStream.range(0, 400).boxed().collect(Collectors.toList());
+            Collections.shuffle(order, random);
+            order.forEach(shuffled::getValue);
+            for (int i = 0; i < 400; i++) {
+                double value = forward.getValue(i).doubleValue();
+                assertEquals(value, backward.getValue(i).doubleValue());
+                assertEquals(value, shuffled.getValue(i).doubleValue());
+                assertEquals(value, new MoneyFlowIndexIndicator(series, barCount).getValue(i).doubleValue());
+                if (i < barCount) {
+                    assertTrue(Double.isNaN(value));
+                } else {
+                    assertEquals(exactValue(series, barCount, i), value, 1e-10);
+                }
+            }
+        }
+    }
+
+    @Test
+    public void givenDoubleVolumesInOtherUnit_whenGetValue_thenReturnSameValue() {
+        var series = randomDoubleSeries(new Random(7), 100);
+        var scaled = new MockBarSeriesBuilder().withNumFactory(DoubleNumFactory.getInstance()).build();
+        for (int i = 0; i < 100; i++) {
+            addBar(scaled, series.getBar(i).getClosePrice().doubleValue(),
+                    series.getBar(i).getVolume().doubleValue() * 0x1p-40);
+        }
+        var mfi = new MoneyFlowIndexIndicator(series, 14);
+        var scaledMfi = new MoneyFlowIndexIndicator(scaled, 14);
+        for (int i = 14; i < 100; i++) {
+            assertEquals(mfi.getValue(i).doubleValue(), scaledMfi.getValue(i).doubleValue());
+        }
+    }
+
+    @Test
+    public void givenDoubleSeries_whenLastOrHistoricalBarChanges_thenUpdateValues() {
+        var random = new Random(3);
+        var series = randomDoubleSeries(random, 60);
+        var mfi = new MoneyFlowIndexIndicator(series, 5);
+        for (int step = 0; step < 300; step++) {
+            int end = series.getEndIndex();
+            switch (step % 3) {
+            case 0 -> addBar(series, 1 + random.nextInt(5), randomVolume(random));
+            case 1 -> addTrade(series, end, random);
+            default -> addTrade(series, end - random.nextInt(12), random);
+            }
+            assertSameAsFresh(series, mfi, 5, 14);
+        }
+    }
+
+    @Test
+    public void givenBoundedDoubleSeries_whenBarsAreRemoved_thenReturnSameValuesAsFreshIndicator() {
+        for (int maximumBarCount : new int[] { 6, 7, 8, 20 }) {
+            var random = new Random(maximumBarCount);
+            var series = randomDoubleSeries(random, 5);
+            series.setMaximumBarCount(maximumBarCount);
+            var mfi = new MoneyFlowIndexIndicator(series, 5);
+            for (int step = 0; step < 100; step++) {
+                addBar(series, 1 + random.nextInt(5), randomVolume(random));
+                if (step % 7 != 0) {
+                    assertSameAsFresh(series, mfi, 5, 3);
+                }
+            }
+        }
+    }
+
+    @Test
+    public void givenInvalidDoubleVolume_whenItLeavesWindow_thenRecover() {
+        for (double invalid : new double[] { Double.NaN, Double.POSITIVE_INFINITY, Double.MAX_VALUE }) {
+            double[] prices = { 1, 2, 3, 2, 3, 4, 3, 4, 5, 4 };
+            double[] volumes = { 0, 10, 20, 5, invalid, 7, 9, 11, 3, 8 };
+            var series = doubleSeries(prices, volumes);
+            var mfi = new MoneyFlowIndexIndicator(series, 3);
+            for (int i = 3; i < prices.length; i++) {
+                double value = mfi.getValue(i).doubleValue();
+                if (i >= 4 && i < 7) {
+                    assertTrue(Double.isNaN(value));
+                } else {
+                    assertEquals(exactValue(series, 3, i), value, 1e-10);
+                }
+            }
+        }
+    }
+
+    @Test
+    public void givenDoubleFlowsBeyondRange_whenOnlyOneDirectionOverflows_thenReturnShareOrNaN() {
+        // the sum of the falling flows is beyond the range
+        double[] prices = { 4, 3, 2, 1, 2, 1 };
+        double[] volumes = { 0, 5e307, 5e307, 5e307, 1e307, 1e307 };
+        var series = doubleSeries(prices, volumes);
+        var mfi = new MoneyFlowIndexIndicator(series, 4);
+        assertEquals(exactValue(series, 4, 4), mfi.getValue(4).doubleValue(), 1e-10);
+        assertEquals(exactValue(series, 4, 5), mfi.getValue(5).doubleValue(), 1e-10);
+        // one flow alone is beyond the range
+        for (double[] single : new double[][] { { 1, 5, 3 }, { 6, 3, 5 } }) {
+            series = doubleSeries(single, new double[] { 0, 2e307, 1e308 });
+            assertTrue(Double.isNaN(new MoneyFlowIndexIndicator(series, 2).getValue(2).doubleValue()));
+        }
+    }
+
+    @Test
+    public void givenDoubleSeriesEndingAtLargestIndex_whenGetValue_thenReturn() {
+        var series = randomDoubleSeries(new Random(2), 8);
+        var late = new BaseBarSeriesBuilder().withNumFactory(DoubleNumFactory.getInstance())
+                .withBars(series.getBarData())
+                .withBeginIndex(Integer.MAX_VALUE - 7)
+                .build();
+        for (int barCount : new int[] { 1, 3, 7 }) {
+            assertEquals(new MoneyFlowIndexIndicator(series, barCount).getValue(7).doubleValue(),
+                    new MoneyFlowIndexIndicator(late, barCount).getValue(Integer.MAX_VALUE).doubleValue());
+        }
+    }
+
+    @Test
+    public void givenBarThatDoesNotReportChanges_whenItChangesOrFails_thenDoNotKeepOldFlows() {
+        Num[] volume = { DoubleNumFactory.getInstance().numOf(10) };
+        var series = randomDoubleSeries(new Random(5), 9);
+        Bar source = series.getLastBar();
+        Bar bar = (Bar) Proxy.newProxyInstance(Bar.class.getClassLoader(), new Class<?>[] { Bar.class },
+                (proxy, method, args) -> {
+                    if (!method.getName().equals("getVolume")) {
+                        return method.invoke(source, args);
+                    }
+                    if (volume[0] == null) {
+                        throw new IllegalStateException();
+                    }
+                    return volume[0];
+                });
+        series.addBar(bar, true);
+        var mfi = new MoneyFlowIndexIndicator(series, 3);
+        var other = new MoneyFlowIndexIndicator(series, 3);
+        mfi.getValue(8);
+        other.getValue(8);
+        assertThrows(IndexOutOfBoundsException.class, () -> mfi.getValue(9));
+        volume[0] = DoubleNumFactory.getInstance().numOf(5000);
+        addBar(series, 3, 1);
+        addBar(series, 2, 1);
+        assertEquals(new MoneyFlowIndexIndicator(series, 3).getValue(9).doubleValue(), other.getValue(9).doubleValue());
+        assertEquals(new MoneyFlowIndexIndicator(series, 3).getValue(9).doubleValue(), mfi.getValue(9).doubleValue());
+
+        var failing = new MoneyFlowIndexIndicator(series, 3);
+        double expected = new MoneyFlowIndexIndicator(series, 3).getValue(5).doubleValue();
+        failing.getValue(4);
+        volume[0] = null;
+        assertThrows(IllegalStateException.class, () -> failing.getValue(9));
+        assertEquals(expected, failing.getValue(5).doubleValue());
+    }
+
+    private static void assertSameAsFresh(BarSeries series, MoneyFlowIndexIndicator mfi, int barCount, int bars) {
+        int end = series.getEndIndex();
+        for (int i = Math.max(series.getBeginIndex(), end - bars); i <= end; i++) {
+            double fresh = new MoneyFlowIndexIndicator(series, barCount).getValue(i).doubleValue();
+            assertEquals(fresh, mfi.getValue(i).doubleValue());
+            if (i - barCount >= series.getBeginIndex()) {
+                assertEquals(exactValue(series, barCount, i), fresh, 1e-10);
+            }
+        }
+    }
+
+    private static void assertLastDoubleValue(double expected, double[] prices, double[] volumes) {
+        var series = doubleSeries(prices, volumes);
+        int index = series.getEndIndex();
+        var mfi = new MoneyFlowIndexIndicator(series, 3);
+        for (int i = 0; i < index; i++) {
+            mfi.getValue(i);
+        }
+        assertEquals(expected, mfi.getValue(index).doubleValue(), 1e-12);
+        // the same bar after another one was added
+        addBar(series, 3, 1);
+        assertEquals(expected, mfi.getValue(index).doubleValue(), 1e-12);
+    }
+
+    /** Sums the window without rounding. All prices of a bar must be the same. */
+    private static double exactValue(BarSeries series, int barCount, int index) {
+        BigDecimal positive = BigDecimal.ZERO;
+        BigDecimal negative = BigDecimal.ZERO;
+        for (int i = index - barCount + 1; i <= index; i++) {
+            double current = new TypicalPriceIndicator(series).getValue(i).doubleValue();
+            double previous = new TypicalPriceIndicator(series).getValue(i - 1).doubleValue();
+            BigDecimal flow = new BigDecimal(current)
+                    .multiply(new BigDecimal(series.getBar(i).getVolume().doubleValue()));
+            if (current > previous) {
+                positive = positive.add(flow);
+            } else if (current < previous) {
+                negative = negative.add(flow);
+            }
+        }
+        BigDecimal total = positive.add(negative);
+        return total.signum() == 0 ? 50
+                : positive.multiply(BigDecimal.valueOf(100)).divide(total, MathContext.DECIMAL64).doubleValue();
+    }
+
+    private static BarSeries randomDoubleSeries(Random random, int size) {
+        var series = new MockBarSeriesBuilder().withNumFactory(DoubleNumFactory.getInstance()).build();
+        for (int i = 0; i < size; i++) {
+            addBar(series, 1 + random.nextInt(5), randomVolume(random));
+        }
+        return series;
+    }
+
+    /** From 1e-10 to 1e10, and sometimes 0. */
+    private static double randomVolume(Random random) {
+        return random.nextInt(10) == 0 ? 0 : Math.pow(10, random.nextDouble() * 20 - 10);
+    }
+
+    private static BarSeries doubleSeries(double[] prices, double[] volumes) {
+        var series = new MockBarSeriesBuilder().withNumFactory(DoubleNumFactory.getInstance()).build();
+        for (int i = 0; i < prices.length; i++) {
+            addBar(series, prices[i], volumes[i]);
+        }
+        return series;
+    }
+
+    private static void addBar(BarSeries series, double price, double volume) {
+        series.barBuilder().openPrice(price).closePrice(price).highPrice(price).lowPrice(price).volume(volume).add();
+    }
+
+    private static void addTrade(BarSeries series, int index, Random random) {
+        // one price per bar, so that the exact sum stays simple
+        series.getBar(index)
+                .addTrade(series.numFactory().numOf(randomVolume(random)), series.getBar(index).getClosePrice());
     }
 
     private static Num valueForDoubleMoneyFlows(double positive, double negative) {
