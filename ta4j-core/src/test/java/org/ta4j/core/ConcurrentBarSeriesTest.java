@@ -853,6 +853,8 @@ public class ConcurrentBarSeriesTest extends AbstractIndicatorTest<BarSeries, Nu
             synchronized (sharedBar) {
                 sharedBar.addPrice(numOf(20));
             }
+            assertTrue(first.hasDeferredBarMutations());
+            assertTrue(second.hasDeferredBarMutations());
         }));
         final Future<?> secondMutation = executorService.submit(() -> second.withWriteLock(() -> {
             CoordinatedMutationLockPhases.await(writeLeases);
@@ -868,6 +870,8 @@ public class ConcurrentBarSeriesTest extends AbstractIndicatorTest<BarSeries, Nu
             secondMutation.cancel(true);
         }
 
+        assertFalse(first.hasDeferredBarMutations());
+        assertFalse(second.hasDeferredBarMutations());
         assertNumEquals(30, sharedBar.getHighPrice());
         assertEquals(2L, first.getBarHistoryRevision());
         assertEquals(2L, second.getBarHistoryRevision());

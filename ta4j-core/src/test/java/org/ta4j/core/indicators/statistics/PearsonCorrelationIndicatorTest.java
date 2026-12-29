@@ -24,6 +24,7 @@ import org.ta4j.core.ConcurrentBarSeriesBuilder;
 import org.ta4j.core.Indicator;
 import org.ta4j.core.TraceTestLogger;
 import org.ta4j.core.indicators.AbstractIndicatorTest;
+import org.ta4j.core.indicators.CachedIndicator;
 import org.ta4j.core.indicators.helpers.ClosePriceIndicator;
 import org.ta4j.core.indicators.helpers.FixedIndicator;
 import org.ta4j.core.indicators.helpers.VolumeIndicator;
@@ -386,6 +387,7 @@ public class PearsonCorrelationIndicatorTest extends AbstractIndicatorTest<Indic
     public void changingAnInputDuringRecoveryMakesTheResultTransient() {
         assertTransientUpdate(-1, false, false);
         assertTransientUpdate(0, false, false);
+        assertTransientUpdate(0, true, false);
         assertTransientUpdate(1, false, false);
         assertTransientUpdate(1, true, false);
         assertTransientUpdate(1, false, true);
@@ -439,6 +441,45 @@ public class PearsonCorrelationIndicatorTest extends AbstractIndicatorTest<Indic
             assertTrue(correlation.getValue(1).isNaN());
         }
         assertNumEquals(numOf(sharedIndex == 0 ? -1 : 1), correlation.getValue(1), 1e-12);
+    }
+
+    @Test
+    public void sharedHistoricalEditCanLeaveTheSumOfPriceChangesUnchanged() {
+        ConcurrentBarSeries first = new ConcurrentBarSeriesBuilder().withNumFactory(numFactory).build();
+        ConcurrentBarSeries second = new ConcurrentBarSeriesBuilder().withNumFactory(numFactory).build();
+        ConcurrentBarSeries writer = new ConcurrentBarSeriesBuilder().withNumFactory(numFactory).build();
+        for (int value : new int[] { 1, 2, 4 }) {
+            first.barBuilder()
+                    .timePeriod(Duration.ofSeconds(1))
+                    .endTime(Instant.ofEpochSecond(value))
+                    .closePrice(value)
+                    .add();
+            second.addBar(first.getLastBar());
+        }
+        writer.addBar(first.getBar(0));
+        var prices = new ClosePriceIndicator(first) {
+            @Override
+            public Num getValue(int index) {
+                return super.getValue(index).plus(numOf(100_000_000));
+            }
+        };
+        var changes = new ClosePriceIndicator(second) {
+            private int firstBarReads;
+
+            @Override
+            public Num getValue(int index) {
+                // The covariance pass has read the old price. Changing it here
+                // moves the differences from [1, 1, 2] to [3, -1, 2].
+                if (index == 0 && ++firstBarReads == 4) {
+                    writer.addPrice(numFactory.three());
+                }
+                return index == 0 ? super.getValue(0) : super.getValue(index).minus(super.getValue(index - 1));
+            }
+        };
+        var correlation = new PearsonCorrelationIndicator(prices, changes, 3);
+        writer.withWriteLock(() -> assertThrows(CachedIndicator.TransientValueException.class,
+                () -> CachedIndicator.readNonTransient(correlation::getValue, 2)));
+        assertNumEquals(numOf(9).dividedBy(numOf(156).sqrt()), correlation.getValue(2), 1e-12);
     }
 
     @Test

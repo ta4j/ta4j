@@ -25,6 +25,7 @@ import java.util.function.Supplier;
 import org.ta4j.core.Bar;
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.BarSeries.BarSeriesChangeSnapshot;
+import org.ta4j.core.ConcurrentBarSeries;
 import org.ta4j.core.Indicator;
 import org.ta4j.core.num.Num;
 
@@ -1335,21 +1336,26 @@ public abstract class CachedIndicator<T> extends AbstractIndicator<T> {
         return cache.isWriteLockedByCurrentThread();
     }
 
+    private static boolean hasDeferredBarMutations(BarSeries series) {
+        return series instanceof ConcurrentBarSeries concurrent && concurrent.hasDeferredBarMutations();
+    }
+
     /**
      * Captures the backing series' terminal bar when it is being read, plus the
      * state of all registered cross-series dependencies. A shared bar can change
-     * before its revision notification arrives. The caller still checks the backing
-     * series revision and retained range.
+     * before its revision notification arrives, so outstanding deferred mutations
+     * invalidate the check. The caller must then check the backing series revision
+     * and retained range.
      *
      * @param index the last index read by the calculation
      * @return a check for unchanged inputs, valid for this calculation only
      * @since 0.32.1
      */
     protected final BooleanSupplier captureDependencyCheck(int index) {
-        BarSeries backing = getBarSeries();
+        BarSeries backing = AbstractIndicator.unwrapBarSeries(getBarSeries());
         boolean terminal = index >= 0 && index == backing.getEndIndex();
         if (!terminal && observedDependencySeries.length == 0) {
-            return () -> true;
+            return () -> !hasDeferredBarMutations(backing);
         }
         LastBarState last = terminal ? LastBarState.capture(backing, index) : null;
         ObservedSeriesState[] before = new ObservedSeriesState[observedDependencySeries.length];
@@ -1357,11 +1363,14 @@ public abstract class CachedIndicator<T> extends AbstractIndicator<T> {
             before[i] = ObservedSeriesState.capture(observedDependencySeries[i].series, -1L);
         }
         return () -> {
-            if (terminal && (last == null || !last.isIntact())) {
+            if (hasDeferredBarMutations(backing) || (terminal && (last == null || !last.isIntact()))) {
                 return false;
             }
             for (int i = 0; i < before.length; i++) {
                 BarSeries series = observedDependencySeries[i].series;
+                if (hasDeferredBarMutations(series)) {
+                    return false;
+                }
                 ObservedSeriesState prior = before[i];
                 ObservedSeriesState current = ObservedSeriesState.capture(series, prior.snapshot().revision());
                 if (!prior.unchangedThrough(index, current)) {

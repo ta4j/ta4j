@@ -112,8 +112,9 @@ public class PearsonCorrelationIndicator extends RecursiveCachedIndicator<Num> {
     }
 
     private static boolean inputsIntact(BarSeries first, long revision, int start, BooleanSupplier dependenciesIntact) {
-        return first.getBarHistoryRevision() == revision && first.getBeginIndex() <= start
-                && dependenciesIntact.getAsBoolean();
+        // A deferred callback can publish its revision as it clears the pending flag.
+        return dependenciesIntact.getAsBoolean() && first.getBarHistoryRevision() == revision
+                && first.getBeginIndex() <= start;
     }
 
     @SuppressFBWarnings(value = "AT_STALE_THREAD_WRITE_OF_PRIMITIVE", justification = "Rolling aggregate state is read and written only while holding rollingLock.")
