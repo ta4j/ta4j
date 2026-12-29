@@ -9,7 +9,7 @@ $root = (Resolve-Path $RepoRoot).Path
 $maven = Join-Path $root "mvnw.cmd"
 $library = Join-Path $root "ta4j-acceleration\target\native\cuda\package\META-INF\native\windows-x86_64\ta4j-cuda-accelerator.dll"
 
-Write-Host "CF-336 Windows CUDA root: $root"
+Write-Host "Windows CUDA root: $root"
 Write-Host "CUDA provider serves MONTE_CARLO_SHOCK_PATHS_V1 (row-major cumulative log-returns) under an approximate tolerance."
 
 if ([System.Environment]::OSVersion.Platform -ne [System.PlatformID]::Win32NT) {

@@ -1091,8 +1091,8 @@ final class ElliottResearchCalibration {
     }
 
     /**
-     * Splits the rows of {@code partition} by candidate lineage. CF-587 enrolls
-     * each partition as its own stream, so one candidate (the same grammar,
+     * Splits the rows of {@code partition} by candidate lineage. Event tracing
+     * enrolls each partition as its own stream, so one candidate (the same grammar,
      * direction, and placement, whatever its version) visible across a partition
      * boundary can contribute a fit-window outcome to the fitted table and a later
      * outcome to the scored stage. A lineage present in any fit partition is

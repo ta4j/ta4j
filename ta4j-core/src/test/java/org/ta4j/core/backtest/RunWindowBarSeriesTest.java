@@ -5,12 +5,10 @@ package org.ta4j.core.backtest;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Duration;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 import org.junit.jupiter.api.Test;
@@ -19,10 +17,16 @@ import org.ta4j.core.BarSeries;
 import org.ta4j.core.BarSeries.BarSeriesChangeSnapshot;
 import org.ta4j.core.ConcurrentBarSeries;
 import org.ta4j.core.ConstrainedSeriesSupport;
+import org.ta4j.core.Position;
+import org.ta4j.core.Trade;
+import org.ta4j.core.analysis.cost.BorrowingCostModel;
+import org.ta4j.core.analysis.cost.LinearBorrowingCostModel.Applicability;
+import org.ta4j.core.analysis.cost.ZeroCostModel;
 import org.ta4j.core.indicators.ParabolicSarIndicator;
 import org.ta4j.core.indicators.helpers.ClosePriceIndicator;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
 import org.ta4j.core.num.DoubleNumFactory;
+import org.ta4j.core.num.Num;
 import org.ta4j.core.num.NumFactory;
 
 public class RunWindowBarSeriesTest {
@@ -31,38 +35,17 @@ public class RunWindowBarSeriesTest {
 
     @Test
     public void getBarDataCutsBarsAndRemovalCountFromOneSnapshot() {
-        AtomicBoolean armed = new AtomicBoolean();
-        AtomicInteger outermostLeases = new AtomicInteger();
-        AtomicReference<Runnable> writer = new AtomicReference<>();
-        // Lets a feed writer slip in before the second outermost read lease of an
-        // armed call, i.e. between two reads that were not taken under one lease.
-        ReentrantReadWriteLock lock = new ReentrantReadWriteLock() {
-            private final ReadLock interleavingReadLock = new ReadLock(this) {
-                @Override
-                public void lock() {
-                    if (armed.get() && getReadHoldCount() == 0 && outermostLeases.incrementAndGet() == 2) {
-                        armed.set(false);
-                        writer.get().run();
-                    }
-                    super.lock();
-                }
-            };
-
-            @Override
-            public ReadLock readLock() {
-                return interleavingReadLock;
-            }
-        };
+        InterleavingLock lock = new InterleavingLock();
         BarSeries source = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(10, 11, 12, 13, 14).build();
         ConcurrentBarSeries delegate = ConstrainedSeriesSupport.seriesWithReadWriteLock(source, lock);
         List<Bar> windowBars = delegate.getBarData();
         Bar appended = delegate.barBuilder().timePeriod(Duration.ofDays(1)).closePrice(15).build();
-        writer.set(() -> delegate.addBar(appended));
+        lock.writer = () -> delegate.addBar(appended);
         RunWindowBarSeries window = new RunWindowBarSeries(delegate, 4);
 
-        armed.set(true);
+        lock.armed = true;
         List<Bar> bars = window.getBarData();
-        armed.set(false);
+        lock.armed = false;
 
         // Bars and removal count come from one snapshot, so a concurrent append
         // that evicts the first bar cannot shift the cut off the run window's end.
@@ -157,6 +140,63 @@ public class RunWindowBarSeriesTest {
                         name + " close " + index);
             }
             new ParabolicSarIndicator(window).getValue(window.getBeginIndex());
+        }
+    }
+
+    @Test
+    public void borrowingCostOfAnEntryBeforeTheWindowIsUndefined() {
+        BarSeries delegate = ConstrainedSeriesSupport.offsetSeries("run_window_borrowing", numFactory, 2, 3, 0, 10d,
+                11d, 12d, 13d);
+        BorrowingCostModel model = new BorrowingCostModel(new RunWindowBarSeries(delegate, 3), 0.001,
+                (after, through) -> 1, Applicability.BOTH);
+        Position position = new Position(Trade.buyAt(1, numFactory.numOf(11), numFactory.one()),
+                Trade.sellAt(3, numFactory.numOf(13), numFactory.one()), new ZeroCostModel(), model);
+
+        assertTrue(model.calculate(position).isNaN());
+        Num[] costs = model.calculate(position, 1, 3);
+        assertTrue(costs[0].isZero());
+        assertTrue(costs[1].isNaN());
+        assertTrue(costs[2].isNaN());
+    }
+
+    @Test
+    public void borrowingCostOfAnEntryEvictedDuringTheCalculationIsUndefined() {
+        BarSeries source = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(10, 11, 12, 13, 14).build();
+        InterleavingLock lock = new InterleavingLock();
+        ConcurrentBarSeries delegate = ConstrainedSeriesSupport.seriesWithReadWriteLock(source, lock);
+        BorrowingCostModel model = new BorrowingCostModel(new RunWindowBarSeries(delegate, 4), 0.001,
+                (after, through) -> 1, Applicability.BOTH);
+        Position position = new Position(Trade.buyAt(1, numFactory.numOf(11), numFactory.one()),
+                Trade.sellAt(3, numFactory.numOf(13), numFactory.one()), new ZeroCostModel(), model);
+        lock.writer = () -> delegate.setMaximumBarCount(3);
+
+        lock.armed = true;
+
+        assertTrue(model.calculate(position).isNaN());
+        assertEquals(2, delegate.getBeginIndex());
+    }
+
+    // Lets a writer slip in before the second outermost read lease of an armed
+    // call, i.e. between two reads that were not taken under one lease.
+    private static final class InterleavingLock extends ReentrantReadWriteLock {
+
+        private final ReadLock readLock = new ReadLock(this) {
+            @Override
+            public void lock() {
+                if (armed && getReadHoldCount() == 0 && ++outermostLeases == 2) {
+                    armed = false;
+                    writer.run();
+                }
+                super.lock();
+            }
+        };
+        private boolean armed;
+        private int outermostLeases;
+        private Runnable writer;
+
+        @Override
+        public ReadLock readLock() {
+            return readLock;
         }
     }
 

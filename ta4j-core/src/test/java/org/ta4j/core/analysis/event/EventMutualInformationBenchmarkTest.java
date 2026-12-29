@@ -19,9 +19,9 @@ import org.ta4j.core.num.DoubleNumFactory;
 import org.ta4j.core.num.Num;
 
 /**
- * Regression instrument for the CF-454 event-MI baseline performance: 10,000
- * and 100,000 bars with event prevalence near 1%, 5%, and 20%, under 8, 16, and
- * 32 predictor bins with both binning strategies.
+ * Regression instrument for the event-MI baseline performance: 10,000 and
+ * 100,000 bars with event prevalence near 1%, 5%, and 20%, under 8, 16, and 32
+ * predictor bins with both binning strategies.
  *
  * <p>
  * This is not a brittle wall-clock assertion: it verifies result correctness at

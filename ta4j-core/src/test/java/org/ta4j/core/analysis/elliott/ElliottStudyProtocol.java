@@ -18,7 +18,7 @@ import java.util.List;
 import java.util.Objects;
 
 /**
- * Immutable, content-addressed loader for the CF-525 Elliott hypothesis study
+ * Immutable, content-addressed loader for the Elliott hypothesis study
  * protocol.
  *
  * <p>
