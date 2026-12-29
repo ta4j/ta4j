@@ -235,7 +235,7 @@ final class CorrelationWindowSupport {
         // would round it to exactly zero).
         try {
             return centeredPearson(numFactory, scaledDeltas(firstValues, firstScale),
-                    scaledDeltas(secondValues, secondScale), sampleCount, null);
+                    scaledDeltas(secondValues, secondScale), sampleCount, sampleCount, null);
         } catch (ArithmeticException unrepresentable) {
             return NaN.NaN;
         }
@@ -258,19 +258,27 @@ final class CorrelationWindowSupport {
     }
 
     static Num centeredPearson(NumFactory numFactory, IntFunction<Num> firstDelta, IntFunction<Num> secondDelta,
-            int sampleCount, Runnable onInputChange) {
+            int sampleCount, int normalizationCount, Runnable onInputChange) {
         Num firstDeltaSum = numFactory.zero();
         Num secondDeltaSum = numFactory.zero();
         for (int i = 0; i < sampleCount; i++) {
             firstDeltaSum = firstDeltaSum.plus(firstDelta.apply(i));
             secondDeltaSum = secondDeltaSum.plus(secondDelta.apply(i));
         }
-        Num count = numFactory.numOf(sampleCount);
+        Num count = numFactory.numOf(normalizationCount);
         Num firstMeanDelta = firstDeltaSum.dividedBy(count);
         Num secondMeanDelta = secondDeltaSum.dividedBy(count);
         Num covariance = numFactory.zero();
         Num firstVariance = numFactory.zero();
         Num secondVariance = numFactory.zero();
+        if (normalizationCount > sampleCount) {
+            // Warm-up pads both inputs with zeros. Account for them without iterating the
+            // missing bars.
+            Num missing = numFactory.numOf(normalizationCount - sampleCount);
+            covariance = missing.multipliedBy(firstMeanDelta).multipliedBy(secondMeanDelta);
+            firstVariance = missing.multipliedBy(firstMeanDelta).multipliedBy(firstMeanDelta);
+            secondVariance = missing.multipliedBy(secondMeanDelta).multipliedBy(secondMeanDelta);
+        }
         Num firstCheck = numFactory.zero();
         Num secondCheck = numFactory.zero();
         for (int i = 0; i < sampleCount; i++) {

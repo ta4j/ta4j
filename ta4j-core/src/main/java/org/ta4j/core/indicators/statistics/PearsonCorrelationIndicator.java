@@ -25,9 +25,10 @@ import org.ta4j.core.num.NumFactory;
  *
  * Sequential requests reuse rolling sums when both inputs share a series and
  * the state and numeric precision permit; other requests scan the window. When
- * variance terms lose precision or their product overflows or underflows, full
- * windows use scaled, centered observations. A constant input in a full window
- * or unrepresentable arithmetic yields NaN.
+ * moments lose precision or the variance product overflows or underflows,
+ * recovery uses scaled, centered observations. Warm-up includes implicit zero
+ * pairs up to the window size. A constant input in a full window or
+ * unrepresentable arithmetic yields NaN.
  *
  * @see <a href=
  *      "http://www.statisticshowto.com/probability-and-statistics/correlation-coefficient-formula/">
@@ -219,7 +220,9 @@ public class PearsonCorrelationIndicator extends RecursiveCachedIndicator<Num> {
             Num yTerm = n.multipliedBy(Syy);
             Num xVariance = xTerm.minus(Sx.multipliedBy(Sx));
             Num yVariance = yTerm.minus(Sy.multipliedBy(Sy));
-            Num covariance = n.multipliedBy(Sxy).minus(Sx.multipliedBy(Sy));
+            Num xyTerm = n.multipliedBy(Sxy);
+            Num sumProduct = Sx.multipliedBy(Sy);
+            Num covariance = xyTerm.minus(sumProduct);
             boolean finiteMoments = Num.isFinite(covariance) && Num.isFinite(xVariance) && Num.isFinite(yVariance);
             Num product = xVariance.multipliedBy(yVariance);
             boolean usableProduct = CorrelationWindowSupport.hasUsableVarianceProduct(product);
@@ -229,14 +232,16 @@ public class PearsonCorrelationIndicator extends RecursiveCachedIndicator<Num> {
             // require a non-terminating division.
             boolean exactDecimal = zero instanceof DecimalNum decimal && (decimal.getMathContext().getPrecision() == 0
                     || decimal.getMathContext().getRoundingMode() == RoundingMode.UNNECESSARY);
-            if (fullWindow && !exactDecimal
-                    && (!finiteMoments || !usableProduct || xVariance.isLessThanOrEqual(xTerm.dividedBy(threshold))
-                            || yVariance.isLessThanOrEqual(yTerm.dividedBy(threshold)))) {
-                IntFunction<Num> xDelta = scaledDeltas(indicator1, start, index);
-                IntFunction<Num> yDelta = scaledDeltas(indicator2, start, index);
+            if (!exactDecimal && (fullWindow || zero instanceof DoubleNum)
+                    && (!finiteMoments || !usableProduct || underflowedSquares(Sxx, Syy)
+                            || xVariance.isLessThanOrEqual(xTerm.dividedBy(threshold))
+                            || yVariance.isLessThanOrEqual(yTerm.dividedBy(threshold))
+                            || losesSignificance(xyTerm, sumProduct, covariance, threshold, true))) {
+                IntFunction<Num> xDelta = scaledDeltas(indicator1, start, index, fullWindow);
+                IntFunction<Num> yDelta = scaledDeltas(indicator2, start, index, fullWindow);
                 return xDelta == null || yDelta == null ? NaN
-                        : CorrelationWindowSupport.centeredPearson(numFactory, xDelta, yDelta, normalizationCount,
-                                PearsonCorrelationIndicator::markResultTransient);
+                        : CorrelationWindowSupport.centeredPearson(numFactory, xDelta, yDelta, index - start + 1,
+                                normalizationCount, PearsonCorrelationIndicator::markResultTransient);
             }
             if (!finiteMoments || !xVariance.isPositive() || !yVariance.isPositive()) {
                 return NaN;
@@ -249,8 +254,14 @@ public class PearsonCorrelationIndicator extends RecursiveCachedIndicator<Num> {
         }
     }
 
+    private static boolean underflowedSquares(Num xx, Num yy) {
+        // A large second variance can mask a subnormal sum of squares in the product.
+        return xx instanceof DoubleNum
+                && (xx.doubleValue() < Double.MIN_NORMAL || yy.doubleValue() < Double.MIN_NORMAL);
+    }
+
     // Read by index so recovery does not require a pair of window-sized arrays.
-    private static IntFunction<Num> scaledDeltas(Indicator<Num> input, int start, int end) {
+    private static IntFunction<Num> scaledDeltas(Indicator<Num> input, int start, int end, boolean fullWindow) {
         Num anchor = input.getValue(start);
         if (!Num.isFinite(anchor)) {
             return null;
@@ -267,6 +278,10 @@ public class PearsonCorrelationIndicator extends RecursiveCachedIndicator<Num> {
             return null;
         }
         Num scale = maximum;
+        if (!fullWindow) {
+            // Anchor at zero so missing observations also have zero delta.
+            return offset -> input.getValue(start + offset).dividedBy(scale);
+        }
         return offset -> CorrelationWindowSupport.scaledDelta(input.getValue(start + offset), anchor, scale);
     }
 
@@ -355,7 +370,7 @@ public class PearsonCorrelationIndicator extends RecursiveCachedIndicator<Num> {
                 return null;
             }
             Num product = xVariance.multipliedBy(yVariance);
-            if (!CorrelationWindowSupport.hasUsableVarianceProduct(product)) {
+            if (underflowedSquares(sxx, syy) || !CorrelationWindowSupport.hasUsableVarianceProduct(product)) {
                 return null;
             }
             Num result = xVariance.isPositive() && yVariance.isPositive() ? covariance.dividedBy(product.sqrt()) : NaN;

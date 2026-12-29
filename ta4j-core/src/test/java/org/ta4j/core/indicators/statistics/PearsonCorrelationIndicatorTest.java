@@ -181,6 +181,28 @@ public class PearsonCorrelationIndicatorTest extends AbstractIndicatorTest<Indic
     }
 
     @Test
+    public void covarianceCancellationDoesNotCorrelateOrthogonalInputs() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2, 3).build();
+        BarSeries other = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2, 3).build();
+        // Centered inputs are proportional to [-1, 0, 1] and [1, -2, 1].
+        var x = new FixedIndicator<>(series, numOf(99_996_001), numOf(100_000_001), numOf(100_004_001));
+        var y = new FixedIndicator<>(other, numOf(100_004_001), numOf(99_992_001), numOf(100_004_001));
+
+        assertNumEquals(numFactory.zero(), new PearsonCorrelationIndicator(x, y, 3).getValue(2), 1e-12);
+    }
+
+    @Test
+    public void warmUpKeepsImplicitZerosWhenSquaredInputsUnderflow() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2).build();
+        var x = new FixedIndicator<>(series, numOf(1e-162), numOf(2e-162));
+        for (double scale : new double[] { 1e-162, 1e100 }) {
+            var y = new FixedIndicator<>(series, numOf(2 * scale), numOf(scale));
+            // [1, 2, 0] and [2, 1, 0] have correlation 1/2 at any positive scale.
+            assertNumEquals(numOf(0.5), new PearsonCorrelationIndicator(x, y, 3).getValue(1), 1e-12);
+        }
+    }
+
+    @Test
     public void closelySpacedValuesRemainCorrelatedWhenTheVarianceProductUnderflows() {
         BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2).build();
         BarSeries other = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2).build();
