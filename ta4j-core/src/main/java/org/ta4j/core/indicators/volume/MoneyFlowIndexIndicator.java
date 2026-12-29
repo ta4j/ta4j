@@ -5,6 +5,8 @@ package org.ta4j.core.indicators.volume;
 
 import static org.ta4j.core.num.NaN.NaN;
 
+import java.util.concurrent.locks.ReentrantLock;
+
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.Indicator;
 import org.ta4j.core.indicators.CachedIndicator;
@@ -13,6 +15,7 @@ import org.ta4j.core.indicators.helpers.RunningTotalIndicator;
 import org.ta4j.core.indicators.helpers.TypicalPriceIndicator;
 import org.ta4j.core.indicators.helpers.VolumeIndicator;
 import org.ta4j.core.num.DecimalNum;
+import org.ta4j.core.num.DoubleNum;
 import org.ta4j.core.num.Num;
 
 /**
@@ -35,6 +38,7 @@ public class MoneyFlowIndexIndicator extends CachedIndicator<Num> {
     private final VolumeIndicator volume;
     private final transient RunningTotalIndicator positiveTotal;
     private final transient RunningTotalIndicator negativeTotal;
+    private final transient DoubleMoneyFlowWindow doubleWindow = new DoubleMoneyFlowWindow();
     private final int barCount;
 
     /**
@@ -68,7 +72,11 @@ public class MoneyFlowIndexIndicator extends CachedIndicator<Num> {
 
         // Start from the first bar or the start of the window
         int startIndex = Math.max(0, index - barCount + 1);
-        if (barCount > 1 && startIndex >= getBarSeries().getBeginIndex()
+        if (barCount > 0 && numFactory.zero() instanceof DoubleNum) {
+            DoubleMoneyFlow sums = doubleWindow.sumsAt(index);
+            sumOfPositiveMoneyFlowVolume = numFactory.numOf(sums.positive());
+            sumOfNegativeMoneyFlowVolume = numFactory.numOf(sums.negative());
+        } else if (barCount > 1 && startIndex >= getBarSeries().getBeginIndex()
                 && (!(numFactory.zero() instanceof DecimalNum decimal)
                         || decimal.getMathContext().getPrecision() >= 16)) {
             sumOfPositiveMoneyFlowVolume = positiveTotal.getValue(index);
@@ -132,5 +140,144 @@ public class MoneyFlowIndexIndicator extends CachedIndicator<Num> {
     @Override
     public String toString() {
         return getClass().getSimpleName() + " barCount: " + barCount;
+    }
+
+    private record DoubleMoneyFlow(double positive, double negative) {
+    }
+
+    /**
+     * Sums the money flows of a window for {@link DoubleNum}.
+     * <p>
+     * A rolling total that subtracts the outgoing flow keeps rounding errors that
+     * can be larger than the flows left in the window. This class only adds: the
+     * flows are the leaves of two balanced binary trees, and the flow of bar
+     * {@code i} always has the slot {@code i % barCount}. The sums therefore depend
+     * only on the window and not on earlier reads, and the step to the next bar
+     * takes O(log barCount) additions.
+     */
+    private final class DoubleMoneyFlowWindow {
+
+        private final ReentrantLock lock = new ReentrantLock();
+        // Node 1 is the root, node n has the children 2n and 2n + 1, and the leaves
+        // start at barCount.
+        private double[] positive;
+        private double[] negative;
+        private int storedIndex = -1;
+        private long storedRevision = -1;
+
+        DoubleMoneyFlow sumsAt(int index) {
+            BarSeries series = getBarSeries();
+            // The last bar can still change, so only the window before it is stored
+            boolean last = index == series.getEndIndex();
+            int stored = last ? index - 1 : index;
+            // The first retained bar has lost its previous price, so its flow is not
+            // the one that was stored before
+            if (index - barCount + 1 > Math.max(0, series.getBeginIndex()) && lock.tryLock()) {
+                try {
+                    if (store(stored, series)) {
+                        int slot = barCount + index % barCount;
+                        return last ? sumsWith(positive, negative, slot, flowAt(index))
+                                : sumsWith(positive, negative, slot,
+                                        new DoubleMoneyFlow(positive[slot], negative[slot]));
+                    }
+                } finally {
+                    lock.unlock();
+                }
+            }
+            double[] positiveOnce = new double[2 * barCount];
+            double[] negativeOnce = new double[2 * barCount];
+            load(positiveOnce, negativeOnce, index);
+            int slot = barCount + index % barCount;
+            return sumsWith(positiveOnce, negativeOnce, slot,
+                    new DoubleMoneyFlow(positiveOnce[slot], negativeOnce[slot]));
+        }
+
+        /**
+         * Makes the trees hold the window that ends at {@code index}.
+         *
+         * @return {@code false} if the series does not report its changes
+         */
+        private boolean store(int index, BarSeries series) {
+            BarSeries.BarSeriesChangeSnapshot changes = series.getBarSeriesChangeSnapshot(storedRevision);
+            if (changes.revision() < 0) {
+                return false;
+            }
+            int previousIndex = storedIndex;
+            boolean valid = previousIndex >= 0
+                    && (changes.earliestChangedIndex() < 0 || changes.earliestChangedIndex() > previousIndex);
+            // Nothing is stored until all reads below have succeeded
+            storedIndex = -1;
+            if (positive == null) {
+                positive = new double[2 * barCount];
+                negative = new double[2 * barCount];
+            }
+            if (valid && index == previousIndex + 1) {
+                DoubleMoneyFlow flow = flowAt(index);
+                int node = barCount + index % barCount;
+                positive[node] = flow.positive();
+                negative[node] = flow.negative();
+                for (node >>= 1; node > 0; node >>= 1) {
+                    positive[node] = positive[2 * node] + positive[2 * node + 1];
+                    negative[node] = negative[2 * node] + negative[2 * node + 1];
+                }
+            } else if (!valid || index != previousIndex) {
+                load(positive, negative, index);
+            }
+            if (!isResultTransient()) {
+                storedIndex = index;
+                storedRevision = changes.revision();
+            }
+            return true;
+        }
+
+        private void load(double[] positiveTree, double[] negativeTree, int index) {
+            for (int age = Math.min(barCount - 1, index); age >= 0; age--) {
+                int i = index - age;
+                DoubleMoneyFlow flow = flowAt(i);
+                positiveTree[barCount + i % barCount] = flow.positive();
+                negativeTree[barCount + i % barCount] = flow.negative();
+            }
+            for (int node = barCount - 1; node > 0; node--) {
+                positiveTree[node] = positiveTree[2 * node] + positiveTree[2 * node + 1];
+                negativeTree[node] = negativeTree[2 * node] + negativeTree[2 * node + 1];
+            }
+        }
+
+        private DoubleMoneyFlow flowAt(int index) {
+            Num current = typicalPrice.getValue(index);
+            Num previous = previousTypicalPrice.getValue(index);
+            double raw = current.multipliedBy(volume.getValue(index)).doubleValue();
+            return new DoubleMoneyFlow(current.isGreaterThan(previous) ? raw : 0,
+                    current.isLessThan(previous) ? raw : 0);
+        }
+    }
+
+    /** The sums of both trees with {@code leaf} at {@code slot}. */
+    private static DoubleMoneyFlow sumsWith(double[] positive, double[] negative, int slot, DoubleMoneyFlow leaf) {
+        double positiveSum = leaf.positive();
+        double negativeSum = leaf.negative();
+        for (int node = slot; node > 1; node >>= 1) {
+            positiveSum += positive[node ^ 1];
+            negativeSum += negative[node ^ 1];
+        }
+        if (Double.isFinite(positiveSum) && Double.isFinite(negativeSum)) {
+            return new DoubleMoneyFlow(positiveSum, negativeSum);
+        }
+        // The index needs only the ratio of the sums. Scaled like this, fewer than
+        // 2^31 finite flows cannot overflow.
+        double scale = 0x1p-32;
+        positiveSum = leaf.positive() * scale;
+        negativeSum = leaf.negative() * scale;
+        for (int node = positive.length / 2; node < positive.length; node++) {
+            if (node != slot) {
+                positiveSum += positive[node] * scale;
+                negativeSum += negative[node] * scale;
+            }
+        }
+        if (Double.isInfinite(positiveSum) || Double.isInfinite(negativeSum)) {
+            // A single flow is beyond the range
+            return new DoubleMoneyFlow(Double.NaN, Double.NaN);
+        }
+        return new DoubleMoneyFlow(positiveSum, negativeSum);
     }
 }
