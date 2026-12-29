@@ -19,6 +19,7 @@ class TriggerTests(unittest.TestCase):
     def test_freeze_controller_wakes_on_verify_and_signal(self):
         text = (workflows / 'release-freeze.yml').read_text()
         self.assertRegex(text, r'(?m)^    workflows: \[Run Verify, Release Freeze Signal\]$')
+        self.assertRegex(text, r'(?m)^  schedule:\n    - cron: "\*/30 \* \* \* \*"$')
 
     def test_signal_is_unprivileged_and_covers_pr_metadata_changes(self):
         text = (workflows / 'release-freeze-signal.yml').read_text()
@@ -27,7 +28,7 @@ class TriggerTests(unittest.TestCase):
         self.assertNotIn('uses:', text)
         self.assertNotIn('secrets.', text)
         types = re.search(r'(?m)^    types: \[(.*)\]$', text).group(1).split(', ')
-        self.assertEqual({'edited', 'labeled', 'unlabeled', 'closed', 'ready_for_review'}, set(types))
+        self.assertEqual({'opened', 'reopened', 'edited', 'labeled', 'unlabeled', 'closed', 'ready_for_review'}, set(types))
 
 unittest.main(verbosity=2)
 PY

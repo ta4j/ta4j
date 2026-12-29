@@ -2,6 +2,9 @@ name: Release Merge Freeze
 
 on:
   workflow_dispatch:
+  # Fallback for PR changes that start no workflow, e.g. closing or relabeling a conflicted release PR.
+  schedule:
+    - cron: "*/30 * * * *"
   workflow_run:
     workflows: [Run Verify, Release Freeze Signal]
     types: [completed]

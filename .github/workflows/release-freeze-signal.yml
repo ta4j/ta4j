@@ -1,10 +1,10 @@
 name: Release Freeze Signal
 
-# Unprivileged wake-up for Release Merge Freeze on PR changes that do not start Run Verify.
+# Unprivileged wake-up for Release Merge Freeze without waiting for Run Verify.
 on:
   pull_request:
     branches: [master]
-    types: [edited, labeled, unlabeled, closed, ready_for_review]
+    types: [opened, reopened, edited, labeled, unlabeled, closed, ready_for_review]
 
 permissions: {}
 
