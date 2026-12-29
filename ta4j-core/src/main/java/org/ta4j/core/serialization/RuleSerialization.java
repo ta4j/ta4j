@@ -18,6 +18,7 @@ import org.ta4j.core.serialization.DescriptorTrust.ResolvedType;
 
 import java.lang.reflect.*;
 import java.util.*;
+import java.util.function.Predicate;
 
 /**
  * Serializes and deserializes {@link Rule} instances into structured
@@ -1413,6 +1414,8 @@ public final class RuleSerialization {
             Parameter[] parameters = constructor.getParameters();
             List<Argument> arguments = new ArrayList<>(parameters.length);
             Set<String> used = new LinkedHashSet<>();
+            Set<String> labels = new HashSet<>();
+            Map<String, Object> unnamed = unnamedComponents(rule, parameters, values);
 
             for (int index = 0; index < parameters.length; index++) {
                 Parameter parameter = parameters[index];
@@ -1425,20 +1428,22 @@ public final class RuleSerialization {
                 }
 
                 if (Rule.class.isAssignableFrom(type)) {
-                    Match match = findMatch(values, used, value -> value instanceof Rule && value != rule);
+                    Match match = findComponentMatch(values, unnamed, used, name,
+                            value -> acceptsComponent(rule, parameter, value));
                     if (match == null) {
                         return Optional.empty();
                     }
-                    arguments.add(Argument.rule(name, type, (Rule) match.value, match.label()));
+                    arguments.add(Argument.rule(name, type, (Rule) match.value, match.label(labels)));
                     continue;
                 }
 
                 if (Indicator.class.isAssignableFrom(type)) {
-                    Match match = findIndicatorMatch(values, used, parameter);
+                    Match match = findComponentMatch(values, unnamed, used, name,
+                            value -> acceptsComponent(rule, parameter, value));
                     if (match == null) {
                         return Optional.empty();
                     }
-                    arguments.add(Argument.indicator(name, type, (Indicator<?>) match.value, match.label()));
+                    arguments.add(Argument.indicator(name, type, (Indicator<?>) match.value, match.label(labels)));
                     continue;
                 }
 
@@ -1543,22 +1548,58 @@ public final class RuleSerialization {
             return "arg" + index;
         }
 
-        private static Match findIndicatorMatch(Map<String, Object> values, Set<String> used, Parameter parameter) {
-            for (Map.Entry<String, Object> entry : values.entrySet()) {
-                if (used.contains(entry.getKey())) {
-                    continue;
-                }
-                Object value = entry.getValue();
-                if (!(value instanceof Indicator<?> indicator)) {
-                    continue;
-                }
-                if (!indicatorAccepts(parameter, indicator)) {
-                    continue;
-                }
-                used.add(entry.getKey());
-                return new Match(entry.getKey(), indicator);
+        private static boolean acceptsComponent(Rule owner, Parameter parameter, Object value) {
+            if (Rule.class.isAssignableFrom(parameter.getType())) {
+                return parameter.getType().isInstance(value) && value != owner;
             }
-            return null;
+            return value instanceof Indicator<?> indicator && indicatorAccepts(parameter, indicator);
+        }
+
+        /**
+         * Lists, in field order, the rules and indicators for parameters that no field
+         * is named after. Fields fill parameters first by name, then in order. The
+         * nested components of a field that fills one are parts of that operand and are
+         * left out, so they cannot replace another operand or fill an optional one that
+         * is absent. The nested components of any other field, such as a
+         * {@link CrossIndicator}, stand in for it when the fields alone leave a
+         * parameter open.
+         */
+        private static Map<String, Object> unnamedComponents(Rule rule, Parameter[] parameters,
+                Map<String, Object> values) {
+            Map<String, Object> fields = new LinkedHashMap<>(values);
+            fields.keySet().removeIf(key -> key.contains(FieldExtractor.NESTED_KEY_SEPARATOR));
+            Set<String> named = new HashSet<>();
+            List<Parameter> open = new ArrayList<>();
+            for (int index = 0; index < parameters.length; index++) {
+                Parameter parameter = parameters[index];
+                boolean component = Rule.class.isAssignableFrom(parameter.getType())
+                        || Indicator.class.isAssignableFrom(parameter.getType());
+                if (component && findMatchByName(fields, named, parameterName(parameter, index),
+                        value -> acceptsComponent(rule, parameter, value)) == null) {
+                    open.add(parameter);
+                }
+            }
+            Set<String> operands = new HashSet<>(named);
+            boolean fieldsSuffice = true;
+            for (Parameter parameter : open) {
+                fieldsSuffice &= findMatch(fields, operands, value -> acceptsComponent(rule, parameter, value)) != null;
+            }
+            if (fieldsSuffice) {
+                fields.keySet().removeAll(named);
+                return fields;
+            }
+            Map<String, Object> unnamed = new LinkedHashMap<>(values);
+            unnamed.keySet().removeIf(key -> {
+                int separator = key.indexOf(FieldExtractor.NESTED_KEY_SEPARATOR);
+                return separator < 0 ? named.contains(key) : operands.contains(key.substring(0, separator));
+            });
+            return unnamed;
+        }
+
+        private static Match findComponentMatch(Map<String, Object> values, Map<String, Object> unnamed,
+                Set<String> used, String name, Predicate<Object> filter) {
+            Match match = findMatchByName(values, used, name, filter);
+            return match != null ? match : findMatch(unnamed, used, filter);
         }
 
         private static boolean indicatorAccepts(Parameter parameter, Indicator<?> indicator) {
@@ -1601,7 +1642,7 @@ public final class RuleSerialization {
         }
 
         private static Match findMatchByName(Map<String, Object> values, Set<String> used, String key,
-                java.util.function.Predicate<Object> filter) {
+                Predicate<Object> filter) {
             if (key == null || key.isBlank() || used.contains(key)) {
                 return null;
             }
@@ -1613,8 +1654,7 @@ public final class RuleSerialization {
             return null;
         }
 
-        private static Match findMatch(Map<String, Object> values, Set<String> used,
-                java.util.function.Predicate<Object> filter) {
+        private static Match findMatch(Map<String, Object> values, Set<String> used, Predicate<Object> filter) {
             for (Map.Entry<String, Object> entry : values.entrySet()) {
                 if (used.contains(entry.getKey())) {
                     continue;
@@ -1684,9 +1724,17 @@ public final class RuleSerialization {
     }
 
     private record Match(String key, Object value) {
-        private String label() {
-            int lastDot = key.lastIndexOf('.');
-            return lastDot >= 0 ? key.substring(lastDot + 1) : key;
+        /**
+         * Returns a label no earlier component of the same rule has, because a
+         * component is looked up by its label when the rule is rebuilt.
+         */
+        private String label(Set<String> labels) {
+            String name = key.substring(key.lastIndexOf('.') + 1);
+            String label = name;
+            for (int suffix = 2; !labels.add(label); suffix++) {
+                label = name + suffix;
+            }
+            return label;
         }
     }
 
@@ -2015,6 +2063,8 @@ public final class RuleSerialization {
 
     private static final class FieldExtractor {
 
+        private static final String NESTED_KEY_SEPARATOR = ".";
+
         private static Map<String, Object> extract(Rule rule) {
             Map<String, Object> values = new LinkedHashMap<>();
             Class<?> type = rule.getClass();
@@ -2117,7 +2167,7 @@ public final class RuleSerialization {
                     if (nestedValue != null) {
                         // Use method name (without "get" prefix, lowercased) as suffix
                         String suffix = methodName.substring(3); // Remove "get" prefix
-                        String nestedKey = fieldKey + "." + Character.toLowerCase(suffix.charAt(0))
+                        String nestedKey = fieldKey + NESTED_KEY_SEPARATOR + Character.toLowerCase(suffix.charAt(0))
                                 + suffix.substring(1);
                         values.put(nestedKey, nestedValue);
                     }

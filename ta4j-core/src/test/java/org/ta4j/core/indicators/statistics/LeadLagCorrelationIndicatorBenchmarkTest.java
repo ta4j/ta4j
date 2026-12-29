@@ -19,9 +19,9 @@ import org.ta4j.core.num.DoubleNumFactory;
 import org.ta4j.core.num.Num;
 
 /**
- * Regression instrument for the CF-454 TLCC profile baseline performance: lag
- * ranges {@code [-20, 20]} and {@code [-100, 100]} over windows of 128, 512,
- * and 2,048 bars.
+ * Regression instrument for the TLCC profile baseline performance: lag ranges
+ * {@code [-20, 20]} and {@code [-100, 100]} over windows of 128, 512, and 2,048
+ * bars.
  *
  * <p>
  * This is not a brittle wall-clock assertion: it verifies result correctness at
