@@ -79,6 +79,11 @@ public interface PerformanceIndicator extends Indicator<Num> {
     /**
      * Calculates indicator values for a single position.
      *
+     * <p>
+     * A position whose exit has fills on several bars counts as closed at the first
+     * one. Build the curve from the position or its trading record to value each
+     * fill at its own bar.
+     *
      * @param position   the position
      * @param finalIndex index up until values of open positions are considered
      * @since 0.22.2

@@ -40,6 +40,7 @@ import org.ta4j.core.rules.AndRule;
 import org.ta4j.core.rules.BooleanIndicatorRule;
 import org.ta4j.core.rules.CrossedDownIndicatorRule;
 import org.ta4j.core.rules.CrossedUpIndicatorRule;
+import org.ta4j.core.rules.FixedRule;
 import org.ta4j.core.rules.OrRule;
 import org.ta4j.core.rules.OverIndicatorRule;
 import org.ta4j.core.rules.StopGainRule;
@@ -114,6 +115,21 @@ public class StrategySerializationTest {
         TradingRecord record = new BaseTradingRecord();
         assertThat(restored.shouldEnter(3, record)).isTrue();
         assertThat(restored.shouldExit(3, record)).isFalse();
+    }
+
+    @Test
+    void roundTripKeepsEveryChainedRule() {
+        BarSeries series = new MockBarSeriesBuilder().withData(1, 2, 3, 4, 5, 6, 7, 8).build();
+        Strategy original = new BaseStrategy("Chained",
+                new FixedRule(0, 1, 2).and(new FixedRule(1, 2, 3).or(new FixedRule(0))).and(new FixedRule(2)),
+                new FixedRule(4).or(new FixedRule(5)).or(new FixedRule(6)));
+
+        Strategy restored = Strategy.fromJson(series, original.toJson());
+
+        for (int index = series.getBeginIndex(); index <= series.getEndIndex(); index++) {
+            assertThat(restored.shouldEnter(index)).as("entry at %d", index).isEqualTo(index == 2);
+            assertThat(restored.shouldExit(index)).as("exit at %d", index).isEqualTo(index >= 4 && index <= 6);
+        }
     }
 
     @Test

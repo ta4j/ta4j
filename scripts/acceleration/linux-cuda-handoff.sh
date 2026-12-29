@@ -9,7 +9,7 @@ if [[ ! -d "$root/ta4j-acceleration" ]]; then
   exit 2
 fi
 
-echo "CF-336 Linux CUDA continuation root: $root"
+echo "Linux CUDA continuation root: $root"
 echo
 echo "Required preflight and validation commands:"
 printf '  cd -- %q\n' "$root"
