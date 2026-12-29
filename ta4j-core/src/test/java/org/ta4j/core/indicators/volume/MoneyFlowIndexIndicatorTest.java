@@ -12,6 +12,7 @@ import static org.ta4j.core.TestUtils.assertNumEquals;
 import java.lang.reflect.Proxy;
 import java.math.BigDecimal;
 import java.math.MathContext;
+import java.math.RoundingMode;
 import java.util.Collections;
 import java.util.List;
 import java.util.Random;
@@ -26,6 +27,7 @@ import org.ta4j.core.Indicator;
 import org.ta4j.core.indicators.AbstractIndicatorTest;
 import org.ta4j.core.indicators.helpers.TypicalPriceIndicator;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
+import org.ta4j.core.num.DecimalNumFactory;
 import org.ta4j.core.num.DoubleNumFactory;
 import org.ta4j.core.num.Num;
 import org.ta4j.core.num.NumFactory;
@@ -141,6 +143,41 @@ public class MoneyFlowIndexIndicatorTest extends AbstractIndicatorTest<Indicator
                 new double[] { 0, 1e9, 333.3, 1e-4, 5, 5, 1e-7 });
         assertLastDoubleValue(50, new double[] { 5, 4, 3, 2, 2, 2, 2 }, new double[] { 0, 1e9, 333.3, 1e-4, 5, 5, 5 });
         assertLastDoubleValue(50, new double[] { 5, 4, 3, 2, 2, 3 }, new double[] { 0, 1e9, 333.3, 1e-4, 5, 2e-4 / 3 });
+    }
+
+    @Test
+    public void givenRoundedDecimalFlowsOfVeryDifferentSize_whenLargeFlowLeavesWindow_thenKeepSmallFlows() {
+        var numFactory = DecimalNumFactory.getInstance(new MathContext(16, RoundingMode.HALF_UP));
+        double[] volumes = { 0, 1e12, 33333.3, 0.00500005, 5, 5, 1e-7 };
+        assertLastValue(100, series(numFactory, new double[] { 5, 4, 3, 2, 2, 2, 3 }, volumes));
+        assertLastValue(50, series(numFactory, new double[] { 5, 4, 3, 2, 2, 2, 2 }, volumes));
+    }
+
+    @Test
+    public void givenDecimalSeries_whenReadInAnyOrder_thenReturnSameValueAsExactSum() {
+        for (int precision : new int[] { 16, 32 }) {
+            var random = new Random(precision);
+            var series = new MockBarSeriesBuilder().withNumFactory(DecimalNumFactory.getInstance(precision)).build();
+            for (int i = 0; i < 200; i++) {
+                addBar(series, 1 + random.nextInt(5), randomVolume(random));
+            }
+            for (int barCount : new int[] { 1, 2, 3, 14, 50 }) {
+                var forward = new MoneyFlowIndexIndicator(series, barCount);
+                var backward = new MoneyFlowIndexIndicator(series, barCount);
+                for (int i = 199; i >= 0; i--) {
+                    backward.getValue(i);
+                }
+                for (int i = 0; i < 200; i++) {
+                    Num value = forward.getValue(i);
+                    if (i < barCount) {
+                        assertTrue(value.isNaN());
+                    } else {
+                        assertEquals(value, backward.getValue(i));
+                        assertEquals(exactValue(series, barCount, i), value.doubleValue(), 1e-10);
+                    }
+                }
+            }
+        }
     }
 
     @Test
@@ -312,7 +349,10 @@ public class MoneyFlowIndexIndicatorTest extends AbstractIndicatorTest<Indicator
     }
 
     private static void assertLastDoubleValue(double expected, double[] prices, double[] volumes) {
-        var series = doubleSeries(prices, volumes);
+        assertLastValue(expected, doubleSeries(prices, volumes));
+    }
+
+    private static void assertLastValue(double expected, BarSeries series) {
         int index = series.getEndIndex();
         var mfi = new MoneyFlowIndexIndicator(series, 3);
         for (int i = 0; i < index; i++) {
@@ -358,7 +398,11 @@ public class MoneyFlowIndexIndicatorTest extends AbstractIndicatorTest<Indicator
     }
 
     private static BarSeries doubleSeries(double[] prices, double[] volumes) {
-        var series = new MockBarSeriesBuilder().withNumFactory(DoubleNumFactory.getInstance()).build();
+        return series(DoubleNumFactory.getInstance(), prices, volumes);
+    }
+
+    private static BarSeries series(NumFactory numFactory, double[] prices, double[] volumes) {
+        var series = new MockBarSeriesBuilder().withNumFactory(numFactory).build();
         for (int i = 0; i < prices.length; i++) {
             addBar(series, prices[i], volumes[i]);
         }
