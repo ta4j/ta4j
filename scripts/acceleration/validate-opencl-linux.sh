@@ -70,7 +70,7 @@ echo "==> Running OpenClNativeIntegrationTest (native probe self-test)"
     test
 
 if [[ "$BENCHMARK" == "--benchmark" ]]; then
-    REPORT="$ROOT/.agents/benchmarks/cf-336-validation/cf-336-transparent-opencl-backtest.json"
+    REPORT="$ROOT/.agents/benchmarks/opencl-validation/transparent-opencl-backtest.json"
     rm -f "$REPORT"
     echo "==> Running OpenClBacktestBenchmarkTest (transparent end-to-end backtest)"
     ./mvnw -B -ntp -pl ta4j-acceleration -am \

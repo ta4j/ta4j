@@ -23,7 +23,7 @@ import org.ta4j.core.indicators.elliott.ElliottPhase;
 import com.google.gson.Gson;
 
 /**
- * Loads and resolves the BTC anchor registry used by the CF-17 anchor-aware
+ * Loads and resolves the BTC anchor registry used by the anchor-aware
  * calibration study.
  *
  * <p>
@@ -34,7 +34,7 @@ import com.google.gson.Gson;
  *
  * <p>
  * These committed windows are the canonical BTC daily validation set for the
- * CF-17 macro study.
+ * macro study.
  * {@link ElliottWaveAnchorCalibrationHarness#defaultBitcoinAnchors(BarSeries)}
  * preserves that contract by translating the distance from the resolved
  * extremum to each window edge into {@code toleranceBefore} and

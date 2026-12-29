@@ -23,8 +23,8 @@ import org.ta4j.core.num.Num;
  * and for sides outside this model's applicability, a known entry price or
  * amount supplies the numeric zero independently of recorded transaction fees.
  * The price/amount overload returns zero because it cannot determine a holding
- * duration. Calendar/mark-based borrowing requires an explicitly supplied cost
- * model with the relevant historical inputs.
+ * duration. Use {@link BorrowingCostModel} for calendar-based accrual on the
+ * current market value.
  *
  * <p>
  * By default borrowing costs apply to short positions only, preserving the

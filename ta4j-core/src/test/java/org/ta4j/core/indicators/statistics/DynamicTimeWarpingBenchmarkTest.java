@@ -17,8 +17,8 @@ import org.ta4j.core.num.DoubleNumFactory;
 import org.ta4j.core.num.Num;
 
 /**
- * Regression instrument for the CF-454 DTW baseline performance: rolling
- * windows of 64, 128, 512, and 2,048 bars under Sakoe–Chiba radii 0, 5, and 20.
+ * Regression instrument for the DTW baseline performance: rolling windows of
+ * 64, 128, 512, and 2,048 bars under Sakoe–Chiba radii 0, 5, and 20.
  *
  * <p>
  * This is not a brittle wall-clock assertion: it verifies result correctness at

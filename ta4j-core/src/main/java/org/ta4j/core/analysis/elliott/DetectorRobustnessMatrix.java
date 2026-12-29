@@ -28,7 +28,7 @@ final class DetectorRobustnessMatrix {
      * @return detector configurations in deterministic order
      */
     static List<DetectorSpec> defaults() {
-        // Must stay aligned with the frozen CF-525 protocol's registered
+        // Must stay aligned with the frozen study protocol's registered
         // detector matrix (fractal-w3, fractal-w5, prominence-default,
         // slope-change-w5).
         return List.of(new DetectorSpec("fractal-w3", () -> SwingDetectors.fractal(3)),
