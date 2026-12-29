@@ -3,6 +3,7 @@
  */
 package org.ta4j.core.indicators.volume;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.ta4j.core.TestUtils.assertNumEquals;
 
 import org.junit.jupiter.api.Test;
@@ -64,5 +65,29 @@ public class IIIIndicatorTest extends AbstractIndicatorTest<Indicator<Num>, Num>
 
         assertNumEquals(50, iiiIndicator.getValue(1));
         assertNumEquals(500, iiiIndicator.getValue(2));
+    }
+
+    @Test
+    public void firstBarHasItsOwnIntensity() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).build();
+        series.barBuilder().openPrice(9d).closePrice(11d).highPrice(12d).lowPrice(8d).volume(100d).add();
+
+        assertNumEquals(50, new IIIIndicator(series).getValue(0));
+    }
+
+    @Test
+    public void firstRetainedBarKeepsItsIntensity() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).build();
+        series.barBuilder().openPrice(10d).closePrice(10d).highPrice(10d).lowPrice(10d).volume(100d).add();
+        series.barBuilder().openPrice(9d).closePrice(11d).highPrice(12d).lowPrice(8d).volume(100d).add();
+        series.barBuilder().openPrice(9d).closePrice(9d).highPrice(12d).lowPrice(8d).volume(100d).add();
+        IIIIndicator evaluatedBefore = new IIIIndicator(series);
+        assertNumEquals(50, evaluatedBefore.getValue(1));
+
+        series.setMaximumBarCount(2);
+
+        assertEquals(1, series.getBeginIndex());
+        assertNumEquals(50, evaluatedBefore.getValue(1));
+        assertNumEquals(50, new IIIIndicator(series).getValue(1));
     }
 }

@@ -43,9 +43,6 @@ public class IIIIndicator extends CachedIndicator<Num> {
 
     @Override
     protected Num calculate(int index) {
-        if (index == getBarSeries().getBeginIndex()) {
-            return getBarSeries().numFactory().zero();
-        }
         final Num closeLocationValue = closeLocationValueIndicator.getValue(index);
         final Num volume = volumeIndicator.getValue(index);
         if (!Num.isFinite(closeLocationValue) || !Num.isFinite(volume)) {
