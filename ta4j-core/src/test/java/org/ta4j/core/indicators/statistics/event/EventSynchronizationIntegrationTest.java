@@ -27,9 +27,9 @@ import org.ta4j.core.mocks.MockBarSeriesBuilder;
 import org.ta4j.core.num.DoubleNumFactory;
 
 /**
- * Integration coverage for the CF-453 workflow: Net Momentum zero crossings
- * scored against causal ZigZag swing-confirmation events on a deterministic
- * synthetic series, without any {@link org.ta4j.core.TradingRecord}.
+ * Integration coverage for the workflow: Net Momentum zero crossings scored
+ * against causal ZigZag swing-confirmation events on a deterministic synthetic
+ * series, without any {@link org.ta4j.core.TradingRecord}.
  *
  * <p>
  * The ZigZag Boolean indicators mark the confirmation bar (the first bar where

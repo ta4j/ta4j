@@ -43,8 +43,8 @@ import java.util.Map;
  * oracles produced by the covariance-whitened bounded fixed-point MCKF
  * algorithm of Chen et al. (2017) and agree across {@code DoubleNumFactory} and
  * {@code DecimalNumFactory} to the printed precision. The reference values and
- * the fixture inputs live in the frozen
- * {@code cf-558-mckf-reference-vectors.json} reference vectors.
+ * the fixture inputs live in the frozen {@code mckf-reference-vectors.json}
+ * reference vectors.
  */
 public class CorrentropyKalmanFilterIndicatorTest extends AbstractIndicatorTest<Indicator<Num>, Num> {
 
@@ -717,7 +717,7 @@ public class CorrentropyKalmanFilterIndicatorTest extends AbstractIndicatorTest<
     @Test
     public void oracleDiagnosticsPinConvergenceSemantics() throws Exception {
         JsonObject root;
-        try (InputStream in = getClass().getResourceAsStream("/oracles/cf-558-mckf-reference-vectors.json")) {
+        try (InputStream in = getClass().getResourceAsStream("/oracles/mckf-reference-vectors.json")) {
             Assertions.assertNotNull(in, "oracle vectors resource must be on the test classpath");
             root = JsonParser.parseString(new String(in.readAllBytes(), StandardCharsets.UTF_8)).getAsJsonObject();
         }

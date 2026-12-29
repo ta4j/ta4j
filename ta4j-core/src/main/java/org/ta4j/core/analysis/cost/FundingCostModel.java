@@ -163,16 +163,13 @@ public final class FundingCostModel implements CostModel {
             end = Math.min(end, lastFillIndex(exit));
         }
         for (long index = start; index <= end; index++) {
-            Num settlement = settlement(entry, exit, (int) index);
+            Num settlement = settlement(entry, exit, (int) index, rateWindow, markWindow);
             if (settlement != null) {
                 total = accumulate(total, settlement);
             }
         }
         if (start <= end) {
-            rateWindow.validate(rates);
-            if (marks != rates) {
-                markWindow.validate(marks);
-            }
+            validateHistory(rateWindow, markWindow);
         }
         return total;
     }
@@ -191,11 +188,7 @@ public final class FundingCostModel implements CostModel {
     }
 
     private Num[] evaluate(Position position, int firstIndex, int finalIndex) {
-        long length = (long) finalIndex - firstIndex + 1;
-        if (firstIndex < 0 || finalIndex < firstIndex || length > Integer.MAX_VALUE) {
-            throw new IllegalArgumentException("Invalid index range");
-        }
-        Num[] costs = new Num[(int) length];
+        Num[] costs = costsForRange(firstIndex, finalIndex);
         Trade entry = position.getEntry();
         if (entry == null) {
             Arrays.fill(costs, calculate(position, firstIndex));
@@ -220,7 +213,7 @@ public final class FundingCostModel implements CostModel {
 
         Num total = rates.numFactory().zero();
         for (long index = start; index < firstIndex && index <= end; index++) {
-            Num settlement = settlement(entry, exit, (int) index);
+            Num settlement = settlement(entry, exit, (int) index, rateWindow, markWindow);
             if (settlement != null) {
                 total = accumulate(total, settlement);
             }
@@ -229,7 +222,7 @@ public final class FundingCostModel implements CostModel {
         for (int offset = 0; offset < costs.length; offset++) {
             int index = firstIndex + offset;
             if (index >= start && index <= end) {
-                Num settlement = settlement(entry, exit, index);
+                Num settlement = settlement(entry, exit, index, rateWindow, markWindow);
                 if (settlement != null) {
                     total = accumulate(total, settlement);
                     cost = total;
@@ -238,18 +231,46 @@ public final class FundingCostModel implements CostModel {
             costs[offset] = index < entry.getIndex() ? zero : cost;
         }
         if (start <= end) {
-            rateWindow.validate(rates);
-            if (marks != rates) {
-                markWindow.validate(marks);
-            }
+            validateHistory(rateWindow, markWindow);
         }
         return costs;
     }
 
+    static Num[] costsForRange(int firstIndex, int finalIndex) {
+        long length = (long) finalIndex - firstIndex + 1;
+        if (firstIndex < 0 || finalIndex < firstIndex || length > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException("Invalid index range");
+        }
+        return new Num[(int) length];
+    }
+
     private static Num accumulate(Num total, Num settlement) {
-        // two finite settlements can still overflow the running total
-        Num sum = total.plus(settlement);
-        return Num.isFinite(sum) ? sum : NaN.NaN;
+        try {
+            // two finite settlements can still overflow the running total
+            Num sum = total.plus(settlement);
+            return Num.isFinite(sum) ? sum : NaN.NaN;
+        } catch (ArithmeticException e) {
+            return NaN.NaN;
+        }
+    }
+
+    private void validateHistory(InputWindow rateWindow, InputWindow markWindow) {
+        BarSeries rates = fundingRate.getBarSeries();
+        BarSeries marks = markPrice.getBarSeries();
+        rateWindow.validate(rates);
+        if (marks != rates) {
+            markWindow.validate(marks);
+        }
+    }
+
+    private Num settlement(Trade entry, Trade exit, int index, InputWindow rateWindow, InputWindow markWindow) {
+        try {
+            return settlement(entry, exit, index);
+        } catch (IndexOutOfBoundsException e) {
+            // bars removed mid-calculation call for a retry, not this exception
+            validateHistory(rateWindow, markWindow);
+            throw e;
+        }
     }
 
     private Num settlement(Trade entry, Trade exit, int index) {
@@ -257,12 +278,21 @@ public final class FundingCostModel implements CostModel {
         if (!Num.isValid(rate) || rate.isZero()) {
             return null;
         }
-        Num mark = stableRead(markPrice, index);
-        Num cost = rate.multipliedBy(mark).multipliedBy(heldAmount(entry, exit, index));
-        if (!Num.isFinite(rate) || !Num.isFinite(mark) || !Num.isFinite(cost)) {
+        try {
+            Num held = heldAmount(entry, exit, index);
+            if (held.isZero()) {
+                return null;
+            }
+            Num mark = stableRead(markPrice, index);
+            Num cost = rate.multipliedBy(mark).multipliedBy(held);
+            boolean underflow = cost.isZero() && !mark.isZero();
+            if (!Num.isFinite(rate) || !Num.isFinite(mark) || !Num.isFinite(cost) || underflow) {
+                return NaN.NaN;
+            }
+            return entry.isBuy() ? cost : cost.negate();
+        } catch (ArithmeticException e) {
             return NaN.NaN;
         }
-        return entry.isBuy() ? cost : cost.negate();
     }
 
     private static Num stableRead(Indicator<Num> indicator, int index) {
@@ -285,7 +315,7 @@ public final class FundingCostModel implements CostModel {
             try {
                 return readNonTransient(indicator::getValue, index);
             } catch (TransientValueException e) {
-                throw new ConcurrentModificationException("Transient funding input at index " + index, e);
+                throw new ConcurrentModificationException("Transient holding cost input at index " + index, e);
             }
         }
     }
@@ -319,7 +349,7 @@ public final class FundingCostModel implements CostModel {
 
     // An aggregate exit's index is its first fill; funding continues until its
     // last fill closes the remaining quantity.
-    private static int lastFillIndex(Trade exit) {
+    static int lastFillIndex(Trade exit) {
         int last = exit.getIndex();
         List<TradeFill> fills = exit.getRecordedFills();
         if (fills != null) {
@@ -330,7 +360,7 @@ public final class FundingCostModel implements CostModel {
         return last;
     }
 
-    private static <T> T retrying(Supplier<T> calculation) {
+    static <T> T retrying(Supplier<T> calculation) {
         for (int attempt = 1;; attempt++) {
             try {
                 return calculation.get();
@@ -353,18 +383,18 @@ public final class FundingCostModel implements CostModel {
                 && markPrice == other.markPrice;
     }
 
-    private record InputWindow(int beginIndex, int endIndex, long revision) {
+    record InputWindow(int beginIndex, int endIndex, long revision) {
 
-        private static InputWindow capture(BarSeries series) {
+        static InputWindow capture(BarSeries series) {
             return series.withReadLock(() -> new InputWindow(series.getBeginIndex(), series.getEndIndex(),
                     series.getBarHistoryRevision()));
         }
 
-        private void validate(BarSeries series) {
+        void validate(BarSeries series) {
             series.withReadLock(() -> {
                 if (series.getBeginIndex() != beginIndex || series.getEndIndex() < endIndex
                         || series.getBarHistoryRevision() != revision) {
-                    throw new ConcurrentModificationException("Funding input history changed during evaluation");
+                    throw new ConcurrentModificationException("Holding cost input history changed during evaluation");
                 }
             });
         }

@@ -49,7 +49,7 @@ final class FrozenProtocolStudy {
     }
 
     /**
-     * Runs the bundled CF-525 protocol over all of its datasets.
+     * Runs the bundled study protocol over all of its datasets.
      *
      * @param args ignored
      * @throws IOException when reports cannot be written
@@ -297,7 +297,7 @@ final class FrozenProtocolStudy {
                 || !"H1".equals(protocol.h1().id()) || !"MOTIVE_5".equals(protocol.h1().grammar())
                 || !"H2".equals(protocol.h2().id()) || !"CYCLE_5_3".equals(protocol.h2().grammar())) {
             throw new IllegalArgumentException(
-                    "protocol fingerprint, hypotheses, or study design are not the frozen CF-525 path");
+                    "protocol fingerprint, hypotheses, or study design are not the frozen study path");
         }
         if (!FROZEN_COMPETING_MODES.equals(protocol.competingGrammars()) || !FROZEN_METRICS.equals(protocol.metrics())
                 || !RuleAblation.frozenModeNames().equals(protocol.ablationSet())) {
@@ -308,7 +308,7 @@ final class FrozenProtocolStudy {
                 || !"stationary-block-bootstrap".equals(protocol.nullEnsemble().type())
                 || !List.of(20, 60).equals(protocol.nullEnsemble().blockLengths())
                 || protocol.nullEnsemble().ensembleSize() != 200 || protocol.nullEnsemble().seed() != 5_252_026L) {
-            throw new IllegalArgumentException("protocol executable specifications are not the frozen CF-525 path");
+            throw new IllegalArgumentException("protocol executable specifications are not the frozen study path");
         }
         final ElliottStudyProtocol.Partitions partitions = protocol.partitions();
         if (!LocalDate.of(2010, 1, 1).equals(partitions.calibrationStart())
@@ -318,14 +318,14 @@ final class FrozenProtocolStudy {
                 || !LocalDate.of(2023, 6, 16).equals(partitions.holdoutStart())
                 || !LocalDate.of(2026, 3, 6).equals(partitions.holdoutEnd())
                 || !LocalDate.of(2024, 1, 1).equals(partitions.forbiddenCalibrationStart())) {
-            throw new IllegalArgumentException("protocol partitions are not the frozen CF-525 windows");
+            throw new IllegalArgumentException("protocol partitions are not the frozen study windows");
         }
         final List<ElliottStudyProtocol.DetectorConfiguration> detectors = protocol.detectorConfigurations();
         if (detectors.size() != 4 || !detectorMatches(detectors.get(0), "fractal-w3", "fractal", List.of(3))
                 || !detectorMatches(detectors.get(1), "fractal-w5", "fractal", List.of(5))
                 || !detectorMatches(detectors.get(2), "prominence-default", "prominence", List.of())
                 || !detectorMatches(detectors.get(3), "slope-change-w5", "slopeChange", List.of(5))) {
-            throw new IllegalArgumentException("protocol detector matrix is not the frozen CF-525 matrix");
+            throw new IllegalArgumentException("protocol detector matrix is not the frozen study matrix");
         }
         if (protocol.datasets().size() != 2
                 || !datasetMatches(protocol.datasets().get(0), "primary",
@@ -334,7 +334,7 @@ final class FrozenProtocolStudy {
                 || !datasetMatches(protocol.datasets().get(1), "transfer-portability",
                         "/Coinbase-ETH-USD-PT1D-20160517_20251028.json", "transfer-portability", "ETH-USD", "PT1D",
                         "11f81500ef33b08fb6fe8d03c75b4afa343668521448afe345611ee83171a384")) {
-            throw new IllegalArgumentException("protocol datasets are not the frozen CF-525 assets");
+            throw new IllegalArgumentException("protocol datasets are not the frozen study assets");
         }
     }
 

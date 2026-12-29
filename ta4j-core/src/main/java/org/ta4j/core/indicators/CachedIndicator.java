@@ -1343,7 +1343,7 @@ public abstract class CachedIndicator<T> extends AbstractIndicator<T> {
      *
      * @param index the last index read by the calculation
      * @return a check for unchanged inputs, valid for this calculation only
-     * @since 0.31.2
+     * @since 0.32.1
      */
     protected final BooleanSupplier captureDependencyCheck(int index) {
         BarSeries backing = getBarSeries();

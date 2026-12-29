@@ -50,6 +50,19 @@ class BaseStrategyTest {
         assertTrue(strategy.shouldExit(1));
     }
 
+    @Test
+    void combinedStrategiesKeepEveryChainedRule() {
+        Strategy chained = new BaseStrategy(new FixedRule(1).or(new FixedRule(2)).or(new FixedRule(3)),
+                new FixedRule(4).or(new FixedRule(5)).or(new FixedRule(6)));
+        Strategy disjoint = new BaseStrategy(new FixedRule(0), new FixedRule(7));
+        Strategy sameLast = new BaseStrategy(new FixedRule(3), new FixedRule(6));
+
+        assertTrue(disjoint.or(chained).shouldEnter(3));
+        assertTrue(disjoint.or(chained).shouldExit(6));
+        assertTrue(sameLast.and(chained).shouldEnter(3));
+        assertTrue(sameLast.and(chained).shouldExit(6));
+    }
+
     private static final class GetterRejectingStrategy extends BaseStrategy {
 
         private GetterRejectingStrategy(Rule entryRule, Rule exitRule) {
