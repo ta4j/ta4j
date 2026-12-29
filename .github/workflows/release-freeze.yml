@@ -2,11 +2,11 @@ name: Release Merge Freeze
 
 on:
   workflow_dispatch:
-  pull_request_target:
-    branches: [master]
-    types: [opened, reopened, synchronize, ready_for_review, edited, labeled, unlabeled, closed]
+  # Fallback for PR changes that start no workflow, e.g. closing or relabeling a conflicted release PR.
+  schedule:
+    - cron: "*/30 * * * *"
   workflow_run:
-    workflows: [Run Verify]
+    workflows: [Run Verify, Release Freeze Signal]
     types: [completed]
 
 concurrency:
