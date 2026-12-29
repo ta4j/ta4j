@@ -103,10 +103,21 @@ public class CorrelationCoefficientIndicator extends CachedIndicator<Num> {
                             .dividedBy(numFactory.numOf(numberOfObservations - 1));
                 }
             }
-            return cov.dividedBy(denominator(variance1.getValue(index), variance2.getValue(index)));
+            return clamp(cov.dividedBy(denominator(variance1.getValue(index), variance2.getValue(index))));
         } catch (ArithmeticException nonTerminating) {
             return NaN.NaN;
         }
+    }
+
+    // Covariance and variances round independently, so a perfect correlation can
+    // land just outside [-1, 1].
+    private Num clamp(Num correlation) {
+        Num one = getBarSeries().numFactory().one();
+        if (correlation.isGreaterThan(one)) {
+            return one;
+        }
+        Num minusOne = getBarSeries().numFactory().minusOne();
+        return correlation.isLessThan(minusOne) ? minusOne : correlation;
     }
 
     private static Num denominator(Num var1, Num var2) {

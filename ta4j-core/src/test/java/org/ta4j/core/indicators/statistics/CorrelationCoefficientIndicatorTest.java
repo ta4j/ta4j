@@ -278,4 +278,34 @@ public class CorrelationCoefficientIndicatorTest extends AbstractIndicatorTest<I
         assertThat(CorrelationCoefficientIndicator.ofPopulation(source, source, 4).getValue(3))
                 .isEqualByComparingTo(unlimited.one());
     }
+
+    @Test
+    public void largeOffsetsKeepExactCorrelation() {
+        for (NumFactory factory : List.of(DoubleNumFactory.getInstance(), DecimalNumFactory.getInstance(34))) {
+            BarSeries series = new MockBarSeriesBuilder().withNumFactory(factory).withData(1, 2).build();
+            Num low = factory.numOf("10000000000000000");
+            Num high = factory.numOf("10000000000000002");
+            Indicator<Num> up = new FixedIndicator<>(series, low, high);
+            Indicator<Num> down = new FixedIndicator<>(series, high, low);
+
+            assertNumEquals(1, CorrelationCoefficientIndicator.ofPopulation(up, up, 2).getValue(1));
+            assertNumEquals(1, CorrelationCoefficientIndicator.ofSample(up, up, 2).getValue(1));
+            assertNumEquals(-1, CorrelationCoefficientIndicator.ofPopulation(up, down, 2).getValue(1));
+            assertNumEquals(-1, CorrelationCoefficientIndicator.ofSample(up, down, 2).getValue(1));
+        }
+    }
+
+    @Test
+    public void roundingNeverPushesCorrelationOutOfRange() {
+        NumFactory doubles = DoubleNumFactory.getInstance();
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(doubles).withData(1, 2).build();
+        Indicator<Num> up = new FixedIndicator<>(series, doubles.numOf(17101.1), doubles.numOf(17105.41));
+        Indicator<Num> down = new FixedIndicator<>(series, doubles.numOf(17105.41), doubles.numOf(17101.1));
+
+        for (SampleType sampleType : SampleType.values()) {
+            assertNumEquals(1, new CorrelationCoefficientIndicator(up, up, 2, sampleType).getValue(1));
+            assertThat(new CorrelationCoefficientIndicator(up, down, 2, sampleType).getValue(1).doubleValue())
+                    .isBetween(-1d, -1d + 1e-7);
+        }
+    }
 }
