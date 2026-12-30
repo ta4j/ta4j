@@ -319,10 +319,11 @@ final class AnalysisPositionSupport {
     }
 
     /**
-     * Prices a position added to an already materialized curve. An exit with
-     * several fills is split by a trading record, as in the curve constructors, so
-     * each fill is valued at its own bar and any amount left open stays marked to
-     * market. Other positions keep the actual amounts of both trades.
+     * Prices a position added to an already materialized curve. A position whose
+     * entry or exit has several fills is split by a trading record, as in the curve
+     * constructors, so each fill is valued at its own bar and any amount left open
+     * stays marked to market. Other positions keep the actual amounts of both
+     * trades.
      *
      * @param curve              the curve supplying the end-index convention
      * @param series             the analysed series
@@ -336,7 +337,8 @@ final class AnalysisPositionSupport {
     static List<PricedPosition> pricePositions(PerformanceIndicator curve, BarSeries series, Position position,
             int finalIndex, Window window, boolean carryPrunedHistory) {
         Trade exit = position.getExit();
-        List<Position> parts = exit == null || exit.getFills().size() < 2 ? List.of(position)
+        boolean singleFills = position.getEntry().getFills().size() < 2 && (exit == null || exit.getFills().size() < 2);
+        List<Position> parts = singleFills ? List.of(position)
                 : positionsForAnalysis(new BaseTradingRecord(position), finalIndex, OpenPositionHandling.MARK_TO_MARKET,
                         curve.getEquityCurveMode());
         List<PricedPosition> priced = new ArrayList<>();

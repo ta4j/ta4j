@@ -80,8 +80,8 @@ public interface PerformanceIndicator extends Indicator<Num> {
      * Calculates indicator values for a single position.
      *
      * <p>
-     * A position whose exit has fills on several bars is valued fill by fill, each
-     * at its own bar, as in a curve built from the position.
+     * A position whose entry or exit has fills on several bars is valued fill by
+     * fill, each at its own bar, as in a curve built from the position.
      *
      * @param position   the position
      * @param finalIndex index up until values of open positions are considered

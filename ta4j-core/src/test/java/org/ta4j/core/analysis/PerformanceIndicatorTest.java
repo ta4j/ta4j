@@ -183,6 +183,28 @@ public class PerformanceIndicatorTest extends AbstractIndicatorTest<PerformanceI
         }
     }
 
+    @Test
+    public void calculatePositionMatchesConstructorForSeveralEntryFills() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory)
+                .withData(100d, 100d, 200d, 200d, 200d)
+                .build();
+        Trade entry = Trade.fromFills(TradeType.BUY, List.of(new TradeFill(0, numFactory.hundred(), numFactory.one()),
+                new TradeFill(2, numFactory.numOf(200), numFactory.one())));
+        Trade exit = Trade.fromFills(TradeType.SELL,
+                List.of(new TradeFill(4, numFactory.numOf(200), numFactory.two())));
+        Position closed = new Position(entry, exit);
+        Position open = new Position(entry, closed.getTransactionCostModel(), closed.getHoldingCostModel());
+
+        for (Position position : List.of(closed, open)) {
+            assertMatchesConstructor(new CumulativePnL(series, position),
+                    new CumulativePnL(series, new BaseTradingRecord()), position);
+            assertMatchesConstructor(new CashFlow(series, position), new CashFlow(series, new BaseTradingRecord()),
+                    position);
+            assertMatchesConstructor(new Returns(series, position), new Returns(series, new BaseTradingRecord()),
+                    position);
+        }
+    }
+
     private void assertMatchesConstructor(PerformanceIndicator expected, PerformanceIndicator actual,
             Position position) {
         actual.calculatePosition(position, 4);

@@ -361,8 +361,8 @@ public class Returns implements PerformanceIndicator {
      * Calculates the returns for a single position.
      *
      * <p>
-     * A position whose exit has fills on several bars is valued fill by fill, each
-     * at its own bar, as in a curve built from the position.
+     * A position whose entry or exit has fills on several bars is valued fill by
+     * fill, each at its own bar, as in a curve built from the position.
      *
      * @param position   a single position
      * @param finalIndex the index up to which the returns of open positions are

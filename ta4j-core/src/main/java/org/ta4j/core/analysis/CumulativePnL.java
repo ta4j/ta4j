@@ -175,8 +175,8 @@ public final class CumulativePnL implements PerformanceIndicator {
      * Calculates the cumulative PnL for a single position.
      *
      * <p>
-     * A position whose exit has fills on several bars is valued fill by fill, each
-     * at its own bar, as in a curve built from the position.
+     * A position whose entry or exit has fills on several bars is valued fill by
+     * fill, each at its own bar, as in a curve built from the position.
      *
      * @param position   the position
      * @param finalIndex the final index to calculate up to

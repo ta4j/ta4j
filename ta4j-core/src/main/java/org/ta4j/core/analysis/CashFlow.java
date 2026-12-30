@@ -201,8 +201,8 @@ public class CashFlow implements PerformanceIndicator {
      * for open positions).
      *
      * <p>
-     * A position whose exit has fills on several bars is valued fill by fill, each
-     * at its own bar, as in a curve built from the position.
+     * A position whose entry or exit has fills on several bars is valued fill by
+     * fill, each at its own bar, as in a curve built from the position.
      *
      * @param position   a single position
      * @param finalIndex index up until cash flow of open positions is considered
