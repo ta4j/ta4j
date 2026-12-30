@@ -12,7 +12,7 @@ function fixture() {
         const pr = state.prs.find(item => item.number === pull_number);
         return { data: structuredClone(pr) };
       } },
-      repos: { listCommitStatusesForRef: endpoints.statuses, createCommitStatus: async args => {
+      repos: { get: async () => ({ data: { default_branch: 'master' } }), listCommitStatusesForRef: endpoints.statuses, createCommitStatus: async args => {
         state.writes.push(args);
         state.statuses.set(args.sha, [{ ...args, creator: { login: 'github-actions[bot]' } }, ...(state.statuses.get(args.sha) || [])]);
         if (state.mutation) { const mutate = state.mutation; state.mutation = null; mutate(); }
@@ -143,4 +143,17 @@ test('large PR sets and fork PRs are reconciled; no executable fork artifacts ar
   const f = fixture(); f.state.locks.push('refs/heads/release-freeze/1.2.3');
   f.state.prs = Array.from({ length: 125 }, (_, i) => f.pr(i + 1, { head: { ref: 'fork/branch', sha: `forkhead${i}`, repo: { fork: true } } }));
   await f.sync(); assert.equal(f.state.writes.length, 250);
+});
+
+test('scheduled reconciliation applies release label add and remove on a conflicted release PR', async () => {
+  const f = fixture();
+  f.context.eventName = 'schedule'; f.context.payload = { schedule: '*/30 * * * *' };
+  const release = f.pr(2, { head: { ref: 'release/1.2.3', sha: 'head2' }, merge_commit_sha: null, mergeable: false, user: { login: 'TheCookieLab' } });
+  f.state.prs.push(f.pr(1), release);
+  release.labels = [{ name: 'release' }];
+  await f.sync();
+  assert.deepEqual(f.state.writes.map(x => [x.sha, x.state]).sort(), [['head1', 'failure'], ['merge1', 'failure']]);
+  f.state.writes = []; release.labels = [];
+  await f.sync();
+  assert.deepEqual(f.state.writes.map(x => [x.sha, x.state]).sort(), [['head1', 'success'], ['merge1', 'success']]);
 });
