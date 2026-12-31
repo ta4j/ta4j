@@ -606,6 +606,15 @@ PY
   python3 scripts/release/changelog.py --root nbsp check 2>/dev/null \
     || fail "a fence followed by a no-break space must not close the block"
 
+  mkdir -p item-fence/changelog.d
+  printf '## Unreleased\n' > item-fence/CHANGELOG.md
+  printf '### Added\n\n- ```java\n  code();\n  ```\n\n### Fixed\n\n- Fix.\n' > item-fence/changelog.d/item-fence.md
+  local item_fence_notes
+  item_fence_notes="$(python3 scripts/release/changelog.py --root item-fence render)" \
+    || fail "a fence opening on a list-item line must be recognized"
+  [[ "$item_fence_notes" == *$'  ```\n\n### Fixed\n\n- Fix.' ]] \
+    || fail "a fence opening on a list-item line must close at its indented closing fence"
+
   printf '### Added\n\n- Unclosed:\n\n```bash\n# example\n' > changelog.d/unclosed.md
   if python3 scripts/release/changelog.py check >/dev/null 2>&1; then
     fail "check must reject an unclosed code fence"

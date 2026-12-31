@@ -36,9 +36,16 @@ def parse(text, source, allow_unsectioned):
             lines.append(line)
             continue
         item = LIST_ITEM.match(line)
+        opener = FENCE.match(line[item.end():]) if item and len(item.group(2)) <= 4 else None
         if item and not (container and len(line) - len(line.lstrip()) >= container):
             container = len(item.group(1)) + (len(item.group(2)) if len(item.group(2)) <= 4 else 1)
+            if opener:
+                fence = opener.group(2)
+                lines.append(line)
+                continue
         elif item:
+            if opener:
+                fence = opener.group(2)
             lines.append(line)
             continue
         elif line.strip() and len(line) - len(line.lstrip()) < container:
