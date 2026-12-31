@@ -539,6 +539,56 @@ PY
   pass "test_fenced_headings_stay_in_entry"
 }
 
+test_fence_edge_cases() {
+  echo "Running test_fence_edge_cases"
+  run_test
+  printf '## Unreleased\n' > CHANGELOG.md
+  mkdir changelog.d
+
+  printf '### Added\n\n- Example:\n\n````markdown\n```java\n### Fixed\n```\n````\n' > changelog.d/nested.md
+  printf '### Added\n\n- Info string:\n\n```text\n```java\n### Fixed\n```\n' > changelog.d/info.md
+  printf '### Fixed\n\n- Indented code follows.\n\n      ```\n\n### Breaking\n\n- Real section.\n' > changelog.d/indented.md
+  python3 - <<'PY'
+import subprocess
+out = subprocess.check_output(["python3", "scripts/release/changelog.py", "render"], text=True)
+expected = """### Breaking
+
+- Real section.
+
+### Added
+
+- Info string:
+
+```text
+```java
+### Fixed
+```
+- Example:
+
+````markdown
+```java
+### Fixed
+```
+````
+
+### Fixed
+
+- Indented code follows.
+
+      ```
+"""
+assert out == expected, repr(out)
+PY
+
+  printf '### Added\n\n- Unclosed:\n\n```bash\n# example\n' > changelog.d/unclosed.md
+  if python3 scripts/release/changelog.py check >/dev/null 2>&1; then
+    fail "check must reject an unclosed code fence"
+  fi
+
+  finish_test
+  pass "test_fence_edge_cases"
+}
+
 main() {
   test_basic_flow
   test_missing_unreleased
@@ -550,6 +600,7 @@ main() {
   test_fragments_merge_with_unreleased
   test_invalid_fragment_stops_release
   test_fenced_headings_stay_in_entry
+  test_fence_edge_cases
 
   echo "All tests passed."
 }

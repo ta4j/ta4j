@@ -12,7 +12,8 @@ SECTION_ORDER = ['Breaking', 'Added', 'Changed', 'Deprecated', 'Removed/Deprecat
 UNRELEASED = re.compile(r'^##[ \t]+\[?Unreleased\]?[ \t]*\n')
 SECTION = re.compile(r'^###[ \t]+(.+?)[ \t]*$')
 TOP_HEADING = re.compile(r'^#{1,2}[ \t]')
-FENCE = re.compile(r'^[ \t]*(`{3,}|~{3,})')
+FENCE = re.compile(r'^( *)(`{3,}|~{3,})')
+LIST_ITEM = re.compile(r'^ *(?:[-*+]|\d+[.)]) +')
 
 
 class ChangelogError(Exception):
@@ -25,12 +26,22 @@ def section_key(title):
 
 def parse(text, source, allow_unsectioned):
     """Split text into (title, body) pairs; title None holds lines before the first ### heading."""
-    sections, title, lines, fence = [], None, [], None
+    sections, title, lines, fence, container = [], None, [], None, 0
     for line in text.splitlines():
         marker = FENCE.match(line)
-        if marker and (fence is None or (marker.group(1)[0] == fence[0] and len(marker.group(1)) >= len(fence))):
-            fence = marker.group(1) if fence is None else None
-        if fence is not None or marker:
+        if fence is not None:
+            if marker and marker.group(2)[0] == fence[0] and len(marker.group(2)) >= len(fence) \
+                    and not line[marker.end():].strip():
+                fence = None
+            lines.append(line)
+            continue
+        item = LIST_ITEM.match(line)
+        if item:
+            container = len(item.group(0))
+        elif line.strip() and len(line) - len(line.lstrip()) < container:
+            container = 0
+        if marker and (len(marker.group(1)) <= 3 or 0 <= len(marker.group(1)) - container <= 3):
+            fence = marker.group(2)
             lines.append(line)
             continue
         if TOP_HEADING.match(line):
@@ -41,6 +52,8 @@ def parse(text, source, allow_unsectioned):
             title, lines = match.group(1), []
         else:
             lines.append(line)
+    if fence is not None:
+        raise ChangelogError(f'{source}: close the {fence} code fence')
     sections.append((title, lines))
     parsed = []
     for title, body in sections:
