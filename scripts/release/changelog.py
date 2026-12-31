@@ -42,7 +42,7 @@ def parse(text, source, allow_unsectioned):
             comment = '-->' not in line
             lines.append(line)
             continue
-        if line.lstrip().startswith('<!--'):
+        if line.lstrip().startswith('<!--') and indent - max((l for l in levels if l <= indent), default=0) <= 3:
             if levels and indent < levels[0]:
                 levels = []
             comment = '-->' not in line[line.index('<!--') + 4:]

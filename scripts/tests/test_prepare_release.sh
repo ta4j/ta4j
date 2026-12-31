@@ -651,6 +651,10 @@ PY
     fail "check must reject an unclosed HTML comment"
   fi
 
+  printf '### Fixed\n\n- Document the HTML syntax:\n\n      <!-- literal delimiter\n' > html-comment/changelog.d/h.md
+  python3 scripts/release/changelog.py --root html-comment check 2>/dev/null \
+    || fail "a comment delimiter inside indented code must stay literal"
+
   mkdir -p item-fence/changelog.d
   printf '## Unreleased\n' > item-fence/CHANGELOG.md
   printf '### Added\n\n- ```java\n  code();\n  ```\n\n### Fixed\n\n- Fix.\n' > item-fence/changelog.d/item-fence.md
