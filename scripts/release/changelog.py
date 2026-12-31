@@ -13,7 +13,7 @@ UNRELEASED = re.compile(r'^##[ \t]+\[?Unreleased\]?[ \t]*\n')
 SECTION = re.compile(r'^###[ \t]+(.+?)[ \t]*$')
 TOP_HEADING = re.compile(r'^#{1,2}[ \t]')
 FENCE = re.compile(r'^( *)(`{3,}|~{3,})')
-LIST_ITEM = re.compile(r'^ *(?:[-*+]|\d+[.)]) +')
+LIST_ITEM = re.compile(r'^( *(?:[-*+]|\d+[.)]))( +)')
 
 
 class ChangelogError(Exception):
@@ -37,7 +37,7 @@ def parse(text, source, allow_unsectioned):
             continue
         item = LIST_ITEM.match(line)
         if item:
-            container = len(item.group(0))
+            container = len(item.group(1)) + (len(item.group(2)) if len(item.group(2)) <= 4 else 1)
         elif line.strip() and len(line) - len(line.lstrip()) < container:
             container = 0
         if marker and (len(marker.group(1)) <= 3 or 0 <= len(marker.group(1)) - container <= 3):

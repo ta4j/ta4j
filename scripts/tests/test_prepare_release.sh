@@ -580,6 +580,12 @@ expected = """### Breaking
 assert out == expected, repr(out)
 PY
 
+  mkdir -p code-item/changelog.d
+  printf '## Unreleased\n' > code-item/CHANGELOG.md
+  printf '### Fixed\n\n-     Indented code.\n\n      ```\n\n### Added\n\n- A real section.\n' > code-item/changelog.d/item.md
+  python3 scripts/release/changelog.py --root code-item render | head -1 | grep -qx '### Added' \
+    || fail "backticks indented past a code-starting list item are indented code, not a fence"
+
   mkdir -p nbsp/changelog.d
   printf '## Unreleased\n' > nbsp/CHANGELOG.md
   printf '### Added\n\n- No-break space:\n\n```\n```\xc2\xa0\n### Fixed\n```\n' > nbsp/changelog.d/nbsp.md
