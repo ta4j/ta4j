@@ -12,6 +12,7 @@ SECTION_ORDER = ['Breaking', 'Added', 'Changed', 'Deprecated', 'Removed/Deprecat
 UNRELEASED = re.compile(r'^##[ \t]+\[?Unreleased\]?[ \t]*\n')
 SECTION = re.compile(r'^###[ \t]+(.+?)[ \t]*$')
 TOP_HEADING = re.compile(r'^#{1,2}[ \t]')
+FENCE = re.compile(r'^[ \t]*(`{3,}|~{3,})')
 
 
 class ChangelogError(Exception):
@@ -24,8 +25,14 @@ def section_key(title):
 
 def parse(text, source, allow_unsectioned):
     """Split text into (title, body) pairs; title None holds lines before the first ### heading."""
-    sections, title, lines = [], None, []
+    sections, title, lines, fence = [], None, [], None
     for line in text.splitlines():
+        marker = FENCE.match(line)
+        if marker and (fence is None or (marker.group(1)[0] == fence[0] and len(marker.group(1)) >= len(fence))):
+            fence = marker.group(1) if fence is None else None
+        if fence is not None or marker:
+            lines.append(line)
+            continue
         if TOP_HEADING.match(line):
             raise ChangelogError(f'{source}: use ### section headings only, found "{line.strip()}"')
         match = SECTION.match(line)

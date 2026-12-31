@@ -487,6 +487,56 @@ test_invalid_fragment_stops_release() {
   pass "test_invalid_fragment_stops_release"
 }
 
+test_fenced_headings_stay_in_entry() {
+  echo "Running test_fenced_headings_stay_in_entry"
+  run_test
+  write_fixture_readme
+
+  cat > CHANGELOG.md <<'EOF'
+## Unreleased
+
+### Fixed
+
+- Legacy fix with an example:
+```markdown
+### Added
+```
+EOF
+  mkdir changelog.d
+  cat > changelog.d/fenced.md <<'EOF'
+### Fixed
+
+- Fragment fix with a shell example:
+~~~bash
+# comment
+## also not a heading
+~~~
+EOF
+  python3 scripts/release/changelog.py check || fail "fenced headings must not fail validation"
+
+  scripts/prepare-release.sh 2.0.0 >/dev/null
+
+  python3 - <<'PY'
+from pathlib import Path
+body = Path("release/2.0.0.md").read_text().split("\n", 2)[2]
+expected = """### Fixed
+
+- Legacy fix with an example:
+```markdown
+### Added
+```
+- Fragment fix with a shell example:
+~~~bash
+# comment
+## also not a heading
+~~~
+"""
+assert body == expected, repr(body)
+PY
+  finish_test
+  pass "test_fenced_headings_stay_in_entry"
+}
+
 main() {
   test_basic_flow
   test_missing_unreleased
@@ -497,6 +547,7 @@ main() {
   test_repository_release_preparation
   test_fragments_merge_with_unreleased
   test_invalid_fragment_stops_release
+  test_fenced_headings_stay_in_entry
 
   echo "All tests passed."
 }
