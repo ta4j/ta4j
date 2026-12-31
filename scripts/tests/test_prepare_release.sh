@@ -614,6 +614,21 @@ PY
   [[ "${thematic_notes%%$'\n'*}" == '### Added' ]] \
     || fail "a thematic break must end the list item so the next heading starts a section"
 
+  mkdir -p inline-code/changelog.d
+  printf '## Unreleased\n' > inline-code/CHANGELOG.md
+  printf '### Fixed\n\n- ```code``` now works.\n\n### Added\n\n- New API.\n' > inline-code/changelog.d/i.md
+  local inline_notes
+  inline_notes="$(python3 scripts/release/changelog.py --root inline-code render)" \
+    || fail "inline code with triple backticks must not open a fence"
+  [[ "${inline_notes%%$'\n'*}" == '### Added' ]] \
+    || fail "a heading after triple-backtick inline code must start a section"
+
+  mkdir -p nested-fence/changelog.d
+  printf '## Unreleased\n' > nested-fence/CHANGELOG.md
+  printf '### Fixed\n\n- Outer.\n  - Inner.\n      ```java\n      code();\n    ```\n\n### Added\n\n- New.\n' > nested-fence/changelog.d/n.md
+  python3 scripts/release/changelog.py --root nested-fence check 2>/dev/null \
+    || fail "a fence indented within a nested item's content must be recognized"
+
   mkdir -p item-fence/changelog.d
   printf '## Unreleased\n' > item-fence/CHANGELOG.md
   printf '### Added\n\n- ```java\n  code();\n  ```\n\n### Fixed\n\n- Fix.\n' > item-fence/changelog.d/item-fence.md

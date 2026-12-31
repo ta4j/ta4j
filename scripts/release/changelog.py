@@ -12,7 +12,7 @@ SECTION_ORDER = ['Breaking', 'Added', 'Changed', 'Deprecated', 'Removed/Deprecat
 UNRELEASED = re.compile(r'^##[ \t]+\[?Unreleased\]?[ \t]*\n')
 SECTION = re.compile(r'^ {0,3}###[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$')
 TOP_HEADING = re.compile(r'^ {0,3}#{1,2}(?:[ \t]|$)')
-FENCE = re.compile(r'^( *)(`{3,}|~{3,})')
+FENCE = re.compile(r'^( *)(`{3,}(?!.*`)|~{3,})')
 LIST_ITEM = re.compile(r'^( *(?:[-*+]|\d+[.)]))( +)')
 THEMATIC_BREAK = re.compile(r'^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$')
 
@@ -27,7 +27,7 @@ def section_key(title):
 
 def parse(text, source, allow_unsectioned):
     """Split text into (title, body) pairs; title None holds lines before the first ### heading."""
-    sections, title, lines, fence, container = [], None, [], None, 0
+    sections, title, lines, fence, levels = [], None, [], None, []
     for line in text.splitlines():
         marker = FENCE.match(line)
         if fence is not None:
@@ -36,26 +36,35 @@ def parse(text, source, allow_unsectioned):
                 fence = None
             lines.append(line)
             continue
+        indent = len(line) - len(line.lstrip())
+        container = levels[0] if levels else 0
         item = None if THEMATIC_BREAK.match(line) else LIST_ITEM.match(line)
-        opener = FENCE.match(line[item.end():]) if item and len(item.group(2)) <= 4 else None
-        if item and not (container and len(line) - len(line.lstrip()) >= container):
-            container = len(item.group(1)) + (len(item.group(2)) if len(item.group(2)) <= 4 else 1)
+        if item:
+            content = len(item.group(1)) + (len(item.group(2)) if len(item.group(2)) <= 4 else 1)
+            opener = FENCE.match(line[item.end():]) if len(item.group(2)) <= 4 else None
+            if container and indent >= container:
+                while len(levels) > 1 and indent < levels[-1]:
+                    levels.pop()
+                levels.append(content)
+                if opener:
+                    fence = opener.group(2)
+                lines.append(line)
+                continue
+            levels = [content]
             if opener:
                 fence = opener.group(2)
                 lines.append(line)
                 continue
-        elif item:
-            if opener:
-                fence = opener.group(2)
-            lines.append(line)
-            continue
-        elif line.strip() and len(line) - len(line.lstrip()) < container:
-            container = 0
+        elif line.strip() and indent < container:
+            levels = []
         elif container and line.strip():
-            if marker and len(marker.group(1)) - container <= 3:
+            while len(levels) > 1 and indent < levels[-1]:
+                levels.pop()
+            if marker and 0 <= len(marker.group(1)) - levels[-1] <= 3:
                 fence = marker.group(2)
             lines.append(line)
             continue
+        container = levels[0] if levels else 0
         if marker and (len(marker.group(1)) <= 3 or 0 <= len(marker.group(1)) - container <= 3):
             fence = marker.group(2)
             lines.append(line)
