@@ -499,6 +499,7 @@ test_fenced_headings_stay_in_entry() {
 
 - Legacy fix with an example:
 ```markdown
+## 9.9.9
 ### Added
 ```
 EOF
@@ -523,6 +524,7 @@ expected = """### Fixed
 
 - Legacy fix with an example:
 ```markdown
+## 9.9.9
 ### Added
 ```
 - Fragment fix with a shell example:

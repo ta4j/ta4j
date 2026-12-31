@@ -58,8 +58,8 @@ def unreleased_body(root):
     path = root / 'CHANGELOG.md'
     text = path.read_text(encoding='utf-8')
     match = UNRELEASED.match(text)
-    if not match or re.search(r'^##[ \t]+', text[match.end():], re.MULTILINE):
-        raise ChangelogError('CHANGELOG.md must contain only the Unreleased section')
+    if not match:
+        raise ChangelogError('CHANGELOG.md must start with the Unreleased section')
     return text[match.end():]
 
 
