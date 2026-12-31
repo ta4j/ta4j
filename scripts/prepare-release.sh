@@ -6,7 +6,7 @@ set -euo pipefail
 #
 # Responsibilities:
 #   - Validate tools
-#   - Move Unreleased into the canonical per-release changelog
+#   - Move Unreleased and changelog.d/ fragments into the canonical per-release changelog
 #   - Update README.md version references
 #   - Generate standalone release notes file
 #
@@ -47,38 +47,7 @@ done
 # Update CHANGELOG.md
 # -----------------------------------------------------------------------------
 update_changelog() {
-  local version="$1"
-  local outfile="$2"
-
-  python3 - "$version" "$outfile" <<'PY'
-import datetime, sys, re
-from pathlib import Path
-
-version = sys.argv[1]
-outfile = Path(sys.argv[2])
-
-changelog = Path("CHANGELOG.md")
-text = changelog.read_text()
-
-today = datetime.date.today().strftime("%Y-%m-%d")
-release_header = f"## {version} ({today})"
-
-# Fail closed instead of dropping historical notes or overwriting an archive.
-if outfile.exists():
-    sys.exit(f"Error: release notes already exist: {outfile}")
-match = re.match(r"^##[ \t]+\[?Unreleased\]?[ \t]*\n", text)
-if not match or re.search(r"^##[ \t]+", text[match.end():], re.MULTILINE):
-    sys.exit("Error: CHANGELOG.md must contain only the Unreleased section")
-
-unreleased_block = text[match.end():].strip()
-if not unreleased_block or unreleased_block == "- _No changes yet._":
-    unreleased_block = "_No notable changes recorded._"
-
-outfile.parent.mkdir(exist_ok=True, parents=True)
-outfile.write_text(f"{release_header}\n\n{unreleased_block}\n")
-changelog.write_text("## Unreleased\n\n- _No changes yet._\n")
-
-PY
+  python3 "$(dirname "${BASH_SOURCE[0]}")/release/changelog.py" release "$1" "$2"
 }
 
 # -----------------------------------------------------------------------------
