@@ -13,7 +13,8 @@ function trustedRelease(pr, authors) {
 /** Discover all freezes and refresh every open PR head and test-merge SHA. */
 async function snapshot(github, context) {
   const { owner, repo } = context.repo;
-  const base = context.payload.repository.default_branch;
+  // Schedule payloads carry no repository object.
+  const base = context.payload.repository?.default_branch ?? (await github.rest.repos.get({ owner, repo })).data.default_branch;
   const authors = new Set((process.env.RELEASE_FREEZE_AUTHORS || 'TheCookieLab').split(',').map(x => x.trim().toLowerCase()));
   const refs = await github.paginate(github.rest.git.listMatchingRefs, { owner, repo, ref: 'heads/release-freeze/' });
   const locks = refs.filter(ref => ref.ref.startsWith(REF_PREFIX)).map(ref => ref.ref).sort();

@@ -219,6 +219,23 @@ class FundingCostModelTest {
 
     @ParameterizedTest
     @MethodSource("factories")
+    void seriesClearedDuringTheCalculationIsRetried(NumFactory factory) {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(factory).withData(100, 100, 100).build();
+        Indicator<Num> clearing = new FixedNumIndicator(series, 0, 0.01, 0.01) {
+            @Override
+            public Num getValue(int index) {
+                Num value = super.getValue(index);
+                series.clear();
+                return value;
+            }
+        };
+        FundingCostModel model = new FundingCostModel(clearing, new ClosePriceIndicator(series));
+
+        assertNumEquals(0, model.calculate(position(factory, model, 0, 2, false)));
+    }
+
+    @ParameterizedTest
+    @MethodSource("factories")
     void exitFillsBeyondTheEnteredQuantityNeverReverseFunding(NumFactory factory) {
         BarSeries series = new MockBarSeriesBuilder().withNumFactory(factory).withData(100, 100, 100, 100, 100).build();
         FundingCostModel model = new FundingCostModel(new FixedNumIndicator(series, 0, 0.01, 0.01, 0.01, 0.01));

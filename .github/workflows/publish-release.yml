@@ -524,7 +524,7 @@ jobs:
                 exit 1
               fi
             else
-              # Preserve CF-756 / PR #1721: PR metadata alone never proves landing.
+              # Preserve PR #1721: PR metadata alone never proves landing.
               release_tree=$(git rev-parse "${RELEASE_COMMIT}^{tree}")
               landed_commit=""
               for candidate in $(git rev-list --max-count=500 "${MERGE_COMMIT}"); do

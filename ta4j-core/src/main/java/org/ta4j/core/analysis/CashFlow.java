@@ -4,6 +4,8 @@
 package org.ta4j.core.analysis;
 
 import java.util.ConcurrentModificationException;
+import java.util.List;
+
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.util.Objects;
 import java.util.stream.Stream;
@@ -198,6 +200,10 @@ public class CashFlow implements PerformanceIndicator {
      * Calculates the cash flow for a single position (including accrued cashflow
      * for open positions).
      *
+     * <p>
+     * A position whose entry or exit has fills on several bars is valued fill by
+     * fill, each at its own bar, as in a curve built from the position.
+     *
      * @param position   a single position
      * @param finalIndex index up until cash flow of open positions is considered
      * @throws ConcurrentModificationException if a bar this curve was materialized
@@ -207,11 +213,11 @@ public class CashFlow implements PerformanceIndicator {
      */
     @Override
     public void calculatePosition(Position position, int finalIndex) {
-        AnalysisPositionSupport.PricedPosition priced = AnalysisPositionSupport.pricePosition(this, barSeries, position,
-                finalIndex, window, true);
-        if (priced != null) {
+        List<AnalysisPositionSupport.PricedPosition> priced = AnalysisPositionSupport.pricePositions(this, barSeries,
+                position, finalIndex, window, true);
+        if (!priced.isEmpty()) {
             AnalysisPositionSupport.updateCapturedCurve(barSeries, window, priced, values,
-                    staged -> calculatePosition(position, finalIndex, window, staged, priced));
+                    (staged, part) -> calculatePosition(part.position(), finalIndex, window, staged, part));
         }
     }
 
