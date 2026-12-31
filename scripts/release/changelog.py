@@ -40,6 +40,11 @@ def parse(text, source, allow_unsectioned):
             container = len(item.group(1)) + (len(item.group(2)) if len(item.group(2)) <= 4 else 1)
         elif line.strip() and len(line) - len(line.lstrip()) < container:
             container = 0
+        elif container and line.strip():
+            if marker and len(marker.group(1)) - container <= 3:
+                fence = marker.group(2)
+            lines.append(line)
+            continue
         if marker and (len(marker.group(1)) <= 3 or 0 <= len(marker.group(1)) - container <= 3):
             fence = marker.group(2)
             lines.append(line)

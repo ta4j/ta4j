@@ -586,6 +586,12 @@ PY
   [[ "$(python3 scripts/release/changelog.py --root headings render)" == $'### Fixed\n\n- Legacy.\n- Fragment.' ]] \
     || fail "indented headings and closing hashes must merge with the same section"
 
+  mkdir -p list-heading/changelog.d
+  printf '## Unreleased\n' > list-heading/CHANGELOG.md
+  printf '### Added\n\n- Entry with a heading:\n\n  ### Usage\n\n  Details.\n\n### Fixed\n\n- Fix.\n' > list-heading/changelog.d/l.md
+  [[ "$(python3 scripts/release/changelog.py --root list-heading render)" == $'### Added\n\n- Entry with a heading:\n\n  ### Usage\n\n  Details.\n\n### Fixed\n\n- Fix.' ]] \
+    || fail "a heading inside a list item must stay in that entry"
+
   mkdir -p code-item/changelog.d
   printf '## Unreleased\n' > code-item/CHANGELOG.md
   printf '### Fixed\n\n-     Indented code.\n\n      ```\n\n### Added\n\n- A real section.\n' > code-item/changelog.d/item.md
