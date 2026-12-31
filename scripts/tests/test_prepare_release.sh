@@ -580,6 +580,12 @@ expected = """### Breaking
 assert out == expected, repr(out)
 PY
 
+  mkdir -p nbsp/changelog.d
+  printf '## Unreleased\n' > nbsp/CHANGELOG.md
+  printf '### Added\n\n- No-break space:\n\n```\n```\xc2\xa0\n### Fixed\n```\n' > nbsp/changelog.d/nbsp.md
+  python3 scripts/release/changelog.py --root nbsp check 2>/dev/null \
+    || fail "a fence followed by a no-break space must not close the block"
+
   printf '### Added\n\n- Unclosed:\n\n```bash\n# example\n' > changelog.d/unclosed.md
   if python3 scripts/release/changelog.py check >/dev/null 2>&1; then
     fail "check must reject an unclosed code fence"

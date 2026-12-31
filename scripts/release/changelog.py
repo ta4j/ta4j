@@ -31,7 +31,7 @@ def parse(text, source, allow_unsectioned):
         marker = FENCE.match(line)
         if fence is not None:
             if marker and marker.group(2)[0] == fence[0] and len(marker.group(2)) >= len(fence) \
-                    and not line[marker.end():].strip():
+                    and not line[marker.end():].strip(' \t'):
                 fence = None
             lines.append(line)
             continue
