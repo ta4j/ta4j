@@ -361,9 +361,8 @@ public class Returns implements PerformanceIndicator {
      * Calculates the returns for a single position.
      *
      * <p>
-     * A position whose exit has fills on several bars counts as closed at the first
-     * one. Build the curve from the position or its trading record to value each
-     * fill at its own bar.
+     * A position whose entry or exit has fills on several bars is valued fill by
+     * fill, each at its own bar, as in a curve built from the position.
      *
      * @param position   a single position
      * @param finalIndex the index up to which the returns of open positions are
@@ -375,14 +374,14 @@ public class Returns implements PerformanceIndicator {
      */
     @Override
     public void calculatePosition(Position position, int finalIndex) {
-        AnalysisPositionSupport.PricedPosition priced = AnalysisPositionSupport.pricePosition(this, barSeries, position,
-                finalIndex, window, false);
-        if (priced == null) {
+        List<AnalysisPositionSupport.PricedPosition> priced = AnalysisPositionSupport.pricePositions(this, barSeries,
+                position, finalIndex, window, false);
+        if (priced.isEmpty()) {
             return;
         }
         boolean[] seeded = new boolean[1];
         AnalysisPositionSupport.updateCapturedCurve(barSeries, window, priced, returnFactors,
-                staged -> seeded[0] = calculatePosition(position, finalIndex, window, staged, priced));
+                (staged, part) -> seeded[0] |= calculatePosition(part.position(), finalIndex, window, staged, part));
         // Reached only once the staged factors were verified and published.
         firstRetainedSlotSeeded |= seeded[0];
         rawValues.clear();

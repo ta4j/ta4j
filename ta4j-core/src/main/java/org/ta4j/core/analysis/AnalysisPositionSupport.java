@@ -10,7 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.function.Consumer;
+import java.util.function.BiConsumer;
 import org.ta4j.core.*;
 import org.ta4j.core.analysis.cost.CostModel;
 import org.ta4j.core.analysis.cost.FixedTransactionCostModel;
@@ -229,23 +229,23 @@ final class AnalysisPositionSupport {
      *
      * @param series the analysed series
      * @param window the curve's captured window
-     * @param priced the position's holding cost with the bars before the window it
-     *               was read from
+     * @param priced the parts of the position, each with its holding cost and the
+     *               bars before the window it was read from
      * @param values the curve's values, replaced only by a verified update
      * @param update the bar-only update, applied to the staged values
      * @throws ConcurrentModificationException if a captured bar was evicted,
      *                                         replaced or updated since the curve
      *                                         was materialized
      */
-    static void updateCapturedCurve(BarSeries series, Window window, PricedPosition priced, OffsetNumBuffer values,
-            Consumer<OffsetNumBuffer> update) {
+    static void updateCapturedCurve(BarSeries series, Window window, List<PricedPosition> priced,
+            OffsetNumBuffer values, BiConsumer<OffsetNumBuffer, PricedPosition> update) {
         boolean applied = series.withReadLock(() -> {
-            if (!priced.isUnchangedIn(series, window)) {
+            if (!priced.stream().allMatch(part -> part.isUnchangedIn(series, window))) {
                 return false;
             }
             OffsetNumBuffer staged = values.copy();
-            update.accept(staged);
-            if (!priced.isUnchangedIn(series, window)) {
+            priced.forEach(part -> update.accept(staged, part));
+            if (!priced.stream().allMatch(part -> part.isUnchangedIn(series, window))) {
                 return false;
             }
             values.replaceWith(staged);
@@ -258,7 +258,8 @@ final class AnalysisPositionSupport {
         }
     }
 
-    record PricedPosition(Num holdingCost, int firstIndex, Num[] indexedHoldingCosts, BarWindowSnapshot costBars) {
+    record PricedPosition(Position position, Num holdingCost, int firstIndex, Num[] indexedHoldingCosts,
+            BarWindowSnapshot costBars) {
 
         Num holdingCostAt(int index) {
             return indexedHoldingCosts == null ? holdingCost : indexedHoldingCosts[index - firstIndex];
@@ -304,8 +305,8 @@ final class AnalysisPositionSupport {
      * @return the priced position, or {@code null} when it does not reach the
      *         window
      */
-    static PricedPosition pricePosition(PerformanceIndicator curve, BarSeries series, Position position, int finalIndex,
-            Window window, boolean carryPrunedHistory) {
+    private static PricedPosition pricePosition(PerformanceIndicator curve, BarSeries series, Position position,
+            int finalIndex, Window window, boolean carryPrunedHistory) {
         int endIndex = pricedEndIndex(curve, position, finalIndex, window, carryPrunedHistory);
         if (endIndex < 0) {
             return null;
@@ -317,20 +318,57 @@ final class AnalysisPositionSupport {
         return priceHoldingCosts(curve, position, endIndex, window, costBars);
     }
 
+    /**
+     * Prices a position added to an already materialized curve. A position whose
+     * entry or exit has several fills is split by a trading record, as in the curve
+     * constructors, so each fill is valued at its own bar and any amount left open
+     * stays marked to market. Other positions keep the actual amounts of both
+     * trades.
+     *
+     * @param curve              the curve supplying the end-index convention
+     * @param series             the analysed series
+     * @param position           the position
+     * @param finalIndex         index open positions are marked through
+     * @param window             the curve's captured window
+     * @param carryPrunedHistory whether realized positions lost to pruning are
+     *                           carried into the curve
+     * @return the priced positions that reach the window, possibly none
+     */
+    static List<PricedPosition> pricePositions(PerformanceIndicator curve, BarSeries series, Position position,
+            int finalIndex, Window window, boolean carryPrunedHistory) {
+        Trade entry = position.getEntry();
+        if (entry == null) {
+            return List.of();
+        }
+        Trade exit = position.getExit();
+        boolean singleFills = entry.getFills().size() < 2 && (exit == null || exit.getFills().size() < 2);
+        List<Position> parts = singleFills ? List.of(position)
+                : positionsForAnalysis(new BaseTradingRecord(position), finalIndex, OpenPositionHandling.MARK_TO_MARKET,
+                        curve.getEquityCurveMode());
+        List<PricedPosition> priced = new ArrayList<>();
+        for (Position part : parts) {
+            PricedPosition pricedPart = pricePosition(curve, series, part, finalIndex, window, carryPrunedHistory);
+            if (pricedPart != null) {
+                priced.add(pricedPart);
+            }
+        }
+        return priced;
+    }
+
     /** Runs outside the series read lock. */
     private static PricedPosition priceHoldingCosts(PerformanceIndicator curve, Position position, int endIndex,
             Window window, BarWindowSnapshot costBars) {
         if (curve.getEquityCurveMode() != EquityCurveMode.MARK_TO_MARKET || endIndex < window.beginIndex()
                 || position.getHoldingCostModel().getClass() == ZeroCostModel.class) {
-            return new PricedPosition(holdingCostThrough(position, endIndex), 0, null, costBars);
+            return new PricedPosition(position, holdingCostThrough(position, endIndex), 0, null, costBars);
         }
         int entryIndex = position.getEntry().getIndex();
         long first = entryIndex < window.beginIndex() ? window.beginIndex() : (long) entryIndex + 1;
         if (first > endIndex) {
-            return new PricedPosition(holdingCostThrough(position, endIndex), 0, null, costBars);
+            return new PricedPosition(position, holdingCostThrough(position, endIndex), 0, null, costBars);
         }
         Num[] costs = position.getHoldingCostModel().calculate(position, (int) first, endIndex);
-        return new PricedPosition(costs[costs.length - 1], (int) first, costs, costBars);
+        return new PricedPosition(position, costs[costs.length - 1], (int) first, costs, costBars);
     }
 
     /**

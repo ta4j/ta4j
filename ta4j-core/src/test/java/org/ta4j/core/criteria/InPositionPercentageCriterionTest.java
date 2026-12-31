@@ -141,6 +141,41 @@ public class InPositionPercentageCriterionTest extends AbstractCriterionTest {
     }
 
     @Test
+    public void multiplicativeReturnIsOneForEmptyRecordAndNewPosition() {
+        BarSeries series = buildSeries(4, Duration.ofHours(1));
+        InPositionPercentageCriterion criterion = new InPositionPercentageCriterion(
+                ReturnRepresentation.MULTIPLICATIVE);
+
+        assertNumEquals(numFactory.one(), criterion.calculate(series, new Position()));
+        assertNumEquals(numFactory.one(), criterion.calculate(series, new BaseTradingRecord()));
+    }
+
+    @Test
+    public void multiplicativeReturnCountsOnlyClosedPositions() {
+        BarSeries series = buildSeries(4, Duration.ofHours(1));
+        InPositionPercentageCriterion criterion = new InPositionPercentageCriterion(
+                ReturnRepresentation.MULTIPLICATIVE);
+        BaseTradingRecord record = new BaseTradingRecord();
+
+        record.enter(1, series.getBar(1).getClosePrice(), numFactory.one());
+        assertNumEquals(numFactory.one(), criterion.calculate(series, record));
+
+        record.exit(2, series.getBar(2).getClosePrice(), numFactory.one());
+        assertNumEquals(numFactory.numOf(1.5), criterion.calculate(series, record));
+    }
+
+    @Test
+    public void zeroBasedRepresentationsReturnZeroForEmptyRecord() {
+        BarSeries series = buildSeries(4, Duration.ofHours(1));
+        BaseTradingRecord record = new BaseTradingRecord();
+        for (ReturnRepresentation representation : new ReturnRepresentation[] { ReturnRepresentation.DECIMAL,
+                ReturnRepresentation.PERCENTAGE, ReturnRepresentation.LOG }) {
+            InPositionPercentageCriterion criterion = new InPositionPercentageCriterion(representation);
+            assertNumEquals(numFactory.zero(), criterion.calculate(series, record));
+        }
+    }
+
+    @Test
     public void calculateReturnsZeroWhenSeriesIsEmpty() {
         var series = new MockBarSeriesBuilder().withNumFactory(numFactory).build();
         var criterion = getCriterion();

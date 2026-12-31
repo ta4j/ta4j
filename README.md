@@ -492,7 +492,7 @@ New to ta4j? Follow the [Canonical User Journey](https://ta4j.github.io/ta4j-wik
 
 ## Contributing
 
-Read the [contribution guide](.github/CONTRIBUTING.md), [Code of Conduct](CODE_OF_CONDUCT.md), and [roadmap](https://ta4j.github.io/ta4j-wiki/Roadmap-and-Tasks.html). Contributions should include focused tests and an appropriate [unreleased changelog](CHANGELOG.md) entry. See the [per-release changelogs](release/) for published changes.
+Read the [contribution guide](.github/CONTRIBUTING.md), [Code of Conduct](CODE_OF_CONDUCT.md), and [roadmap](https://ta4j.github.io/ta4j-wiki/Roadmap-and-Tasks.html). Contributions should include focused tests and a [changelog fragment](changelog.d/README.md). See the [per-release changelogs](release/) for published changes.
 
 Contributor reference:
 

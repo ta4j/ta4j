@@ -290,9 +290,10 @@ public class MoneyFlowIndexIndicatorTest extends AbstractIndicatorTest<Indicator
     }
 
     @Test
-    public void givenDoubleSeriesEndingAtLargestIndex_whenGetValue_thenReturn() {
-        var series = randomDoubleSeries(new Random(2), 8);
-        var late = new BaseBarSeriesBuilder().withNumFactory(DoubleNumFactory.getInstance())
+    public void givenSeriesEndingAtLargestIndex_whenGetValue_thenMatchZeroBasedSeries() {
+        double[] prices = { 2, 3, 1, 5, 4, 3, 4, 2 };
+        var series = series(numFactory, prices, new double[] { 0, 1, 2, 3, 4, 5, 6, 7 });
+        var late = new BaseBarSeriesBuilder().withNumFactory(numFactory)
                 .withBars(series.getBarData())
                 .withBeginIndex(Integer.MAX_VALUE - 7)
                 .build();

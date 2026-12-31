@@ -27,8 +27,11 @@ import org.ta4j.core.num.Num;
  * "https://school.stockcharts.com/doku.php?id=technical_indicators:money_flow_index_mfi"></a>
  * </p>
  * <p>
- * The value is 100 without negative money flow, 0 without positive money flow
- * and 50 without either.
+ * MFI is the percentage of total money flow that is positive. The value is 100
+ * for positive flow alone, 0 for negative flow alone and 50 when both are zero.
+ * With {@link DecimalNum}, each calculation sums the window directly to avoid
+ * retaining rounding errors when a large flow leaves the window. This takes
+ * linear time in the window size.
  * </p>
  */
 public class MoneyFlowIndexIndicator extends CachedIndicator<Num> {
@@ -85,7 +88,8 @@ public class MoneyFlowIndexIndicator extends CachedIndicator<Num> {
             // could keep an error larger than the flows left in the window
             sumOfPositiveMoneyFlowVolume = numFactory.zero();
             sumOfNegativeMoneyFlowVolume = numFactory.zero();
-            for (int i = startIndex; i <= index; i++) {
+            for (int age = index - startIndex; age >= 0; age--) {
+                int i = index - age;
                 Num currentTypicalPriceValue = typicalPrice.getValue(i);
                 Num previousTypicalPriceValue = previousTypicalPrice.getValue(i);
                 Num currentVolume = volume.getValue(i);
