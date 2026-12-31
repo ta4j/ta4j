@@ -198,6 +198,11 @@ public class CashFlow implements PerformanceIndicator {
      * Calculates the cash flow for a single position (including accrued cashflow
      * for open positions).
      *
+     * <p>
+     * A position whose exit has fills on several bars counts as closed at the first
+     * one. Build the curve from the position or its trading record to value each
+     * fill at its own bar.
+     *
      * @param position   a single position
      * @param finalIndex index up until cash flow of open positions is considered
      * @throws ConcurrentModificationException if a bar this curve was materialized
