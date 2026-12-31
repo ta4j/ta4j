@@ -629,6 +629,12 @@ PY
   python3 scripts/release/changelog.py --root nested-fence check 2>/dev/null \
     || fail "a fence indented within a nested item's content must be recognized"
 
+  mkdir -p deep-closer/changelog.d
+  printf '## Unreleased\n' > deep-closer/CHANGELOG.md
+  printf '### Added\n\n- Example:\n\n```\n    ```\n# Still code\n```\n' > deep-closer/changelog.d/d.md
+  python3 scripts/release/changelog.py --root deep-closer check 2>/dev/null \
+    || fail "a fence marker indented four spaces past its container must not close the fence"
+
   mkdir -p item-fence/changelog.d
   printf '## Unreleased\n' > item-fence/CHANGELOG.md
   printf '### Added\n\n- ```java\n  code();\n  ```\n\n### Fixed\n\n- Fix.\n' > item-fence/changelog.d/item-fence.md

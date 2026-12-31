@@ -27,11 +27,12 @@ def section_key(title):
 
 def parse(text, source, allow_unsectioned):
     """Split text into (title, body) pairs; title None holds lines before the first ### heading."""
-    sections, title, lines, fence, levels = [], None, [], None, []
+    sections, title, lines, fence, fence_base, levels = [], None, [], None, 0, []
     for line in text.splitlines():
         marker = FENCE.match(line)
         if fence is not None:
-            if marker and marker.group(2)[0] == fence[0] and len(marker.group(2)) >= len(fence) \
+            if marker and len(marker.group(1)) - fence_base <= 3 and marker.group(2)[0] == fence[0] \
+                    and len(marker.group(2)) >= len(fence) \
                     and not line[marker.end():].strip(' \t'):
                 fence = None
             lines.append(line)
@@ -47,12 +48,12 @@ def parse(text, source, allow_unsectioned):
                     levels.pop()
                 levels.append(content)
                 if opener:
-                    fence = opener.group(2)
+                    fence, fence_base = opener.group(2), content
                 lines.append(line)
                 continue
             levels = [content]
             if opener:
-                fence = opener.group(2)
+                fence, fence_base = opener.group(2), content
                 lines.append(line)
                 continue
         elif line.strip() and indent < container:
@@ -61,12 +62,12 @@ def parse(text, source, allow_unsectioned):
             while len(levels) > 1 and indent < levels[-1]:
                 levels.pop()
             if marker and 0 <= len(marker.group(1)) - levels[-1] <= 3:
-                fence = marker.group(2)
+                fence, fence_base = marker.group(2), levels[-1]
             lines.append(line)
             continue
         container = levels[0] if levels else 0
         if marker and (len(marker.group(1)) <= 3 or 0 <= len(marker.group(1)) - container <= 3):
-            fence = marker.group(2)
+            fence, fence_base = marker.group(2), 0
             lines.append(line)
             continue
         if TOP_HEADING.match(line):
