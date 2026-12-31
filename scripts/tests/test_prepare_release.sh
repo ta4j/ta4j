@@ -641,6 +641,16 @@ PY
   python3 scripts/release/changelog.py --root code-marker check 2>/dev/null \
     || fail "a list marker inside indented code must not start a nested level"
 
+  mkdir -p html-comment/changelog.d
+  printf '## Unreleased\n\n### Changed\n\n- Legacy.\n\n<!--\n### Fixed\nLegacy note.\n-->\n' > html-comment/CHANGELOG.md
+  printf '### Fixed\n\n- Fix behavior.\n\n<!--\n### Added\nInternal note.\n-->\n' > html-comment/changelog.d/h.md
+  [[ "$(python3 scripts/release/changelog.py --root html-comment render)" == $'### Changed\n\n- Legacy.\n\n<!--\n### Fixed\nLegacy note.\n-->\n\n### Fixed\n\n- Fix behavior.\n\n<!--\n### Added\nInternal note.\n-->' ]] \
+    || fail "headings inside HTML comments must stay in their entry"
+  printf '### Fixed\n\n- Fix.\n\n<!-- unclosed\n' > html-comment/changelog.d/h.md
+  if python3 scripts/release/changelog.py --root html-comment check >/dev/null 2>&1; then
+    fail "check must reject an unclosed HTML comment"
+  fi
+
   mkdir -p item-fence/changelog.d
   printf '## Unreleased\n' > item-fence/CHANGELOG.md
   printf '### Added\n\n- ```java\n  code();\n  ```\n\n### Fixed\n\n- Fix.\n' > item-fence/changelog.d/item-fence.md

@@ -27,7 +27,7 @@ def section_key(title):
 
 def parse(text, source, allow_unsectioned):
     """Split text into (title, body) pairs; title None holds lines before the first ### heading."""
-    sections, title, lines, fence, fence_base, levels = [], None, [], None, 0, []
+    sections, title, lines, fence, fence_base, levels, comment = [], None, [], None, 0, [], False
     for line in text.splitlines():
         marker = FENCE.match(line)
         if fence is not None:
@@ -38,6 +38,16 @@ def parse(text, source, allow_unsectioned):
             lines.append(line)
             continue
         indent = len(line) - len(line.lstrip())
+        if comment:
+            comment = '-->' not in line
+            lines.append(line)
+            continue
+        if line.lstrip().startswith('<!--'):
+            if levels and indent < levels[0]:
+                levels = []
+            comment = '-->' not in line[line.index('<!--') + 4:]
+            lines.append(line)
+            continue
         container = levels[0] if levels else 0
         item = None if THEMATIC_BREAK.match(line) else LIST_ITEM.match(line)
         if item:
@@ -83,6 +93,8 @@ def parse(text, source, allow_unsectioned):
             lines.append(line)
     if fence is not None:
         raise ChangelogError(f'{source}: close the {fence} code fence')
+    if comment:
+        raise ChangelogError(f'{source}: close the <!-- HTML comment')
     sections.append((title, lines))
     parsed = []
     for title, body in sections:
