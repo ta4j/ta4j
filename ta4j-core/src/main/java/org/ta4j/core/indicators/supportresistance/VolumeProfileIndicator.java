@@ -310,6 +310,10 @@ public class VolumeProfileIndicator extends CachedIndicator<Num> {
         if (series.isEmpty()) {
             return UNDEFINED_PROFILE;
         }
+        if (index > series.getEndIndex()) {
+            throw new IndexOutOfBoundsException(
+                    "Index " + index + " is beyond the series end index " + series.getEndIndex());
+        }
         int beginIndex = series.getBeginIndex();
         int endIndex = Math.max(index, beginIndex);
         if (endIndex < (long) beginIndex + getCountOfUnstableBars()) {
@@ -332,7 +336,8 @@ public class VolumeProfileIndicator extends CachedIndicator<Num> {
 
     private List<Sample> collectSamples(int startIndex, int endIndex) {
         List<Sample> samples = new ArrayList<>();
-        for (int i = startIndex; i <= endIndex; i++) {
+        for (long l = startIndex; l <= endIndex; l++) {
+            int i = (int) l;
             Num price = priceIndicator.getValue(i);
             Num volume = volumeIndicator.getValue(i);
             if (Num.isFinite(price) && Num.isFinite(volume) && volume.isPositive()) {
@@ -444,7 +449,8 @@ public class VolumeProfileIndicator extends CachedIndicator<Num> {
      */
     @Override
     public int getCountOfUnstableBars() {
-        return (int) Math.min(Integer.MAX_VALUE, (long) inputUnstableBars() + Math.max(0, lookbackLength - 1));
+        return (int) Math.min(Integer.MAX_VALUE,
+                (long) inputUnstableBars() + (lookbackLength <= 0 ? 0 : lookbackLength - 1));
     }
 
     private int inputUnstableBars() {

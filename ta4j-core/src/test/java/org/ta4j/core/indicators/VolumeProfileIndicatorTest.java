@@ -14,8 +14,10 @@ import java.util.List;
 
 import org.junit.jupiter.api.Test;
 import org.ta4j.core.BarSeries;
+import org.ta4j.core.BaseBarSeriesBuilder;
 import org.ta4j.core.Indicator;
 import org.ta4j.core.indicators.helpers.ClosePriceIndicator;
+import org.ta4j.core.indicators.helpers.ConstantIndicator;
 import org.ta4j.core.indicators.helpers.VolumeIndicator;
 import org.ta4j.core.indicators.supportresistance.VolumeProfileIndicator;
 import org.ta4j.core.indicators.supportresistance.VolumeProfileIndicator.Bin;
@@ -389,6 +391,56 @@ public class VolumeProfileIndicatorTest extends AbstractIndicatorTest<Indicator<
         assertNumEquals(pointOfControl, profile.pointOfControl());
         assertNumEquals(valueAreaHigh, profile.valueAreaHigh());
         assertNumEquals(valueAreaLow, profile.valueAreaLow());
+    }
+
+    @Test
+    public void lastIntIndexIsReadOnce() {
+        BarSeries series = buildSeries(new double[] { 10 }, new double[] { 5 });
+        BarSeries last = new BaseBarSeriesBuilder().withNumFactory(numFactory)
+                .withBars(series.getBarData())
+                .withBeginIndex(Integer.MAX_VALUE)
+                .build();
+        VolumeProfileIndicator indicator = new VolumeProfileIndicator(last, numOf(1), Level.POINT_OF_CONTROL);
+
+        Profile profile = indicator.getProfile(Integer.MAX_VALUE);
+        assertBins(profile, new double[][] { { 10, 11, 5 } });
+        assertNumEquals(5, profile.totalVolume());
+        assertNumEquals(10.5, profile.pointOfControl());
+        assertNumEquals(10, profile.valueAreaLow());
+        assertNumEquals(11, profile.valueAreaHigh());
+        assertNumEquals(10.5, indicator.getValue(Integer.MAX_VALUE));
+    }
+
+    @Test
+    public void futureIndexIsRejected() {
+        BarSeries series = buildSeries(new double[] { 10 }, new double[] { 5 });
+        VolumeProfileIndicator constant = new VolumeProfileIndicator(new ConstantIndicator<>(series, numOf(10)),
+                new ConstantIndicator<>(series, numOf(5)), 0, numOf(1), Level.POINT_OF_CONTROL);
+        VolumeProfileIndicator warmingUp = new VolumeProfileIndicator(new ClosePriceIndicator(series),
+                new VolumeIndicator(series, 1), 3, numOf(1), Level.POINT_OF_CONTROL);
+
+        assertThrows(IndexOutOfBoundsException.class, () -> constant.getProfile(1));
+        assertThrows(IndexOutOfBoundsException.class, () -> warmingUp.getProfile(1));
+        assertNumEquals(5, constant.getProfile(0).totalVolume());
+        assertUndefined(warmingUp.getProfile(0));
+    }
+
+    @Test
+    public void everyNonPositiveLookbackSelectsFullHistory() {
+        BarSeries series = buildSeries(new double[] { 10 }, new double[] { 5 });
+        Profile expected = null;
+        for (int lookback : new int[] { Integer.MIN_VALUE, -1, 0 }) {
+            VolumeProfileIndicator full = new VolumeProfileIndicator(new ClosePriceIndicator(series),
+                    new VolumeIndicator(series, 1), lookback, numOf(1), Level.POINT_OF_CONTROL);
+
+            assertThat(full.getCountOfUnstableBars()).isZero();
+            assertNumEquals(10.5, full.getValue(0));
+            Profile profile = full.getProfile(0);
+            if (expected == null) {
+                expected = profile;
+            }
+            assertThat(profile).isEqualTo(expected);
+        }
     }
 
     /** Each expected bin is lower bound, upper bound, volume. */
