@@ -583,7 +583,9 @@ PY
   mkdir -p code-item/changelog.d
   printf '## Unreleased\n' > code-item/CHANGELOG.md
   printf '### Fixed\n\n-     Indented code.\n\n      ```\n\n### Added\n\n- A real section.\n' > code-item/changelog.d/item.md
-  python3 scripts/release/changelog.py --root code-item render | head -1 | grep -qx '### Added' \
+  local code_item_notes
+  code_item_notes="$(python3 scripts/release/changelog.py --root code-item render)"
+  [[ "${code_item_notes%%$'\n'*}" == '### Added' ]] \
     || fail "backticks indented past a code-starting list item are indented code, not a fence"
 
   mkdir -p nbsp/changelog.d
