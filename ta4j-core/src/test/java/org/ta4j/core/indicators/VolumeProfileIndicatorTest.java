@@ -393,7 +393,6 @@ public class VolumeProfileIndicatorTest extends AbstractIndicatorTest<Indicator<
         assertNumEquals(valueAreaLow, profile.valueAreaLow());
     }
 
-    /** Each expected bin is lower bound, upper bound, volume. */
     @Test
     public void lastIntIndexIsReadOnce() {
         BarSeries series = buildSeries(new double[] { 10 }, new double[] { 5 });
@@ -444,6 +443,7 @@ public class VolumeProfileIndicatorTest extends AbstractIndicatorTest<Indicator<
         }
     }
 
+    /** Each expected bin is lower bound, upper bound, volume. */
     private static void assertBins(Profile profile, double[][] expected) {
         assertThat(profile.bins()).hasSize(expected.length);
         for (int i = 0; i < expected.length; i++) {
