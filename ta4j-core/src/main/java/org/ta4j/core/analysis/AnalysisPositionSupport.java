@@ -336,8 +336,12 @@ final class AnalysisPositionSupport {
      */
     static List<PricedPosition> pricePositions(PerformanceIndicator curve, BarSeries series, Position position,
             int finalIndex, Window window, boolean carryPrunedHistory) {
+        Trade entry = position.getEntry();
+        if (entry == null) {
+            return List.of();
+        }
         Trade exit = position.getExit();
-        boolean singleFills = position.getEntry().getFills().size() < 2 && (exit == null || exit.getFills().size() < 2);
+        boolean singleFills = entry.getFills().size() < 2 && (exit == null || exit.getFills().size() < 2);
         List<Position> parts = singleFills ? List.of(position)
                 : positionsForAnalysis(new BaseTradingRecord(position), finalIndex, OpenPositionHandling.MARK_TO_MARKET,
                         curve.getEquityCurveMode());
