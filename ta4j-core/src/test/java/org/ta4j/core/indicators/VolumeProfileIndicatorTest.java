@@ -9,12 +9,20 @@ import static org.ta4j.core.TestUtils.assertNumEquals;
 import static org.ta4j.core.num.NaN.NaN;
 
 import java.math.MathContext;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.function.BiFunction;
 
 import org.junit.jupiter.api.Test;
+import org.ta4j.core.Bar;
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.BaseBarSeriesBuilder;
+import org.ta4j.core.ConcurrentBarSeries;
+import org.ta4j.core.ConcurrentBarSeriesBuilder;
 import org.ta4j.core.Indicator;
 import org.ta4j.core.indicators.helpers.ClosePriceIndicator;
 import org.ta4j.core.indicators.helpers.ConstantIndicator;
@@ -384,6 +392,90 @@ public class VolumeProfileIndicatorTest extends AbstractIndicatorTest<Indicator<
     private Profile tickProfile(double tickSize, double[] prices, double[] volumes) {
         return new VolumeProfileIndicator(buildSeries(prices, volumes), numOf(tickSize), Level.POINT_OF_CONTROL)
                 .getProfile(prices.length - 1);
+    }
+
+    @Test
+    public void profileReadDuringHistoricalCorrectionDescribesOneRevision() {
+        for (boolean laterBar : new boolean[] { false, true }) {
+            Profile during = readDuringCorrection(laterBar, VolumeProfileIndicator::getProfile);
+            assertCorrectedProfile(during);
+            assertCorrectedProfile(readDuringCorrection(laterBar, (indicator, index) -> {
+                indicator.getProfile(index);
+                return indicator.getProfile(index);
+            }));
+        }
+    }
+
+    @Test
+    public void valueReadDuringHistoricalCorrectionDescribesOneRevision() {
+        for (boolean laterBar : new boolean[] { false, true }) {
+            assertNumEquals(20.5, readDuringCorrection(laterBar, VolumeProfileIndicator::getValue));
+            assertNumEquals(20.5, readDuringCorrection(laterBar, (indicator, index) -> {
+                indicator.getValue(index);
+                return indicator.getValue(index);
+            }));
+        }
+    }
+
+    /**
+     * Replaces bar 0 from another thread after the indicator has read its old close
+     * and before it reads its volume, then returns {@code read} at index 1.
+     */
+    private <T> T readDuringCorrection(boolean laterBar, BiFunction<VolumeProfileIndicator, Integer, T> read) {
+        ConcurrentBarSeries series = new ConcurrentBarSeriesBuilder().withNumFactory(numFactory).build();
+        appendTimedBar(series, 0, 10, 5);
+        appendTimedBar(series, 1, 30, 7);
+        if (laterBar) {
+            appendTimedBar(series, 2, 40, 3);
+        }
+        Bar old = series.getBar(0);
+        Bar replacement = series.barBuilder()
+                .timePeriod(old.getTimePeriod())
+                .endTime(old.getEndTime())
+                .openPrice(20)
+                .highPrice(120)
+                .lowPrice(-80)
+                .closePrice(20)
+                .volume(9)
+                .build();
+        ClosePriceIndicator price = new ClosePriceIndicator(series) {
+            private boolean first = true;
+
+            @Override
+            public Num getValue(int index) {
+                Num close = super.getValue(index);
+                if (index == 0 && first) {
+                    first = false;
+                    try {
+                        CompletableFuture.runAsync(() -> series.replaceBar(0, replacement)).get(2, TimeUnit.SECONDS);
+                    } catch (Exception e) {
+                        throw new IllegalStateException(e);
+                    }
+                }
+                return close;
+            }
+        };
+        VolumeProfileIndicator indicator = new VolumeProfileIndicator(price, new VolumeIndicator(series, 1), 0,
+                numFactory.one(), Level.POINT_OF_CONTROL);
+        return read.apply(indicator, 1);
+    }
+
+    private static void assertCorrectedProfile(Profile profile) {
+        assertBins(profile, new double[][] { { 20, 21, 9 }, { 30, 31, 7 } });
+        assertNumEquals(16, profile.totalVolume());
+        assertLevels(profile, 20.5, 31, 20);
+    }
+
+    private static void appendTimedBar(BarSeries series, int index, double close, double volume) {
+        series.barBuilder()
+                .timePeriod(Duration.ofSeconds(1))
+                .endTime(Instant.EPOCH.plusSeconds(index + 1L))
+                .openPrice(close)
+                .highPrice(close + 100)
+                .lowPrice(close - 100)
+                .closePrice(close)
+                .volume(volume)
+                .add();
     }
 
     private static void assertLevels(Profile profile, double pointOfControl, double valueAreaHigh,

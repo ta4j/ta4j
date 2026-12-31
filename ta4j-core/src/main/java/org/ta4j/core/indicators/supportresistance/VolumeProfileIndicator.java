@@ -294,19 +294,38 @@ public class VolumeProfileIndicator extends CachedIndicator<Num> {
      * is the same for every {@link Level}.
      *
      * <p>
-     * The profile is not cached: each call reads the whole window again.
+     * The profile is not cached: each call reads the whole window again. If the
+     * series is pruned or a bar is replaced during the read, the read starts over,
+     * so a profile always describes one state of the series.
      *
      * @param index the bar index; an index before the first retained bar refers to
      *              that bar
      * @return the profile, undefined (no bins, all numbers {@code NaN}) during
      *         warm-up, when no bar in the window has usable volume, and when the
-     *         number type of the series cannot represent the profile
+     *         number type of the series cannot represent the profile; also when the
+     *         series kept changing during every retry, or a source value was
+     *         transient
      * @throws IndexOutOfBoundsException if the series is not empty and the index is
      *                                   beyond its end index
      * @since 0.32.1
      */
     public Profile getProfile(int index) {
         BarSeries series = getBarSeries();
+        for (int attempt = 0;; attempt++) {
+            if (seriesChangeRetriesExhausted(attempt)) {
+                return UNDEFINED_PROFILE;
+            }
+            int removedBarsCount = series.getRemovedBarsCount();
+            long barHistoryRevision = series.getBarHistoryRevision();
+            Profile profile = readProfile(series, index);
+            if (series.getRemovedBarsCount() == removedBarsCount
+                    && series.getBarHistoryRevision() == barHistoryRevision) {
+                return profile;
+            }
+        }
+    }
+
+    private Profile readProfile(BarSeries series, int index) {
         if (series.isEmpty()) {
             return UNDEFINED_PROFILE;
         }
@@ -322,7 +341,12 @@ public class VolumeProfileIndicator extends CachedIndicator<Num> {
         // The check above keeps a look-back window clear of the inputs' warm-up.
         int startIndex = lookbackLength <= 0 ? beginIndex + inputUnstableBars()
                 : Math.max(beginIndex, endIndex - lookbackLength + 1);
-        List<Sample> samples = collectSamples(startIndex, endIndex);
+        List<Sample> samples;
+        try {
+            samples = collectSamples(startIndex, endIndex);
+        } catch (TransientValueException transientRead) {
+            return UNDEFINED_PROFILE;
+        }
         if (samples.isEmpty()) {
             return UNDEFINED_PROFILE;
         }
@@ -338,8 +362,8 @@ public class VolumeProfileIndicator extends CachedIndicator<Num> {
         List<Sample> samples = new ArrayList<>();
         for (long l = startIndex; l <= endIndex; l++) {
             int i = (int) l;
-            Num price = priceIndicator.getValue(i);
-            Num volume = volumeIndicator.getValue(i);
+            Num price = readNonTransient(priceIndicator::getValue, i);
+            Num volume = readNonTransient(volumeIndicator::getValue, i);
             if (Num.isFinite(price) && Num.isFinite(volume) && volume.isPositive()) {
                 samples.add(new Sample(price, volume));
             }
