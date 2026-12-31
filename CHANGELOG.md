@@ -6,6 +6,7 @@
 
 ### Fixed
 
+- **Positions without an entry (#1872)**: `calculatePosition` of `CumulativePnL`, `CashFlow` and `Returns` threw a `NullPointerException` for a position with no entry, such as an empty record's current position. It again leaves the curve unchanged.
 - **Entries and exits filled over several bars (#1861)**: `calculatePosition` of `CumulativePnL`, `CashFlow` and `Returns` booked the whole position at the first entry and exit fill. It now values each fill at its own bar, with the same values as a curve built from the position.
 - Release Merge Freeze no longer fails at startup on every PR event: it drops the `pull_request_target` trigger that GitHub now blocks by default on public repositories and wakes on PR opens, edits, label changes and closes through an unprivileged Release Freeze Signal workflow instead, with a 30-minute scheduled reconciliation as a fallback.
 - **Intraday Intensity Index multiplies by volume**: `IIIIndicator` divided the position of the close within the bar range by the volume, so the busiest bars counted least. It now returns `(2 * close - high - low) / (high - low) * volume`, and zero instead of `NaN` for a bar without a range. The first bar of a series has its own intensity too, instead of always zero.

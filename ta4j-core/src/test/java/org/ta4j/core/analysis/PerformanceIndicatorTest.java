@@ -5,6 +5,8 @@ package org.ta4j.core.analysis;
 
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
+import java.util.function.Supplier;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.ta4j.core.TestUtils.assertNumEquals;
 import org.junit.jupiter.api.Test;
@@ -44,6 +46,29 @@ public class PerformanceIndicatorTest extends AbstractIndicatorTest<PerformanceI
         var returnsIndicator = new Returns(series, tradingRecord);
         assertUnchanged(returnsIndicator, tradingRecord, series.getEndIndex(),
                 returnsIndicator.getValue(series.getEndIndex()));
+    }
+
+    @Test
+    public void calculatePositionWithoutEntryLeavesCurvesUnchanged() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(100d, 101d, 102d).build();
+        List<Function<TradingRecord, PerformanceIndicator>> curves = List.of(record -> new CashFlow(series, record),
+                record -> new CumulativePnL(series, record), record -> new Returns(series, record));
+        Num[] expected = { numFactory.one(), numFactory.zero(), numFactory.one() };
+        for (int c = 0; c < curves.size(); c++) {
+            List<Supplier<Position>> positions = List.of(Position::new,
+                    () -> new BaseTradingRecord().getCurrentPosition());
+            for (Supplier<Position> position : positions) {
+                PerformanceIndicator curve = curves.get(c).apply(new BaseTradingRecord());
+                Num[] before = { curve.getValue(0), curve.getValue(1), curve.getValue(2) };
+
+                curve.calculatePosition(position.get(), 2);
+
+                for (int i = 0; i <= 2; i++) {
+                    assertNumEquals(before[i], curve.getValue(i));
+                }
+                assertNumEquals(expected[c], curve.getValue(2));
+            }
+        }
     }
 
     @Test
