@@ -162,6 +162,20 @@ public class CovarianceIndicatorTest extends AbstractIndicatorTest<Indicator<Num
     }
 
     @Test
+    public void largeOffsetsKeepExactCovariance() {
+        for (NumFactory factory : List.of(DoubleNumFactory.getInstance(), DecimalNumFactory.getInstance(34))) {
+            BarSeries series = new MockBarSeriesBuilder().withNumFactory(factory).withData(1, 2).build();
+            Num low = factory.numOf("10000000000000000");
+            Num high = factory.numOf("10000000000000002");
+            Indicator<Num> up = new FixedIndicator<>(series, low, high);
+            Indicator<Num> down = new FixedIndicator<>(series, high, low);
+
+            assertNumEquals(1, new CovarianceIndicator(up, up, 2).getValue(1));
+            assertNumEquals(-1, new CovarianceIndicator(up, down, 2).getValue(1));
+        }
+    }
+
+    @Test
     public void anchorsWindowAtBeginIndexAfterRemoval() {
         // Evict the first four bars so beginIndex = 4; the retained (close, volume)
         // pairs sit at absolute indices 4..9: (5,10) (6,5) (7,14) (8,7) (9,18) (10,9).
