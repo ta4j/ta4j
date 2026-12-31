@@ -580,6 +580,12 @@ expected = """### Breaking
 assert out == expected, repr(out)
 PY
 
+  mkdir -p headings/changelog.d
+  printf '## Unreleased\n\n### Fixed\n\n- Legacy.\n' > headings/CHANGELOG.md
+  printf '  ### Fixed ###\n\n- Fragment.\n' > headings/changelog.d/h.md
+  [[ "$(python3 scripts/release/changelog.py --root headings render)" == $'### Fixed\n\n- Legacy.\n- Fragment.' ]] \
+    || fail "indented headings and closing hashes must merge with the same section"
+
   mkdir -p code-item/changelog.d
   printf '## Unreleased\n' > code-item/CHANGELOG.md
   printf '### Fixed\n\n-     Indented code.\n\n      ```\n\n### Added\n\n- A real section.\n' > code-item/changelog.d/item.md

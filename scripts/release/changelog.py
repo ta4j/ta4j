@@ -10,8 +10,8 @@ FRAGMENT_DIR = 'changelog.d'
 PLACEHOLDER = '- _No changes yet._'
 SECTION_ORDER = ['Breaking', 'Added', 'Changed', 'Deprecated', 'Removed/Deprecated', 'Removed', 'Fixed', 'Security']
 UNRELEASED = re.compile(r'^##[ \t]+\[?Unreleased\]?[ \t]*\n')
-SECTION = re.compile(r'^###[ \t]+(.+?)[ \t]*$')
-TOP_HEADING = re.compile(r'^#{1,2}[ \t]')
+SECTION = re.compile(r'^ {0,3}###[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$')
+TOP_HEADING = re.compile(r'^ {0,3}#{1,2}(?:[ \t]|$)')
 FENCE = re.compile(r'^( *)(`{3,}|~{3,})')
 LIST_ITEM = re.compile(r'^( *(?:[-*+]|\d+[.)]))( +)')
 
