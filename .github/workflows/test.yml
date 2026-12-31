@@ -40,6 +40,8 @@ jobs:
           echo "base=$BASE_SHA" >> "$GITHUB_OUTPUT"
           echo "head=$HEAD_SHA" >> "$GITHUB_OUTPUT"
           echo "merge=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Validate changelog entries
+        run: python3 scripts/release/changelog.py check
 
   maven:
     name: Maven verification (${{ matrix.lane }})

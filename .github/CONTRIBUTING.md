@@ -35,7 +35,7 @@ ta4j has been around for years and serves a large, diverse user base. Contributi
    ./mvnw -B clean license:format spotless:apply verify
    ```
    On Windows PowerShell, use `scripts/run-full-build-quiet.ps1` for native Maven. Run the separate script/action gate only when its paths change; its explicit `--preflight-only` adapter uses WSL when available, falling back to Git Bash. Or use `mvnw.cmd -B clean license:format spotless:apply verify` for the direct Maven path. Review and commit formatting and license-header repairs; CI invokes the Bash entrypoint with `--validate-only` and fails if they were omitted.
-   Update `CHANGELOG.md` when you add, fix, or change behavior.
+   When you add, fix, or change behavior, add a changelog entry as a new file under [`changelog.d/`](../changelog.d/README.md). Do not edit `CHANGELOG.md`: a shared file puts every open PR into merge conflict.
 5. **Open the PR** against `ta4j/master`. Draft PRs are encouraged for early feedback. Prefer [well-formed commit messages](http://tbaggery.com/2008/04/19/a-note-about-git-commit-messages.html).
 
 **Optional: Enable workflow linting hook** - If you're modifying GitHub Actions workflows, enable the pre-push hook to catch syntax errors early:
