@@ -36,8 +36,11 @@ def parse(text, source, allow_unsectioned):
             lines.append(line)
             continue
         item = LIST_ITEM.match(line)
-        if item:
+        if item and not (container and len(line) - len(line.lstrip()) >= container):
             container = len(item.group(1)) + (len(item.group(2)) if len(item.group(2)) <= 4 else 1)
+        elif item:
+            lines.append(line)
+            continue
         elif line.strip() and len(line) - len(line.lstrip()) < container:
             container = 0
         elif container and line.strip():

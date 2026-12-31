@@ -588,8 +588,8 @@ PY
 
   mkdir -p list-heading/changelog.d
   printf '## Unreleased\n' > list-heading/CHANGELOG.md
-  printf '### Added\n\n- Entry with a heading:\n\n  ### Usage\n\n  Details.\n\n### Fixed\n\n- Fix.\n' > list-heading/changelog.d/l.md
-  [[ "$(python3 scripts/release/changelog.py --root list-heading render)" == $'### Added\n\n- Entry with a heading:\n\n  ### Usage\n\n  Details.\n\n### Fixed\n\n- Fix.' ]] \
+  printf '### Added\n\n- Entry with a heading:\n  - Nested detail.\n\n  ### Usage\n\n  Details.\n\n### Fixed\n\n- Fix.\n' > list-heading/changelog.d/l.md
+  [[ "$(python3 scripts/release/changelog.py --root list-heading render)" == $'### Added\n\n- Entry with a heading:\n  - Nested detail.\n\n  ### Usage\n\n  Details.\n\n### Fixed\n\n- Fix.' ]] \
     || fail "a heading inside a list item must stay in that entry"
 
   mkdir -p code-item/changelog.d
