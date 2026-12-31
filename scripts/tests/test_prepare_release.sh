@@ -55,7 +55,9 @@ expect_file_matches() {
 run_test() {
   TMP="$(mktemp -d "${TMPDIR:-/tmp}/prepare-release-test.XXXXXX")"
   mkdir -p "$TMP/scripts"
+  mkdir -p "$TMP/scripts/release"
   cp "$SCRIPT" "$TMP/scripts/prepare-release.sh"
+  cp "$ROOT/scripts/release/changelog.py" "$TMP/scripts/release/changelog.py"
   chmod +x "$TMP/scripts/prepare-release.sh"
 
   pushd "$TMP" >/dev/null || exit 1
@@ -348,6 +350,9 @@ test_repository_release_preparation() {
   # Exercise the real pending changelog and README without touching the checkout.
   cp "$ROOT/CHANGELOG.md" "$ROOT/README.md" .
   cp -R "$ROOT/release" release
+  if [[ -d "$ROOT/changelog.d" ]]; then
+    cp -R "$ROOT/changelog.d" changelog.d
+  fi
   local version
   version=$(python3 - "$ROOT/pom.xml" <<'PY'
 import sys
@@ -365,12 +370,14 @@ PY
 
   python3 - "$ROOT" "$version" <<'PY'
 from pathlib import Path
+import subprocess
 import sys
 
 root = Path(sys.argv[1])
 version = sys.argv[2]
-pending = (root / "CHANGELOG.md").read_text().split("\n", 1)[1].strip()
-if not pending or pending == "- _No changes yet._":
+pending = subprocess.check_output(
+    ["python3", str(root / "scripts/release/changelog.py"), "--root", str(root), "render"], text=True).strip()
+if not pending:
     pending = "_No notable changes recorded._"
 notes = Path(f"release/{version}.md").read_text()
 assert notes.split("\n", 1)[1].strip() == pending, "Pending changes were not archived intact"
@@ -382,6 +389,104 @@ PY
   pass "test_repository_release_preparation"
 }
 
+# -----------------------------------------------------------------------------
+# TEST: changelog.d fragments merge with legacy Unreleased entries
+# -----------------------------------------------------------------------------
+write_fixture_readme() {
+  cat > README.md <<'EOF'
+[![Release version](https://img.shields.io/github/v/release/ta4j/ta4j?display_name=tag&color=blue&label=Version)](https://github.com/ta4j/ta4j/releases/latest)
+<!-- TA4J_VERSION_BLOCK:core:stable:begin -->
+<version>0.0.1</version>
+<!-- TA4J_VERSION_BLOCK:core:stable:end -->
+<!-- TA4J_VERSION_BLOCK:core:snapshot:begin -->
+<version>0.0.1-SNAPSHOT</version>
+<!-- TA4J_VERSION_BLOCK:core:snapshot:end -->
+<!-- TA4J_VERSION_BLOCK:examples:stable:begin -->
+<version>0.0.1</version>
+<!-- TA4J_VERSION_BLOCK:examples:stable:end -->
+<!-- TA4J_VERSION_BLOCK:examples:snapshot:begin -->
+<version>0.0.1-SNAPSHOT</version>
+<!-- TA4J_VERSION_BLOCK:examples:snapshot:end -->
+EOF
+}
+
+test_fragments_merge_with_unreleased() {
+  echo "Running test_fragments_merge_with_unreleased"
+  run_test
+  write_fixture_readme
+
+  cat > CHANGELOG.md <<'EOF'
+## Unreleased
+
+### Fixed
+
+- Legacy fix.
+
+### Added
+
+- Legacy addition.
+EOF
+  mkdir changelog.d
+  printf '# Fragments\n\nNot an entry.\n' > changelog.d/README.md
+  printf '### Fixed\n\n- Fragment fix B.\n' > changelog.d/200-b.md
+  printf '### Fixed\n\n- Fragment fix A.\n  continued line.\n\n### Security\n\n- Fragment security.\n' > changelog.d/100-a.md
+  printf '### Performance\n\n- Faster thing.\n' > changelog.d/300-c.md
+
+  scripts/prepare-release.sh 2.0.0 >/dev/null
+
+  python3 - <<'PY'
+from pathlib import Path
+body = Path("release/2.0.0.md").read_text().split("\n", 2)[2]
+expected = """### Added
+
+- Legacy addition.
+
+### Fixed
+
+- Legacy fix.
+- Fragment fix A.
+  continued line.
+- Fragment fix B.
+
+### Security
+
+- Fragment security.
+
+### Performance
+
+- Faster thing.
+"""
+assert body == expected, repr(body)
+assert Path("CHANGELOG.md").read_text() == "## Unreleased\n\n- _No changes yet._\n"
+assert sorted(p.name for p in Path("changelog.d").iterdir()) == ["README.md"]
+PY
+  finish_test
+  pass "test_fragments_merge_with_unreleased"
+}
+
+test_invalid_fragment_stops_release() {
+  echo "Running test_invalid_fragment_stops_release"
+  run_test
+  write_fixture_readme
+
+  printf '## Unreleased\n\n- Legacy entry.\n' > CHANGELOG.md
+  mkdir changelog.d
+  printf -- '- Missing its section heading.\n' > changelog.d/bad.md
+
+  if scripts/prepare-release.sh 2.0.0 >/dev/null 2>&1; then
+    fail "a fragment without a ### heading must stop release"
+  fi
+  [[ ! -e release/2.0.0.md ]] || fail "no release notes may be written for an invalid fragment"
+  [[ -f changelog.d/bad.md ]] || fail "fragments must survive a failed release"
+  expect_file_contains CHANGELOG.md "- Legacy entry." "CHANGELOG.md must survive a failed release"
+  if python3 scripts/release/changelog.py check >/dev/null 2>&1; then
+    fail "check must reject a fragment without a ### heading"
+  fi
+
+  finish_test
+  pass "test_invalid_fragment_stops_release"
+}
+
 main() {
   test_basic_flow
   test_missing_unreleased
@@ -390,6 +495,8 @@ main() {
   test_missing_readme_sentinel
   test_invalid_release_version
   test_repository_release_preparation
+  test_fragments_merge_with_unreleased
+  test_invalid_fragment_stops_release
 
   echo "All tests passed."
 }
