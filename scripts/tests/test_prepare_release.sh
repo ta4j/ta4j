@@ -606,6 +606,14 @@ PY
   python3 scripts/release/changelog.py --root nbsp check 2>/dev/null \
     || fail "a fence followed by a no-break space must not close the block"
 
+  mkdir -p thematic-break/changelog.d
+  printf '## Unreleased\n' > thematic-break/CHANGELOG.md
+  printf '### Fixed\n\n- First fix.\n\n* * *\n\n  ### Added\n\n- Addition.\n' > thematic-break/changelog.d/t.md
+  local thematic_notes
+  thematic_notes="$(python3 scripts/release/changelog.py --root thematic-break render)"
+  [[ "${thematic_notes%%$'\n'*}" == '### Added' ]] \
+    || fail "a thematic break must end the list item so the next heading starts a section"
+
   mkdir -p item-fence/changelog.d
   printf '## Unreleased\n' > item-fence/CHANGELOG.md
   printf '### Added\n\n- ```java\n  code();\n  ```\n\n### Fixed\n\n- Fix.\n' > item-fence/changelog.d/item-fence.md

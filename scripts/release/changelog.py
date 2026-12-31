@@ -14,6 +14,7 @@ SECTION = re.compile(r'^ {0,3}###[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$')
 TOP_HEADING = re.compile(r'^ {0,3}#{1,2}(?:[ \t]|$)')
 FENCE = re.compile(r'^( *)(`{3,}|~{3,})')
 LIST_ITEM = re.compile(r'^( *(?:[-*+]|\d+[.)]))( +)')
+THEMATIC_BREAK = re.compile(r'^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$')
 
 
 class ChangelogError(Exception):
@@ -35,7 +36,7 @@ def parse(text, source, allow_unsectioned):
                 fence = None
             lines.append(line)
             continue
-        item = LIST_ITEM.match(line)
+        item = None if THEMATIC_BREAK.match(line) else LIST_ITEM.match(line)
         opener = FENCE.match(line[item.end():]) if item and len(item.group(2)) <= 4 else None
         if item and not (container and len(line) - len(line.lstrip()) >= container):
             container = len(item.group(1)) + (len(item.group(2)) if len(item.group(2)) <= 4 else 1)
