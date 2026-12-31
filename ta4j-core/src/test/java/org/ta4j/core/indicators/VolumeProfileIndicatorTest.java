@@ -289,6 +289,62 @@ public class VolumeProfileIndicatorTest extends AbstractIndicatorTest<Indicator<
     }
 
     @Test
+    public void tickSizeRequiresDistinctBoundsAndInteriorMidpoint() {
+        NumFactory precisionFactory = numFactory instanceof DecimalNumFactory ? DecimalNumFactory.getInstance(34)
+                : numFactory;
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(precisionFactory).build();
+        addBars(series, new double[] { 1e16, 10000000000000002d }, new double[] { 1, 2 });
+
+        VolumeProfileIndicator collapsed = new VolumeProfileIndicator(series, precisionFactory.one(),
+                Level.POINT_OF_CONTROL);
+        VolumeProfileIndicator roundedMidpoint = new VolumeProfileIndicator(series, precisionFactory.two(),
+                Level.POINT_OF_CONTROL);
+
+        if (precisionFactory instanceof DoubleNumFactory) {
+            assertUndefined(collapsed.getProfile(0));
+            assertThat(collapsed.getValue(0).isNaN()).isTrue();
+            assertUndefined(roundedMidpoint.getProfile(1));
+            assertThat(roundedMidpoint.getValue(1).isNaN()).isTrue();
+        } else {
+            assertThat(collapsed.getValue(0)).isEqualByComparingTo(precisionFactory.numOf("10000000000000000.5"));
+            assertThat(roundedMidpoint.getValue(1)).isEqualByComparingTo(precisionFactory.numOf("10000000000000003"));
+        }
+
+        // A wider bin at the same scale has a representable midpoint in both number
+        // types.
+        VolumeProfileIndicator wide = new VolumeProfileIndicator(series, precisionFactory.numOf(4),
+                Level.POINT_OF_CONTROL);
+        Profile profile = wide.getProfile(1);
+        assertThat(profile.bins()).hasSize(1);
+        assertThat(profile.bins().getFirst().lowerBound())
+                .isEqualByComparingTo(precisionFactory.numOf("10000000000000000"));
+        assertThat(profile.bins().getFirst().upperBound())
+                .isEqualByComparingTo(precisionFactory.numOf("10000000000000004"));
+        assertThat(profile.pointOfControl()).isEqualByComparingTo(precisionFactory.numOf("10000000000000002"));
+        assertNumEquals(11, tickProfile(2, new double[] { 10 }, new double[] { 1 }).pointOfControl());
+    }
+
+    @Test
+    public void rowCountRequiresDistinctBoundsUnlessAllPricesAreEqual() {
+        NumFactory precisionFactory = numFactory instanceof DecimalNumFactory ? DecimalNumFactory.getInstance(34)
+                : numFactory;
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(precisionFactory).build();
+        addBars(series, new double[] { 1e16, 10000000000000002d }, new double[] { 2, 1 });
+
+        VolumeProfileIndicator indicator = new VolumeProfileIndicator(series, 4, Level.POINT_OF_CONTROL);
+        Profile flat = indicator.getProfile(0);
+        assertThat(flat.bins()).hasSize(1);
+        assertThat(flat.pointOfControl()).isEqualByComparingTo(precisionFactory.numOf("10000000000000000"));
+
+        if (precisionFactory instanceof DoubleNumFactory) {
+            assertUndefined(indicator.getProfile(1));
+            assertThat(indicator.getValue(1).isNaN()).isTrue();
+        } else {
+            assertThat(indicator.getValue(1)).isEqualByComparingTo(precisionFactory.numOf("10000000000000000.25"));
+        }
+    }
+
+    @Test
     public void tickSizeFromAnotherNumFactoryIsConverted() {
         BarSeries series = buildSeries(PRICES, VOLUMES);
         for (NumFactory other : List.of(DoubleNumFactory.getInstance(), DecimalNumFactory.getInstance())) {

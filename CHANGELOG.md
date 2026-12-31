@@ -2,7 +2,7 @@
 
 ### Added
 
-- **Binned volume profile with POC, VAH and VAL (#1245)**: `VolumeProfileIndicator` builds a volume-at-price histogram over a look-back window (non-positive for the full history), with either a fixed number of rows or a fixed tick size per row, and returns the point of control, value area high or value area low selected by `Level`; `getProfile(index)` returns all three with the bins. The whole volume of a bar goes to its close price, or to the price indicator you pass, and is not spread over the bar's range. Bins include their lower bound, point-of-control ties prefer the lower price, and the value area grows bin by bin from the point of control to 70% of the volume. `VolumeProfileKDEIndicator` remains the smoothed alternative.
+- **Binned volume profile with POC, VAH and VAL (#1245)**: `VolumeProfileIndicator` builds a volume-at-price histogram over a look-back window (non-positive for the full history), with either a fixed number of rows or a fixed tick size per row, and returns the point of control, value area high or value area low selected by `Level`; `getProfile(index)` returns all three with the bins. The whole volume of a bar goes to its close price, or to the price indicator you pass, and is not spread over the bar's range. Bins include their lower bound; profiles are undefined when distinct bounds or an interior point of control cannot be represented (except for all-equal prices with row-count binning). Point-of-control ties prefer the lower price, and the value area grows bin by bin from the point of control to 70% of the volume. `VolumeProfileKDEIndicator` remains the smoothed alternative.
 
 ### Fixed
 

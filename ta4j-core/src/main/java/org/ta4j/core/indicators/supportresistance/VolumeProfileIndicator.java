@@ -82,9 +82,11 @@ import org.ta4j.core.num.NumFactory;
  * <p>
  * Values are {@code NaN} during warm-up, when no bar in the window has usable
  * volume, and when the number type of the series cannot represent the result or
- * a quotient needed to calculate it.
+ * a quotient needed to calculate it. In particular, non-flat bins must have
+ * distinct bounds and the point of control must lie strictly between its bin's
+ * bounds.
  *
- * @since 0.31.2
+ * @since 0.32.1
  */
 public class VolumeProfileIndicator extends CachedIndicator<Num> {
 
@@ -110,7 +112,7 @@ public class VolumeProfileIndicator extends CachedIndicator<Num> {
     /**
      * Price level of the profile that an indicator returns as its value.
      *
-     * @since 0.31.2
+     * @since 0.32.1
      */
     public enum Level {
         /** Middle of the bin with the most volume. */
@@ -128,7 +130,7 @@ public class VolumeProfileIndicator extends CachedIndicator<Num> {
      * @param upperBound the upper price limit of the bin (exclusive, except for the
      *                   highest bin of a profile with a row count)
      * @param volume     the volume assigned to the bin
-     * @since 0.31.2
+     * @since 0.32.1
      */
     public record Bin(Num lowerBound, Num upperBound, Num volume) {
     }
@@ -144,14 +146,14 @@ public class VolumeProfileIndicator extends CachedIndicator<Num> {
      * @param pointOfControl the middle of the bin with the most volume
      * @param valueAreaHigh  the upper bound of the value area
      * @param valueAreaLow   the lower bound of the value area
-     * @since 0.31.2
+     * @since 0.32.1
      */
     public record Profile(List<Bin> bins, Num totalVolume, Num pointOfControl, Num valueAreaHigh, Num valueAreaLow) {
 
         /**
          * Copies the bins into an unmodifiable list.
          *
-         * @since 0.31.2
+         * @since 0.32.1
          */
         public Profile {
             bins = List.copyOf(bins);
@@ -167,7 +169,7 @@ public class VolumeProfileIndicator extends CachedIndicator<Num> {
      * @param rowCount the number of bins between the lowest and the highest price
      *                 (positive)
      * @param level    the price level to return as indicator value
-     * @since 0.31.2
+     * @since 0.32.1
      */
     public VolumeProfileIndicator(BarSeries series, int rowCount, Level level) {
         this(validatedSeriesConfig(series, rowCount, level));
@@ -181,7 +183,7 @@ public class VolumeProfileIndicator extends CachedIndicator<Num> {
      * @param series   the backing bar series
      * @param tickSize the height of a bin (positive)
      * @param level    the price level to return as indicator value
-     * @since 0.31.2
+     * @since 0.32.1
      */
     public VolumeProfileIndicator(BarSeries series, Num tickSize, Level level) {
         this(validatedSeriesConfig(series, tickSize, level));
@@ -198,7 +200,7 @@ public class VolumeProfileIndicator extends CachedIndicator<Num> {
      * @param rowCount        the number of bins between the lowest and the highest
      *                        price in the window (positive)
      * @param level           the price level to return as indicator value
-     * @since 0.31.2
+     * @since 0.32.1
      */
     public VolumeProfileIndicator(Indicator<Num> priceIndicator, Indicator<Num> volumeIndicator, int lookbackLength,
             int rowCount, Level level) {
@@ -215,7 +217,7 @@ public class VolumeProfileIndicator extends CachedIndicator<Num> {
      *                        history)
      * @param tickSize        the height of a bin (positive)
      * @param level           the price level to return as indicator value
-     * @since 0.31.2
+     * @since 0.32.1
      */
     public VolumeProfileIndicator(Indicator<Num> priceIndicator, Indicator<Num> volumeIndicator, int lookbackLength,
             Num tickSize, Level level) {
@@ -301,7 +303,7 @@ public class VolumeProfileIndicator extends CachedIndicator<Num> {
      *         number type of the series cannot represent the profile
      * @throws IndexOutOfBoundsException if the series is not empty and the index is
      *                                   beyond its end index
-     * @since 0.31.2
+     * @since 0.32.1
      */
     public Profile getProfile(int index) {
         BarSeries series = getBarSeries();
@@ -343,6 +345,7 @@ public class VolumeProfileIndicator extends CachedIndicator<Num> {
     private Profile createProfile(List<Sample> samples) {
         NumFactory factory = getBarSeries().numFactory();
         Grid grid = rowCount > 0 ? Grid.ofRows(samples, rowCount, factory) : Grid.ofTicks(tickSize, factory);
+        boolean flat = rowCount > 0 && grid.height().isZero();
         TreeMap<Num, Num> volumeByRow = new TreeMap<>();
         for (Sample sample : samples) {
             Num row = grid.rowOf(sample.price());
@@ -359,7 +362,10 @@ public class VolumeProfileIndicator extends CachedIndicator<Num> {
         for (Map.Entry<Num, Num> entry : volumeByRow.entrySet()) {
             Num volume = entry.getValue();
             Bin bin = new Bin(grid.lowerBoundOf(entry.getKey()), grid.upperBoundOf(entry.getKey()), volume);
-            if (!Num.isFinite(bin.lowerBound()) || !Num.isFinite(bin.upperBound())) {
+            // Only a row-count profile of equal prices may have a zero-width bin.
+            if (!Num.isFinite(bin.lowerBound()) || !Num.isFinite(bin.upperBound())
+                    || (!flat && (!bin.upperBound().isGreaterThan(bin.lowerBound())
+                            || bin.upperBound().isEqual(bin.lowerBound())))) {
                 return UNDEFINED_PROFILE;
             }
             bins.add(bin);
@@ -374,10 +380,18 @@ public class VolumeProfileIndicator extends CachedIndicator<Num> {
 
         Bin pocBin = bins.get(pocPosition);
         Num halfHeight = pocBin.upperBound().minus(pocBin.lowerBound()).dividedBy(factory.two());
+        Num pointOfControl = pocBin.lowerBound().plus(halfHeight);
+        // Rounding may collapse the midpoint onto either boundary even when
+        // the bin's bounds are distinct.
+        if (!Num.isFinite(pointOfControl) || (!flat && (!pointOfControl.isGreaterThan(pocBin.lowerBound())
+                || pointOfControl.isEqual(pocBin.lowerBound()) || !pointOfControl.isLessThan(pocBin.upperBound())
+                || pointOfControl.isEqual(pocBin.upperBound())))) {
+            return UNDEFINED_PROFILE;
+        }
         Num targetVolume = totalVolume.multipliedBy(factory.numOf(VALUE_AREA_SHARE));
         ValueArea valueArea = growValueArea(rows, bins, pocPosition, targetVolume, factory.one());
-        return new Profile(bins, totalVolume, pocBin.lowerBound().plus(halfHeight),
-                bins.get(valueArea.highPosition()).upperBound(), bins.get(valueArea.lowPosition()).lowerBound());
+        return new Profile(bins, totalVolume, pointOfControl, bins.get(valueArea.highPosition()).upperBound(),
+                bins.get(valueArea.lowPosition()).lowerBound());
     }
 
     /**
@@ -426,7 +440,7 @@ public class VolumeProfileIndicator extends CachedIndicator<Num> {
      * configured look-back window.
      *
      * @return number of unstable bars
-     * @since 0.31.2
+     * @since 0.32.1
      */
     @Override
     public int getCountOfUnstableBars() {
