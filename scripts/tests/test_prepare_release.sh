@@ -635,6 +635,12 @@ PY
   python3 scripts/release/changelog.py --root deep-closer check 2>/dev/null \
     || fail "a fence marker indented four spaces past its container must not close the fence"
 
+  mkdir -p code-marker/changelog.d
+  printf '## Unreleased\n' > code-marker/CHANGELOG.md
+  printf '### Fixed\n\n- Outer.\n\n      - Literal code.\n\n        ```\n\n### Added\n\n- New.\n' > code-marker/changelog.d/c.md
+  python3 scripts/release/changelog.py --root code-marker check 2>/dev/null \
+    || fail "a list marker inside indented code must not start a nested level"
+
   mkdir -p item-fence/changelog.d
   printf '## Unreleased\n' > item-fence/CHANGELOG.md
   printf '### Added\n\n- ```java\n  code();\n  ```\n\n### Fixed\n\n- Fix.\n' > item-fence/changelog.d/item-fence.md

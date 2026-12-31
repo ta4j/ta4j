@@ -46,6 +46,9 @@ def parse(text, source, allow_unsectioned):
             if container and indent >= container:
                 while len(levels) > 1 and indent < levels[-1]:
                     levels.pop()
+                if indent - levels[-1] >= 4:
+                    lines.append(line)
+                    continue
                 levels.append(content)
                 if opener:
                     fence, fence_base = opener.group(2), content
