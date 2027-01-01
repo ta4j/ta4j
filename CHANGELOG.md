@@ -6,7 +6,7 @@
 
 ### Changed
 
-- **Cached reads on a shared series no longer block each other (#1825)**: every `CachedIndicator.getValue` asks its series for a change snapshot, and `BaseBarSeries.getBarSeriesChangeSnapshot` took the series monitor for it, so threads evaluating indicators on one shared series queued even when the series never changed. The series now publishes an immutable snapshot of its current state with each mutation, and a call with the current revision returns it without the monitor; older and unknown revisions still take it. With 16 threads on one `BaseBarSeries`, each with its own warmed `SMAIndicator`, cached reads went from 9 to 3,119 million per second, with one thread from 73 to 250 million. `ConcurrentBarSeries` keeps its read lock, which still limits its parallel reads. Each mutation allocates 40 bytes more. Values and snapshots are unchanged.
+- **Cached reads on a shared series no longer block each other (#1825)**: every `CachedIndicator.getValue` asks its series for a change snapshot, and `BaseBarSeries.getBarSeriesChangeSnapshot` took the series monitor for it, so threads evaluating indicators on one shared series queued even when the series never changed. The series now publishes an immutable snapshot of its current state with each mutation, and a call with the current revision returns it without the monitor; older and unknown revisions still take it. With 16 threads on one `BaseBarSeries`, each with its own warmed `SMAIndicator`, cached reads went from about 9 million to over 3,000 million per second, with one thread from about 73 to 247 million. `ConcurrentBarSeries` keeps its read lock, which still limits its parallel reads. Each mutation allocates 40 bytes more. Values and snapshots are unchanged.
 
 ### Fixed
 
