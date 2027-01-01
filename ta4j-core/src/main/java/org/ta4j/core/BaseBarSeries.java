@@ -81,7 +81,10 @@ public class BaseBarSeries implements BarSeries {
     /**
      * Snapshot of the current state for callers that already know the current
      * revision. Every mutation replaces it under the monitor once its state is
-     * complete, so cache hits on a shared series read it without the monitor.
+     * complete, so cache hits on a shared series read it without the monitor. It is
+     * {@code null} while {@link #removeExceedingBars()} may run overriding code in
+     * mid-mutation, so that code, and any caller after it throws, reads the live
+     * state.
      */
     private transient volatile BarSeriesChangeSnapshot currentSnapshot;
 
@@ -415,7 +418,8 @@ public class BaseBarSeries implements BarSeries {
     @Override
     public BarSeriesChangeSnapshot getBarSeriesChangeSnapshot(final long sinceRevision) {
         final BarSeriesChangeSnapshot snapshot = this.currentSnapshot;
-        // null only if the series reached this thread without safe publication
+        // null during an append or a capacity change, or if the series reached this
+        // thread without safe publication
         if (snapshot != null && snapshot.revision() == sinceRevision) {
             return snapshot;
         }
@@ -491,6 +495,7 @@ public class BaseBarSeries implements BarSeries {
         if (maximumBarCount <= 0) {
             throw new IllegalArgumentException("Maximum bar count must be strictly positive");
         }
+        this.currentSnapshot = null;
         this.maximumBarCount = maximumBarCount;
         removeExceedingBars();
         publishCurrentSnapshot();
@@ -536,6 +541,7 @@ public class BaseBarSeries implements BarSeries {
         }
 
         final int newBarIndex = Math.addExact(this.removedBarsCount, this.bars.size());
+        this.currentSnapshot = null;
         this.bars.add(bar);
         if (this.seriesBeginIndex == -1) {
             // The begin index is set to 0 if not already initialized:

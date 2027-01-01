@@ -963,6 +963,39 @@ public class BaseBarSeriesTest extends AbstractIndicatorTest<BarSeries, Num> {
         assertPublishedState(series, cached, 6, -1, 4, 0);
     }
 
+    @Test
+    public void overriddenEvictionReadsTheLiveSnapshot() {
+        final List<BarSeriesChangeSnapshot> observed = new ArrayList<>();
+        final IllegalStateException failure = new IllegalStateException("eviction failed");
+        final BaseBarSeries series = new BaseBarSeries("evictionHook", testBars.subList(0, 2), 0, 1, false, numFactory,
+                barBuilderFactory) {
+            @Override
+            protected void removeExceedingBars() {
+                observed.add(getBarSeriesChangeSnapshot(0));
+                super.removeExceedingBars();
+                observed.add(getBarSeriesChangeSnapshot(0));
+                if (getEndIndex() == 3) {
+                    throw failure;
+                }
+            }
+        };
+
+        series.addBar(testBars.get(2));
+        final BarSeriesChangeSnapshot appended = new BarSeriesChangeSnapshot(0, -1, -1, Integer.MAX_VALUE, 2);
+        assertEquals(List.of(appended, appended), observed);
+
+        observed.clear();
+        series.setMaximumBarCount(2);
+        assertEquals(List.of(new BarSeriesChangeSnapshot(0, -1, -1, 2, 2), new BarSeriesChangeSnapshot(0, -1, 0, 2, 2)),
+                observed);
+
+        // the bar stays appended when the hook throws, so the snapshot must show it
+        series.setMaximumBarCount(3);
+        assertSame(failure, assertThrows(IllegalStateException.class, () -> series.addBar(testBars.get(3))));
+        assertEquals(3, series.getEndIndex());
+        assertEquals(new BarSeriesChangeSnapshot(0, -1, 0, 3, 3), series.getBarSeriesChangeSnapshot(0));
+    }
+
     private void assertPublishedState(final BaseBarSeries series, final SMAIndicator cached, final long revision,
             final int removedThroughIndex, final int maximumBarCount, final int endIndex) {
         final BarSeriesChangeSnapshot expected = new BarSeriesChangeSnapshot(revision, -1, removedThroughIndex,
