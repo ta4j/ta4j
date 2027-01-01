@@ -26,6 +26,7 @@ import java.util.List;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.ta4j.core.BarSeries.BarSeriesChangeSnapshot;
 import org.ta4j.core.bars.TimeBarBuilder;
 import org.ta4j.core.mocks.MockBarBuilderFactory;
 import org.ta4j.core.num.DoubleNumFactory;
@@ -235,6 +236,28 @@ class BaseBarSeriesSerializationTest {
         assertEquals(2, restored.getBarCount());
         assertEquals(testBars.get(1).getEndTime().plus(testBars.get(1).getTimePeriod()),
                 restored.getBar(9).getEndTime());
+    }
+
+    @Test
+    public void deserializationPublishesTheRestoredSnapshot() throws Exception {
+        SerializedSeriesState state = new SerializedSeriesState(numFactory, barBuilderFactory);
+        state.bars = new ArrayList<>(testBars.subList(0, 2));
+        state.maximumBarCount = 2;
+        state.removedBarsCount = 7;
+        state.seriesBeginIndex = 7;
+        state.seriesEndIndex = 8;
+        state.barHistoryRevision = 17;
+        BaseBarSeries restored = restoreSeriesState(state);
+
+        BarSeriesChangeSnapshot snapshot = restored.getBarSeriesChangeSnapshot(17);
+        assertEquals(new BarSeriesChangeSnapshot(17, -1, 6, 2, 8), snapshot);
+        assertSame(snapshot, restored.getBarSeriesChangeSnapshot(17));
+
+        appendBar(restored);
+        assertEquals(new BarSeriesChangeSnapshot(17, -1, 7, 2, 9), restored.getBarSeriesChangeSnapshot(17));
+        restored.getBar(8).addPrice(numFactory.numOf(42));
+        assertEquals(new BarSeriesChangeSnapshot(18, -1, 7, 2, 9), restored.getBarSeriesChangeSnapshot(18));
+        assertEquals(8, restored.getBarSeriesChangeSnapshot(17).earliestChangedIndex());
     }
 
     private BaseBarSeries restoreSeriesState(SerializedSeriesState state) throws Exception {

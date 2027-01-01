@@ -60,6 +60,8 @@ import org.ta4j.core.bars.TimeBarBuilder;
 import org.ta4j.core.bars.TimeBarBuilderFactory;
 import org.ta4j.core.indicators.AbstractIndicatorTest;
 import org.ta4j.core.indicators.CachedIndicator;
+import org.ta4j.core.indicators.averages.SMAIndicator;
+import org.ta4j.core.indicators.helpers.ClosePriceIndicator;
 import org.ta4j.core.mocks.MockBarBuilderFactory;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
 import org.ta4j.core.num.DecimalNumFactory;
@@ -3300,6 +3302,96 @@ public class ConcurrentBarSeriesTest extends AbstractIndicatorTest<BarSeries, Nu
         assertEquals(1, snapshot.removedThroughIndex());
         assertEquals(3, snapshot.maximumBarCount());
         assertEquals(4, snapshot.endIndex());
+    }
+
+    @Test
+    public void snapshotReadWaitsForTheWriterAndSeesItsCompletedState() throws Exception {
+        ReentrantReadWriteLock lock = new ReentrantReadWriteLock();
+        ConcurrentBarSeries series = new ConcurrentBarSeries("waitingSnapshot", new ArrayList<>(testBars), 0, 4, false,
+                numFactory, barBuilderFactory, lock);
+        SMAIndicator cached = new SMAIndicator(new ClosePriceIndicator(series), 1);
+        assertNumEquals(3.5, cached.getValue(2));
+        long revision = series.getBarHistoryRevision();
+        List<Future<BarSeriesChangeSnapshot>> snapshots = new ArrayList<>();
+        Future<Num> cachedRead = series.withWriteLock(() -> {
+            series.replaceBar(2, streamingBar(Duration.ofDays(1), testBars.get(2).getBeginTime(), 50, 50, 50, 50, 1));
+            // the previous, the new and an unknown revision, requested in mid-write
+            for (long sinceRevision : new long[] { revision, revision + 1, -1L }) {
+                snapshots.add(executorService.submit(() -> series.getBarSeriesChangeSnapshot(sinceRevision)));
+            }
+            Future<Num> read = executorService.submit(() -> cached.getValue(2));
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (lock.getQueueLength() < 4 && System.nanoTime() < deadline) {
+                Thread.onSpinWait();
+            }
+            assertEquals(4, lock.getQueueLength(), "every reader must wait for the writer");
+            series.addBar(streamingBar(Duration.ofDays(1), testBars.get(4).getEndTime(), 60, 60, 60, 60, 1));
+            series.setMaximumBarCount(4);
+            return read;
+        });
+
+        assertEquals(new BarSeriesChangeSnapshot(revision + 1, 2, 1, 4, 5), snapshots.get(0).get(10, TimeUnit.SECONDS));
+        assertEquals(new BarSeriesChangeSnapshot(revision + 1, -1, 1, 4, 5),
+                snapshots.get(1).get(10, TimeUnit.SECONDS));
+        assertEquals(new BarSeriesChangeSnapshot(revision + 1, 0, 1, 4, 5), snapshots.get(2).get(10, TimeUnit.SECONDS));
+        assertNumEquals(50, cachedRead.get(10, TimeUnit.SECONDS));
+    }
+
+    @Test
+    public void concurrentSnapshotsDescribeOneCoherentState() throws Exception {
+        final int steps = 300;
+        final int capacity = 3;
+        ConcurrentBarSeries series = new ConcurrentBarSeriesBuilder().withName("coherentSnapshots")
+                .withNumFactory(numFactory)
+                .withBarBuilderFactory(barBuilderFactory)
+                .withBars(new ArrayList<>(testBars.subList(0, capacity)))
+                .withMaxBarCount(capacity)
+                .build();
+        SMAIndicator cached = new SMAIndicator(new ClosePriceIndicator(series), 1);
+        final int readers = 3;
+        CyclicBarrier start = new CyclicBarrier(readers + 1);
+        AtomicInteger completedSteps = new AtomicInteger();
+        List<Future<?>> reads = new ArrayList<>();
+        for (int reader = 0; reader < readers; reader++) {
+            reads.add(executorService.submit(() -> {
+                start.await(10, TimeUnit.SECONDS);
+                long revision = 0;
+                while (revision < steps) {
+                    final int completedBefore = completedSteps.get();
+                    BarSeriesChangeSnapshot snapshot = series.getBarSeriesChangeSnapshot(revision);
+                    assertTrue(snapshot.revision() >= Math.max(revision, completedBefore));
+                    assertEquals(snapshot.revision() == revision, snapshot.earliestChangedIndex() == -1);
+                    // one step appends one bar, evicts one and publishes one revision
+                    assertEquals(capacity - 1 + snapshot.revision(), snapshot.endIndex());
+                    assertEquals(snapshot.endIndex() - capacity, snapshot.removedThroughIndex());
+                    revision = snapshot.revision();
+                    // a correction that is complete before the read is visible in it
+                    if (completedBefore > 0) {
+                        series.withReadLock(() -> {
+                            int endIndex = series.getEndIndex();
+                            assertNumEquals(1000 + endIndex, cached.getValue(endIndex));
+                        });
+                    }
+                }
+                return null;
+            }));
+        }
+        start.await(10, TimeUnit.SECONDS);
+        Instant begin = series.getLastBar().getEndTime();
+        for (int step = 1; step <= steps; step++) {
+            final Instant barBegin = begin;
+            final int index = capacity - 1 + step;
+            series.withWriteLock(() -> {
+                series.addBar(streamingBar(Duration.ofDays(1), barBegin, 1, 1, 1, 1, 1));
+                series.replaceBar(index, streamingBar(Duration.ofDays(1), barBegin, 1000 + index, 1000 + index,
+                        1000 + index, 1000 + index, 1));
+            });
+            completedSteps.set(step);
+            begin = begin.plus(Duration.ofDays(1));
+        }
+        for (Future<?> read : reads) {
+            read.get(30, TimeUnit.SECONDS);
+        }
     }
 
     // ==================== barBuilder() Concurrent Access ====================
