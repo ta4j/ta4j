@@ -20,6 +20,10 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -895,6 +899,88 @@ public class BaseBarSeriesTest extends AbstractIndicatorTest<BarSeries, Num> {
     private static String buildOutOfBoundsMessage(BaseBarSeries series, int index) {
         return String.format("Size of series: %s bars, %s bars removed, index = %s", series.getBarData().size(),
                 series.getRemovedBarsCount(), index);
+    }
+
+    @Test
+    public void matchingRevisionSnapshotIsSharedAndNeedsNoMonitor() throws Exception {
+        final long revision = seriesWithBars.getBarHistoryRevision();
+        final BarSeriesChangeSnapshot snapshot = seriesWithBars.getBarSeriesChangeSnapshot(revision);
+        final ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            final Future<BarSeriesChangeSnapshot> concurrentRead;
+            synchronized (seriesWithBars) {
+                concurrentRead = executor.submit(() -> seriesWithBars.getBarSeriesChangeSnapshot(revision));
+                // times out if the read waits for the monitor held here
+                assertSame(snapshot, concurrentRead.get(10, TimeUnit.SECONDS));
+            }
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    public void everyMutationPublishesItsSnapshotAndRefreshesCachedIndicators() {
+        final BaseBarSeries series = seriesWithBars;
+        final SMAIndicator cached = new SMAIndicator(new ClosePriceIndicator(series), 2);
+        assertPublishedState(series, cached, 0, -1, Integer.MAX_VALUE, 4);
+
+        appendBar(series);
+        assertPublishedState(series, cached, 0, -1, Integer.MAX_VALUE, 5);
+
+        series.replaceBar(1, barLike(series.getBar(1), 50));
+        assertPublishedState(series, cached, 1, -1, Integer.MAX_VALUE, 5);
+
+        series.addBar(barLike(series.getLastBar(), 60), true);
+        assertPublishedState(series, cached, 2, -1, Integer.MAX_VALUE, 5);
+
+        series.getBar(2).addPrice(numOf(70));
+        assertPublishedState(series, cached, 3, -1, Integer.MAX_VALUE, 5);
+
+        series.addPrice(numOf(80));
+        assertPublishedState(series, cached, 4, -1, Integer.MAX_VALUE, 5);
+
+        series.addTrade(numFactory.one(), numOf(90));
+        assertPublishedState(series, cached, 5, -1, Integer.MAX_VALUE, 5);
+
+        // the capacity and the window change without a new revision
+        series.setMaximumBarCount(6);
+        assertPublishedState(series, cached, 5, -1, 6, 5);
+
+        series.setMaximumBarCount(4);
+        assertPublishedState(series, cached, 5, 1, 4, 5);
+
+        appendBar(series);
+        assertPublishedState(series, cached, 5, 2, 4, 6);
+
+        series.clear();
+        assertPublishedState(series, cached, 6, -1, 4, -1);
+
+        // clearing an empty series changes nothing
+        series.clear();
+        assertPublishedState(series, cached, 6, -1, 4, -1);
+
+        series.addBar(testBars.get(0));
+        assertPublishedState(series, cached, 6, -1, 4, 0);
+    }
+
+    private void assertPublishedState(final BaseBarSeries series, final SMAIndicator cached, final long revision,
+            final int removedThroughIndex, final int maximumBarCount, final int endIndex) {
+        final BarSeriesChangeSnapshot expected = new BarSeriesChangeSnapshot(revision, -1, removedThroughIndex,
+                maximumBarCount, endIndex);
+        assertEquals(expected, series.getBarSeriesChangeSnapshot(revision));
+        // an unknown revision is resolved from the live state
+        assertEquals(new BarSeriesChangeSnapshot(revision, 0, removedThroughIndex, maximumBarCount, endIndex),
+                series.getBarSeriesChangeSnapshot(-1L));
+        final SMAIndicator fresh = new SMAIndicator(new ClosePriceIndicator(series), 2);
+        for (int i = Math.max(0, series.getBeginIndex()); i <= endIndex; i++) {
+            assertEquals(fresh.getValue(i), cached.getValue(i), "index " + i);
+        }
+    }
+
+    private Bar barLike(final Bar bar, final double price) {
+        final Num value = numOf(price);
+        return new BaseBar(bar.getTimePeriod(), bar.getBeginTime(), bar.getEndTime(), value, value, value, value,
+                numFactory.zero(), numFactory.zero(), 0);
     }
 
     private BaseBarSeries seriesWithUnpublishedMutationBar() {

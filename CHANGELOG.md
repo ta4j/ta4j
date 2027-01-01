@@ -4,6 +4,10 @@
 
 - **Binned volume profile with POC, VAH and VAL (#1245)**: `VolumeProfileIndicator` builds a volume-at-price histogram over a look-back window (non-positive for the full history), with either a fixed number of rows or a fixed tick size per row, and returns the point of control, value area high or value area low selected by `Level`; `getProfile(index)` returns all three with the bins. The whole volume of a bar goes to its close price, or to the price indicator you pass, and is not spread over the bar's range. Bins include their lower bound; profiles are undefined when distinct bounds or an interior point of control cannot be represented (except for all-equal prices with row-count binning). Point-of-control ties prefer the lower price, and the value area grows bin by bin from the point of control to 70% of the volume. `VolumeProfileKDEIndicator` remains the smoothed alternative.
 
+### Changed
+
+- **Cached reads on a shared series no longer block each other (#1825)**: every `CachedIndicator.getValue` asks its series for a change snapshot, and `BaseBarSeries.getBarSeriesChangeSnapshot` took the series monitor for it, so threads evaluating indicators on one shared series queued even when the series never changed. The series now publishes an immutable snapshot of its current state with each mutation, and a call with the current revision returns it without the monitor; older and unknown revisions still take it. With 16 threads on one `BaseBarSeries`, each with its own warmed `SMAIndicator`, cached reads went from 9 to 3,119 million per second, with one thread from 73 to 250 million. `ConcurrentBarSeries` keeps its read lock, which still limits its parallel reads. Each mutation allocates 40 bytes more. Values and snapshots are unchanged.
+
 ### Fixed
 
 - **Positions without an entry (#1872)**: `calculatePosition` of `CumulativePnL`, `CashFlow` and `Returns` threw a `NullPointerException` for a position with no entry, such as an empty record's current position. It again leaves the curve unchanged.

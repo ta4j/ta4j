@@ -78,6 +78,12 @@ public class BaseBarSeries implements BarSeries {
     private int removedBarsCount = 0;
     private long barHistoryRevision;
     private transient Deque<BarHistoryChange> barHistoryChanges;
+    /**
+     * Snapshot of the current state for callers that already know the current
+     * revision. Every mutation replaces it under the monitor once its state is
+     * complete, so cache hits on a shared series read it without the monitor.
+     */
+    private transient volatile BarSeriesChangeSnapshot currentSnapshot;
 
     @Serial
     private void readObject(final ObjectInputStream inputStream) throws IOException, ClassNotFoundException {
@@ -87,6 +93,7 @@ public class BaseBarSeries implements BarSeries {
         this.log = LoggerFactory.getLogger(getClass());
         validateDeserializedState();
         this.bars = new ArrayList<>(this.bars);
+        publishCurrentSnapshot();
         if (!defersRetainedBarMutationTracking()) {
             attachRetainedBarMutationTracking();
         }
@@ -183,6 +190,7 @@ public class BaseBarSeries implements BarSeries {
         this.seriesEndIndex = config.seriesEndIndex();
         this.removedBarsCount = config.removedBarsCount();
         this.constrained = config.constrained();
+        publishCurrentSnapshot();
         if (!defersRetainedBarMutationTracking()) {
             attachRetainedBarMutationTracking();
         }
@@ -396,12 +404,42 @@ public class BaseBarSeries implements BarSeries {
     /**
      * {@inheritDoc}
      *
+     * <p>
+     * When {@code sinceRevision} is the current revision, the snapshot is read
+     * without locking, so threads that evaluate indicators on one shared series do
+     * not block each other. Any other revision is resolved under the series
+     * monitor.
+     *
      * @since 0.24.1
      */
     @Override
-    public synchronized BarSeriesChangeSnapshot getBarSeriesChangeSnapshot(final long sinceRevision) {
-        return new BarSeriesChangeSnapshot(this.barHistoryRevision, earliestChangedIndexSince(sinceRevision),
-                this.removedBarsCount - 1, this.maximumBarCount, this.seriesEndIndex);
+    public BarSeriesChangeSnapshot getBarSeriesChangeSnapshot(final long sinceRevision) {
+        final BarSeriesChangeSnapshot snapshot = this.currentSnapshot;
+        // null only if the series reached this thread without safe publication
+        if (snapshot != null && snapshot.revision() == sinceRevision) {
+            return snapshot;
+        }
+        synchronized (this) {
+            return new BarSeriesChangeSnapshot(this.barHistoryRevision, earliestChangedIndexSince(sinceRevision),
+                    this.removedBarsCount - 1, this.maximumBarCount, this.seriesEndIndex);
+        }
+    }
+
+    /**
+     * Publishes the current state for {@link #getBarSeriesChangeSnapshot(long)}.
+     * Window and capacity changes need it as well, because they leave the revision
+     * unchanged. The monitor keeps a concurrent retained-bar notification from
+     * being overwritten with an older revision.
+     */
+    private synchronized void publishCurrentSnapshot() {
+        final BarSeriesChangeSnapshot published = this.currentSnapshot;
+        final int removedThroughIndex = this.removedBarsCount - 1;
+        if (published == null || published.revision() != this.barHistoryRevision
+                || published.removedThroughIndex() != removedThroughIndex
+                || published.maximumBarCount() != this.maximumBarCount || published.endIndex() != this.seriesEndIndex) {
+            this.currentSnapshot = new BarSeriesChangeSnapshot(this.barHistoryRevision, -1, removedThroughIndex,
+                    this.maximumBarCount, this.seriesEndIndex);
+        }
     }
 
     /**
@@ -412,16 +450,17 @@ public class BaseBarSeries implements BarSeries {
     @Override
     @SuppressFBWarnings(value = "AT_STALE_THREAD_WRITE_OF_PRIMITIVE", justification = "BaseBarSeries structural indexes are intentionally single-threaded; concurrent callers must use ConcurrentBarSeries.")
     public void clear() {
-        if (!this.bars.isEmpty()) {
-            recordBarHistoryChange(0);
-            for (int innerIndex = 0; innerIndex < this.bars.size(); innerIndex++) {
-                detachBarMutationTracking(this.bars.get(innerIndex), this.removedBarsCount + innerIndex);
-            }
+        final boolean hadBars = !this.bars.isEmpty();
+        for (int innerIndex = 0; innerIndex < this.bars.size(); innerIndex++) {
+            detachBarMutationTracking(this.bars.get(innerIndex), this.removedBarsCount + innerIndex);
         }
         this.bars.clear();
         this.seriesBeginIndex = -1;
         this.seriesEndIndex = -1;
         this.removedBarsCount = 0;
+        if (hadBars) {
+            recordBarHistoryChange(0);
+        }
     }
 
     @Override
@@ -454,6 +493,7 @@ public class BaseBarSeries implements BarSeries {
         }
         this.maximumBarCount = maximumBarCount;
         removeExceedingBars();
+        publishCurrentSnapshot();
     }
 
     @Override
@@ -504,6 +544,7 @@ public class BaseBarSeries implements BarSeries {
         this.seriesEndIndex = newBarIndex;
         attachBarMutationTracking(bar, this.seriesEndIndex);
         removeExceedingBars();
+        publishCurrentSnapshot();
     }
 
     /**
@@ -601,6 +642,7 @@ public class BaseBarSeries implements BarSeries {
             this.barHistoryChanges.removeFirst();
         }
         this.barHistoryChanges.addLast(new BarHistoryChange(this.barHistoryRevision, changedIndex));
+        publishCurrentSnapshot();
     }
 
     private synchronized int earliestChangedIndexSince(final long sinceRevision) {
@@ -644,6 +686,7 @@ public class BaseBarSeries implements BarSeries {
             // Updating removed bars count
             this.removedBarsCount += nbBarsToRemove;
             this.seriesBeginIndex = Math.max(this.seriesBeginIndex, this.removedBarsCount);
+            publishCurrentSnapshot();
         }
     }
 
