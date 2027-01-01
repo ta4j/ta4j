@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+RELEASE_HELPERS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SNAPSHOT_REPOSITORY_URL="https://central.sonatype.com/repository/maven-snapshots/"
 SNAPSHOT_METADATA_URL="${SNAPSHOT_REPOSITORY_URL}org/ta4j/ta4j-parent/maven-metadata.xml"
 SNAPSHOT_REPOSITORY_ID="central-portal-snapshots"
@@ -181,7 +182,7 @@ category_for() {
     else
       printf 'scripts'
     fi
-  elif [[ "$path" == "CHANGELOG.md" || "$path" == release/* || "$path" == "RELEASE_PROCESS.md" || "$path" == "README.md" ]]; then
+  elif [[ "$path" == "CHANGELOG.md" || "$path" == changelog.d/* || "$path" == release/* || "$path" == "RELEASE_PROCESS.md" || "$path" == "README.md" ]]; then
     printf 'release documentation'
   else
     printf 'other'
@@ -193,11 +194,7 @@ extract_unreleased_changelog() {
     printf '(CHANGELOG.md not found)\n'
     return 0
   fi
-  awk '
-    /^##[[:space:]]+\[?Unreleased\]?/ { capture=1; next }
-    capture && /^##[[:space:]]+/ { exit }
-    capture { print }
-  ' CHANGELOG.md | sed -e '/./,$!d' -e ':a' -e '/^\n*$/{$d;N;ba' -e '}'
+  python3 "$RELEASE_HELPERS_DIR/changelog.py" render || printf '(Unreleased changelog could not be assembled)\n'
 }
 
 changed_files_since() {
