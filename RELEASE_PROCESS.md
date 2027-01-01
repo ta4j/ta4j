@@ -78,11 +78,11 @@ This is a merge barrier, not a distributed transaction over GitHub and Maven. As
 ## 3. Preconditions (Do This Before Releasing)
 
 Code and docs:
-1. Update `CHANGELOG.md` under `Unreleased`.
+1. Make sure pending changes have entries in `changelog.d/` fragments or under `Unreleased` in `CHANGELOG.md`. Preview the assembled notes with `python3 scripts/release/changelog.py render`.
 2. Keep README version references current.
 3. Run `scripts/docs-integrity-check.sh` and resolve failures before preparing a release.
    - This gate verifies canonical docs presence, link validity, command references, and TODO-free user-facing entry docs.
-4. Ensure release notes can be generated cleanly (`release/<version>.md`). `CHANGELOG.md` contains only the pending Unreleased section. Preparation moves it into the versioned file, resets Unreleased, and updates README dependency versions. The README badge follows the latest published GitHub release and preparation leaves it unchanged, even when a candidate fails publication. Existing versioned notes must never be overwritten by preparation. GitHub Release reads the versioned file from the release tag, not from the evolving default branch.
+4. Ensure release notes can be generated cleanly (`release/<version>.md`). `CHANGELOG.md` contains only the pending Unreleased section. Preparation merges it with the `changelog.d/` fragments by section, writes the result to the versioned file, resets Unreleased, deletes the fragments, and updates README dependency versions. The README badge follows the latest published GitHub release and preparation leaves it unchanged, even when a candidate fails publication. Existing versioned notes must never be overwritten by preparation. GitHub Release reads the versioned file from the release tag, not from the evolving default branch.
 5. Confirm release PRs are visible to release owner:
    - release PR must be labeled `release`.
    - release PR is auto-assigned to `RELEASE_OWNER` (default: `TheCookieLab`).
