@@ -169,6 +169,57 @@ public class PearsonCorrelationIndicatorTest extends AbstractIndicatorTest<Indic
     }
 
     @Test
+    public void scanRecoversWhenRawCorrelationExceedsOne() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2).build();
+        BarSeries other = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2).build();
+        var x = new FixedIndicator<>(series, numOf(1), numOf(1.0001));
+        var y = new FixedIndicator<>(other, numOf(10_000_000), numOf(10_001_000));
+        Num result = new PearsonCorrelationIndicator(x, y, 2).getValue(1);
+        assertNumEquals(numFactory.one(), result, 1e-12);
+        assertTrue(result.isLessThanOrEqual(numFactory.one()));
+    }
+
+    @Test
+    public void firstScanOutsideBoundsDoesNotSeedTheNextWindow() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2, 3, 4).build();
+        BarSeries other = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2, 3, 4).build();
+        var x = new FixedIndicator<>(series, numOf(1.00002), numOf(1.00015), numOf(1.00028), numOf(1.00005));
+        Num[] values = { numOf(-10_000), numOf(-11_000.1), numOf(-12_000), numOf(-10_230.95) };
+        var rolling = new PearsonCorrelationIndicator(x, new FixedIndicator<>(series, values), 3);
+        var scan = new PearsonCorrelationIndicator(x, new FixedIndicator<>(other, values), 3);
+        assertNumEquals(scan.getValue(2), rolling.getValue(2), 1e-12);
+        assertNumEquals(scan.getValue(3), rolling.getValue(3), 1e-12);
+    }
+
+    @Test
+    public void centeredRecoveryBoundsResidualRounding() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2).build();
+        var x = new FixedIndicator<>(series, numOf(1e100), numOf(4e100));
+        for (int sign : new int[] { 1, -1 }) {
+            var y = new FixedIndicator<>(series, numOf(sign * 1e100), numOf(sign * 19e100));
+            Num result = new PearsonCorrelationIndicator(x, y, 2).getValue(1);
+            assertNumEquals(numOf(sign), result, 1e-12);
+            assertTrue(result.abs().isLessThanOrEqual(numFactory.one()));
+        }
+    }
+
+    @Test
+    public void rollingCorrelationBelowMinusOneRecoversTheImperfectFit() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(0, 1, 2, 3, 4).build();
+        BarSeries other = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(0, 1, 2, 3, 4).build();
+        var x = new FixedIndicator<>(series, numOf(3.75), numOf(1), numOf(1.0002), numOf(1.0004), numOf(1.00017));
+        Num[] values = { numOf(-1000), numOf(-10_000), numOf(-11_000.1), numOf(-12_000), numOf(-10_850.12) };
+        var y = new FixedIndicator<>(series, values);
+        var correlation = new PearsonCorrelationIndicator(x, y, 3);
+        correlation.getValue(2);
+        // The middle observation is 0.1 off the line. Clipping to -1 would hide this.
+        assertNumEquals(numOf(-1 / Math.sqrt(1 + 0.1 * 0.1 / 3_000_000)), correlation.getValue(3), 1e-12);
+        // The next window must not inherit the rounding error from that update.
+        var scan = new PearsonCorrelationIndicator(x, new FixedIndicator<>(other, values), 3);
+        assertNumEquals(scan.getValue(4), correlation.getValue(4), 1e-12);
+    }
+
+    @Test
     public void centeringPreservesEqualSpacingBetweenAdjacentDoubles() {
         NumFactory doubles = DoubleNumFactory.getInstance();
         BarSeries series = new MockBarSeriesBuilder().withNumFactory(doubles).withData(1, 2, 3).build();

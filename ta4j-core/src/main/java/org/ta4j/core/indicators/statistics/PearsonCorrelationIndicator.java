@@ -26,9 +26,10 @@ import org.ta4j.core.num.NumFactory;
  * Sequential requests reuse rolling sums when both inputs share a series and
  * the state and numeric precision permit; other requests scan the window. When
  * moments lose precision or the variance product overflows or underflows,
- * recovery uses scaled, centered observations. Warm-up includes implicit zero
- * pairs up to the window size. A constant input in a full window or
- * unrepresentable arithmetic yields NaN.
+ * recovery uses scaled, centered observations. A result outside [-1, 1] also
+ * triggers recovery before bounding any residual rounding error. Warm-up
+ * includes implicit zero pairs up to the window size. A constant input in a
+ * full window or unrepresentable arithmetic yields NaN.
  *
  * @see <a href=
  *      "http://www.statisticshowto.com/probability-and-statistics/correlation-coefficient-formula/">
@@ -117,12 +118,45 @@ public class PearsonCorrelationIndicator extends RecursiveCachedIndicator<Num> {
                 && first.getBeginIndex() <= start;
     }
 
-    @SuppressFBWarnings(value = "AT_STALE_THREAD_WRITE_OF_PRIMITIVE", justification = "Rolling aggregate state is read and written only while holding rollingLock.")
     private Num calculateWindow(int index, int beginIndex, int start, boolean singleSeries) {
         NumFactory numFactory = getBarSeries().numFactory();
         // Evicted windows normalize by retained observations. Warm-up keeps the
         // historical barCount normalization.
         int normalizationCount = beginIndex > 0 ? index - start + 1 : barCount;
+        boolean fullWindow = normalizationCount == index - start + 1;
+        Num result = fromMoments(index, beginIndex, start, singleSeries, normalizationCount, fullWindow);
+        if (result != null) {
+            if (!Num.isFinite(result)) {
+                return NaN;
+            }
+            if (withinBounds(result, numFactory)) {
+                return result;
+            }
+        }
+        // Both rolling and scanned moments can overshoot even for an imperfect fit.
+        try {
+            IntFunction<Num> xDelta = scaledDeltas(indicator1, start, index, fullWindow);
+            IntFunction<Num> yDelta = scaledDeltas(indicator2, start, index, fullWindow);
+            if (xDelta == null || yDelta == null) {
+                return NaN;
+            }
+            Num centered = CorrelationWindowSupport.centeredPearson(numFactory, xDelta, yDelta, index - start + 1,
+                    normalizationCount, PearsonCorrelationIndicator::markResultTransient);
+            return Num.isFinite(centered) ? centered.min(numFactory.one()).max(numFactory.minusOne()) : NaN;
+        } catch (ArithmeticException unrepresentable) {
+            return NaN;
+        }
+    }
+
+    private static boolean withinBounds(Num result, NumFactory factory) {
+        return result.isLessThanOrEqual(factory.one()) && result.isGreaterThanOrEqual(factory.minusOne());
+    }
+
+    // Null requests centered recovery. NaN means the correlation is undefined.
+    @SuppressFBWarnings(value = "AT_STALE_THREAD_WRITE_OF_PRIMITIVE", justification = "Rolling aggregate state is read and written only while holding rollingLock.")
+    private Num fromMoments(int index, int beginIndex, int start, boolean singleSeries, int normalizationCount,
+            boolean fullWindow) {
+        NumFactory numFactory = getBarSeries().numFactory();
         boolean supported = barCount > 1 && singleSeries && (!(numFactory.zero() instanceof DecimalNum decimal)
                 || decimal.getMathContext().getPrecision() >= 16);
         var snapshot = supported ? synchronizeCacheWithSeries(getBarSeries()) : null;
@@ -189,33 +223,13 @@ public class PearsonCorrelationIndicator extends RecursiveCachedIndicator<Num> {
                 return NaN;
             }
         }
-        if (snapshot != null && !terminal && snapshot.revision() >= 0 && Num.isFinite(Sx) && Num.isFinite(Sy)
-                && Num.isFinite(Sxx) && Num.isFinite(Syy) && Num.isFinite(Sxy) && !isResultTransient()
-                && rollingLock.tryLock()) {
-            try {
-                rollingX = Sx;
-                rollingY = Sy;
-                rollingXX = Sxx;
-                rollingYY = Syy;
-                rollingXY = Sxy;
-                peakXX = Sxx;
-                peakYY = Syy;
-                rollingExactIntegerMagnitude = exactIntegerMagnitude;
-                rollingUpdates = 0;
-                rollingStart = start;
-                rollingIndex = index;
-                rollingRevision = snapshot.revision();
-            } finally {
-                rollingLock.unlock();
-            }
-        }
 
         // Cancellation can leave a positive variance for constant data. Warm-up still
         // includes implicit zeros.
-        boolean fullWindow = normalizationCount == index - start + 1;
         if (fullWindow && (constantX || constantY)) {
             return NaN;
         }
+        Num result;
         try {
             Num xTerm = n.multipliedBy(Sxx);
             Num yTerm = n.multipliedBy(Syy);
@@ -238,21 +252,38 @@ public class PearsonCorrelationIndicator extends RecursiveCachedIndicator<Num> {
                             || xVariance.isLessThanOrEqual(xTerm.dividedBy(threshold))
                             || yVariance.isLessThanOrEqual(yTerm.dividedBy(threshold))
                             || losesSignificance(xyTerm, sumProduct, covariance, threshold, true))) {
-                IntFunction<Num> xDelta = scaledDeltas(indicator1, start, index, fullWindow);
-                IntFunction<Num> yDelta = scaledDeltas(indicator2, start, index, fullWindow);
-                return xDelta == null || yDelta == null ? NaN
-                        : CorrelationWindowSupport.centeredPearson(numFactory, xDelta, yDelta, index - start + 1,
-                                normalizationCount, PearsonCorrelationIndicator::markResultTransient);
+                return null;
             }
             if (!finiteMoments || !xVariance.isPositive() || !yVariance.isPositive()) {
                 return NaN;
             }
             Num denominator = usableProduct ? product.sqrt() : xVariance.sqrt().multipliedBy(yVariance.sqrt());
-            Num result = covariance.dividedBy(denominator);
-            return Num.isFinite(result) ? result : NaN;
+            result = covariance.dividedBy(denominator);
         } catch (ArithmeticException unrepresentable) {
             return NaN;
         }
+        // A later window can inherit a scan's error without overshooting.
+        if (snapshot != null && !terminal && snapshot.revision() >= 0 && withinBounds(result, numFactory)
+                && Num.isFinite(Sx) && Num.isFinite(Sy) && Num.isFinite(Sxx) && Num.isFinite(Syy) && Num.isFinite(Sxy)
+                && !isResultTransient() && rollingLock.tryLock()) {
+            try {
+                rollingX = Sx;
+                rollingY = Sy;
+                rollingXX = Sxx;
+                rollingYY = Syy;
+                rollingXY = Sxy;
+                peakXX = Sxx;
+                peakYY = Syy;
+                rollingExactIntegerMagnitude = exactIntegerMagnitude;
+                rollingUpdates = 0;
+                rollingStart = start;
+                rollingIndex = index;
+                rollingRevision = snapshot.revision();
+            } finally {
+                rollingLock.unlock();
+            }
+        }
+        return result;
     }
 
     private static boolean underflowedSquares(Num xx, Num yy) {
@@ -375,7 +406,7 @@ public class PearsonCorrelationIndicator extends RecursiveCachedIndicator<Num> {
                 return null;
             }
             Num result = xVariance.isPositive() && yVariance.isPositive() ? covariance.dividedBy(product.sqrt()) : NaN;
-            if (!terminal) {
+            if (!terminal && withinBounds(result, factory)) {
                 rollingX = sx;
                 rollingY = sy;
                 rollingXX = sxx;
