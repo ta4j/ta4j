@@ -9,10 +9,12 @@ import static org.ta4j.core.TestUtils.assertNumEquals;
 
 import org.junit.jupiter.api.Test;
 import org.ta4j.core.AnalysisCriterion;
+import org.ta4j.core.BarSeries;
 import org.ta4j.core.BaseTradingRecord;
 import org.ta4j.core.Trade;
 import org.ta4j.core.TradingRecord;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
+import org.ta4j.core.num.Num;
 import org.ta4j.core.num.NumFactory;
 
 public class ExpectancyCriterionTest extends AbstractCriterionTest {
@@ -52,7 +54,49 @@ public class ExpectancyCriterionTest extends AbstractCriterionTest {
                 Trade.buyAt(2, series), Trade.sellAt(5, series));
 
         AnalysisCriterion avgLoss = getCriterion();
-        assertNumEquals(0, avgLoss.calculate(series, tradingRecord));
+        assertNumEquals(-1, avgLoss.calculate(series, tradingRecord));
+        assertNumEquals(-1, avgLoss.calculate(series, tradingRecord.getPositions().getFirst()));
+    }
+
+    @Test
+    public void onlyLossPositionsRankBelowMixedPositions() {
+        // Net profits: -10, -5 and +5, -10
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory)
+                .withData(100, 90, 100, 95, 100, 105, 100, 90)
+                .build();
+        TradingRecord onlyLosses = new BaseTradingRecord(Trade.buyAt(0, series), Trade.sellAt(1, series),
+                Trade.buyAt(2, series), Trade.sellAt(3, series));
+        TradingRecord mixed = new BaseTradingRecord(Trade.buyAt(4, series), Trade.sellAt(5, series),
+                Trade.buyAt(6, series), Trade.sellAt(7, series));
+
+        AnalysisCriterion expectancy = getCriterion();
+        Num mixedExpectancy = expectancy.calculate(series, mixed);
+        assertNumEquals(-0.25, mixedExpectancy);
+        assertTrue(expectancy.betterThan(mixedExpectancy, expectancy.calculate(series, onlyLosses)));
+    }
+
+    @Test
+    public void breakEvenPositionsAreNotLosses() {
+        // Net profits: +20, -10, 0, 0
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory)
+                .withData(100, 120, 100, 90, 100, 100, 100, 100)
+                .build();
+        AnalysisCriterion expectancy = getCriterion();
+
+        // 2.5 per position, a quarter of the average loss
+        TradingRecord winLossAndBreakEven = new BaseTradingRecord(Trade.buyAt(0, series), Trade.sellAt(1, series),
+                Trade.buyAt(2, series), Trade.sellAt(3, series), Trade.buyAt(4, series), Trade.sellAt(5, series),
+                Trade.buyAt(6, series), Trade.sellAt(7, series));
+        assertNumEquals(0.25, expectancy.calculate(series, winLossAndBreakEven));
+
+        // Half of the 1 that a record with only wins has
+        TradingRecord winAndBreakEven = new BaseTradingRecord(Trade.buyAt(0, series), Trade.sellAt(1, series),
+                Trade.buyAt(4, series), Trade.sellAt(5, series));
+        assertNumEquals(0.5, expectancy.calculate(series, winAndBreakEven));
+
+        TradingRecord onlyBreakEven = new BaseTradingRecord(Trade.buyAt(4, series), Trade.sellAt(5, series),
+                Trade.buyAt(6, series), Trade.sellAt(7, series));
+        assertNumEquals(0, expectancy.calculate(series, onlyBreakEven));
     }
 
     @Test
