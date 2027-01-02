@@ -50,8 +50,8 @@ public class DMAIndicator extends SMAIndicator {
         if (displacedIndex < 0) {
             return super.calculate(0);
         }
-        if (displacedIndex >= getBarSeries().getEndIndex()) {
-            return super.calculate(getBarSeries().getEndIndex() - 1);
+        if (displacedIndex > getBarSeries().getEndIndex()) {
+            return super.calculate(getBarSeries().getEndIndex());
         }
 
         return super.calculate(displacedIndex);

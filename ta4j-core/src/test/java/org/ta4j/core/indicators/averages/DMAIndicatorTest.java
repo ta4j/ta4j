@@ -66,6 +66,25 @@ public class DMAIndicatorTest extends AbstractIndicatorTest<Indicator<Num>, Num>
     }
 
     @Test
+    public void negativeDisplacementReachesTheLastBar() {
+        DMAIndicator dmaIndicator = new DMAIndicator(new ClosePriceIndicator(data), 5, -5);
+
+        int endIndex = data.getEndIndex();
+        for (int i = endIndex - 5; i <= endIndex; i++) {
+            assertNumEquals(results[endIndex], dmaIndicator.getValue(i));
+        }
+    }
+
+    @Test
+    public void zeroDisplacementEqualsSMA() {
+        DMAIndicator dmaIndicator = new DMAIndicator(new ClosePriceIndicator(data), 5, 0);
+
+        for (int i = dmaIndicator.getCountOfUnstableBars(); i <= data.getEndIndex(); i++) {
+            assertNumEquals(results[i], dmaIndicator.getValue(i));
+        }
+    }
+
+    @Test
     public void usingBarCount5UsingClosePrice() {
         int displacement = 5;
         DMAIndicator dmaIndicator = new DMAIndicator(new ClosePriceIndicator(data), 5, displacement);
