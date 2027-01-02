@@ -35,7 +35,7 @@ public class VWAPStandardDeviationIndicator extends AbstractVWAPIndicator {
     }
 
     private VWAPStandardDeviationIndicator(Config config) {
-        super(config.reference().priceIndicator, config.reference().volumeIndicator);
+        super(config.reference());
         this.reference = config.reference();
     }
 

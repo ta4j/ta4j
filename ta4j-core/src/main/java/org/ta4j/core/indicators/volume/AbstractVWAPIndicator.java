@@ -47,6 +47,16 @@ public abstract class AbstractVWAPIndicator extends CachedIndicator<Num> {
         this.volumeIndicator = volumeIndicator;
     }
 
+    /**
+     * The reference defines the window, so its cache invalidation must propagate
+     * even when the price and volume indicators remain valid.
+     */
+    AbstractVWAPIndicator(AbstractVWAPIndicator reference) {
+        super(reference.priceIndicator, reference.volumeIndicator, reference);
+        this.priceIndicator = reference.priceIndicator;
+        this.volumeIndicator = reference.volumeIndicator;
+    }
+
     abstract AbstractVWAPIndicator copy();
 
     /**
