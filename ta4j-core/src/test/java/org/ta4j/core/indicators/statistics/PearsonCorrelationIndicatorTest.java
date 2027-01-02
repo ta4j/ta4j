@@ -3,22 +3,35 @@
  */
 package org.ta4j.core.indicators.statistics;
 
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.ta4j.core.TestUtils.assertNumEquals;
 
+import java.math.MathContext;
+import java.math.RoundingMode;
+import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.ta4j.core.Bar;
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.BaseBarSeries;
+import org.ta4j.core.ConcurrentBarSeries;
+import org.ta4j.core.ConcurrentBarSeriesBuilder;
 import org.ta4j.core.Indicator;
 import org.ta4j.core.TraceTestLogger;
 import org.ta4j.core.indicators.AbstractIndicatorTest;
+import org.ta4j.core.indicators.CachedIndicator;
 import org.ta4j.core.indicators.helpers.ClosePriceIndicator;
 import org.ta4j.core.indicators.helpers.FixedIndicator;
 import org.ta4j.core.indicators.helpers.VolumeIndicator;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
+import org.ta4j.core.mocks.MockIndicator;
+import org.ta4j.core.num.DecimalNumFactory;
+import org.ta4j.core.num.DoubleNumFactory;
 import org.ta4j.core.num.Num;
 import org.ta4j.core.num.NumFactory;
 
@@ -85,6 +98,211 @@ public class PearsonCorrelationIndicatorTest extends AbstractIndicatorTest<Indic
         assertNumEquals(0.1713, coef.getValue(17));
         assertNumEquals(0.9841, coef.getValue(18));
         assertNumEquals(0.9799, coef.getValue(19));
+    }
+
+    @Test
+    public void aConstantWindowIsUndefinedEvenWhenTheVarianceRoundsUp() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2, 3).build();
+        Num value = numOf(3e-100);
+        var constant = new MockIndicator(series, 0, value, value, value);
+
+        assertTrue(new PearsonCorrelationIndicator(constant, constant, 3).getValue(2).isNaN());
+    }
+
+    @Test
+    public void inexactArithmeticIsUndefinedWhenRoundingIsForbidden() {
+        NumFactory strict = DecimalNumFactory.getInstance(new MathContext(10, RoundingMode.UNNECESSARY));
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(strict).withData(1, 2, 3).build();
+        var x = new FixedIndicator<>(series, strict.zero(), strict.one(), strict.two());
+        var y = new FixedIndicator<>(series, strict.zero(), strict.one(), strict.one());
+
+        assertTrue(new PearsonCorrelationIndicator(x, y, 3).getValue(2).isNaN());
+
+        Num large = strict.numOf(123456);
+        var constant = new FixedIndicator<>(series, large, large, large);
+        assertTrue(new PearsonCorrelationIndicator(constant, constant, 3).getValue(2).isNaN());
+    }
+
+    @Test
+    public void aSpikeLeavingAConstantWindowDoesNotLeaveResidualVariance() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2, 3).build();
+        var values = new FixedIndicator<>(series, numOf(37000), numOf(3.7), numOf(3.7));
+        var correlation = new PearsonCorrelationIndicator(values, values, 2);
+
+        assertNumEquals(numFactory.one(), correlation.getValue(1), 1e-12);
+        assertTrue(correlation.getValue(2).isNaN());
+    }
+
+    @Test
+    public void spikeRoundingCannotLeakIntoLaterWindows() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2, 3, 4, 5).build();
+        var values = new FixedIndicator<>(series, numOf(100000), numOf(10), numOf(3.7), numOf(3.7), numOf(3.7));
+        var correlation = new PearsonCorrelationIndicator(values, values, 3);
+
+        assertNumEquals(numFactory.one(), correlation.getValue(2), 1e-12);
+        assertNumEquals(numFactory.one(), correlation.getValue(3), 1e-12);
+        assertTrue(correlation.getValue(4).isNaN());
+    }
+
+    @Test
+    public void exactDecimalProductsDoNotRequireRescaling() {
+        for (MathContext context : new MathContext[] { MathContext.UNLIMITED,
+                new MathContext(16, RoundingMode.UNNECESSARY) }) {
+            NumFactory exact = DecimalNumFactory.getInstance(context);
+            BarSeries series = new MockBarSeriesBuilder().withNumFactory(exact).withData(1, 2).build();
+            var values = new FixedIndicator<>(series, exact.numOf(100000), exact.numOf(100001));
+            assertNumEquals(exact.one(), new PearsonCorrelationIndicator(values, values, 2).getValue(1));
+        }
+    }
+
+    @Test
+    public void overflowingRawMomentsDoNotHideFiniteCorrelation() {
+        NumFactory doubles = DoubleNumFactory.getInstance();
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(doubles).withData(1, 2).build();
+        var x = new FixedIndicator<>(series, doubles.numOf(1e155), doubles.numOf(Math.nextUp(1e155)));
+        var y = new FixedIndicator<>(series, doubles.one(), doubles.two());
+        assertNumEquals(doubles.one(), new PearsonCorrelationIndicator(x, y, 2).getValue(1), 1e-12);
+
+        Num limit = doubles.numOf(Double.MAX_VALUE);
+        var wide = new FixedIndicator<>(series, limit.negate(), limit);
+        assertNumEquals(doubles.one(), new PearsonCorrelationIndicator(wide, y, 2).getValue(1), 1e-12);
+    }
+
+    @Test
+    public void scanRecoversWhenRawCorrelationExceedsOne() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2).build();
+        BarSeries other = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2).build();
+        var x = new FixedIndicator<>(series, numOf(1), numOf(1.0001));
+        var y = new FixedIndicator<>(other, numOf(10_000_000), numOf(10_001_000));
+        Num result = new PearsonCorrelationIndicator(x, y, 2).getValue(1);
+        assertNumEquals(numFactory.one(), result, 1e-12);
+        assertTrue(result.isLessThanOrEqual(numFactory.one()));
+    }
+
+    @Test
+    public void firstScanOutsideBoundsDoesNotSeedTheNextWindow() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2, 3, 4).build();
+        BarSeries other = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2, 3, 4).build();
+        var x = new FixedIndicator<>(series, numOf(1.00002), numOf(1.00015), numOf(1.00028), numOf(1.00005));
+        Num[] values = { numOf(-10_000), numOf(-11_000.1), numOf(-12_000), numOf(-10_230.95) };
+        var rolling = new PearsonCorrelationIndicator(x, new FixedIndicator<>(series, values), 3);
+        var scan = new PearsonCorrelationIndicator(x, new FixedIndicator<>(other, values), 3);
+        assertNumEquals(scan.getValue(2), rolling.getValue(2), 1e-12);
+        assertNumEquals(scan.getValue(3), rolling.getValue(3), 1e-12);
+    }
+
+    @Test
+    public void centeredRecoveryBoundsResidualRounding() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2).build();
+        var x = new FixedIndicator<>(series, numOf(1e100), numOf(4e100));
+        for (int sign : new int[] { 1, -1 }) {
+            var y = new FixedIndicator<>(series, numOf(sign * 1e100), numOf(sign * 19e100));
+            Num result = new PearsonCorrelationIndicator(x, y, 2).getValue(1);
+            assertNumEquals(numOf(sign), result, 1e-12);
+            assertTrue(result.abs().isLessThanOrEqual(numFactory.one()));
+        }
+    }
+
+    @Test
+    public void rollingCorrelationBelowMinusOneRecoversTheImperfectFit() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(0, 1, 2, 3, 4).build();
+        BarSeries other = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(0, 1, 2, 3, 4).build();
+        var x = new FixedIndicator<>(series, numOf(3.75), numOf(1), numOf(1.0002), numOf(1.0004), numOf(1.00017));
+        Num[] values = { numOf(-1000), numOf(-10_000), numOf(-11_000.1), numOf(-12_000), numOf(-10_850.12) };
+        var y = new FixedIndicator<>(series, values);
+        var correlation = new PearsonCorrelationIndicator(x, y, 3);
+        correlation.getValue(2);
+        // The middle observation is 0.1 off the line. Clipping to -1 would hide this.
+        assertNumEquals(numOf(-1 / Math.sqrt(1 + 0.1 * 0.1 / 3_000_000)), correlation.getValue(3), 1e-12);
+        // The next window must not inherit the rounding error from that update.
+        var scan = new PearsonCorrelationIndicator(x, new FixedIndicator<>(other, values), 3);
+        assertNumEquals(scan.getValue(4), correlation.getValue(4), 1e-12);
+    }
+
+    @Test
+    public void centeringPreservesEqualSpacingBetweenAdjacentDoubles() {
+        NumFactory doubles = DoubleNumFactory.getInstance();
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(doubles).withData(1, 2, 3).build();
+        BarSeries other = new MockBarSeriesBuilder().withNumFactory(doubles).withData(1, 2, 3).build();
+        double gap = Math.ulp(3.0);
+        var x = new FixedIndicator<>(series, doubles.numOf(3 + 3 * gap), doubles.numOf(3 + 4 * gap),
+                doubles.numOf(3 + 5 * gap));
+        var y = new FixedIndicator<>(other, doubles.zero(), doubles.one(), doubles.zero());
+
+        assertNumEquals(doubles.zero(), new PearsonCorrelationIndicator(x, y, 3).getValue(2), 1e-12);
+    }
+
+    @Test
+    public void covarianceCancellationDoesNotCorrelateOrthogonalInputs() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2, 3).build();
+        BarSeries other = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2, 3).build();
+        // Centered inputs are proportional to [-1, 0, 1] and [1, -2, 1].
+        var x = new FixedIndicator<>(series, numOf(99_996_001), numOf(100_000_001), numOf(100_004_001));
+        var y = new FixedIndicator<>(other, numOf(100_004_001), numOf(99_992_001), numOf(100_004_001));
+
+        assertNumEquals(numFactory.zero(), new PearsonCorrelationIndicator(x, y, 3).getValue(2), 1e-12);
+    }
+
+    @Test
+    public void warmUpKeepsImplicitZerosWhenSquaredInputsUnderflow() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2).build();
+        var x = new FixedIndicator<>(series, numOf(1e-162), numOf(2e-162));
+        for (double scale : new double[] { 1e-162, 1e100 }) {
+            var y = new FixedIndicator<>(series, numOf(2 * scale), numOf(scale));
+            // [1, 2, 0] and [2, 1, 0] have correlation 1/2 at any positive scale.
+            assertNumEquals(numOf(0.5), new PearsonCorrelationIndicator(x, y, 3).getValue(1), 1e-12);
+        }
+    }
+
+    @Test
+    public void closelySpacedValuesRemainCorrelatedWhenTheVarianceProductUnderflows() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2).build();
+        BarSeries other = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2).build();
+        double scale = 1e-80;
+        var x = new FixedIndicator<>(series, numOf(scale), numOf(scale * (1 + 5e-8)));
+        var y = new FixedIndicator<>(other, numOf(scale), numOf(scale * (1 + 2.5e-8)));
+
+        assertNumEquals(numFactory.one(), new PearsonCorrelationIndicator(x, y, 2).getValue(1), 1e-12);
+    }
+
+    @Test
+    public void expiringALargeValueDoesNotAmplifyRoundingInTinyWindows() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2, 3).build();
+        double scale = 1e-100;
+        Num large = numOf(10000 * scale);
+        Num low = numOf(scale);
+        Num high = numOf(3 * scale);
+        var flat = new FixedIndicator<>(series, large, low, low);
+        var constant = new PearsonCorrelationIndicator(flat, flat, 2);
+        assertNumEquals(numFactory.one(), constant.getValue(1), 1e-12);
+        assertTrue(constant.getValue(2).isNaN());
+
+        var x = new FixedIndicator<>(series, large, low, high);
+        var y = new FixedIndicator<>(series, large, high, low);
+        var reversed = new PearsonCorrelationIndicator(x, y, 2);
+        assertNumEquals(numFactory.one(), reversed.getValue(1), 1e-12);
+        assertNumEquals(numFactory.minusOne(), reversed.getValue(2), 1e-12);
+    }
+
+    @Test
+    public void correlationSurvivesOverflowAndUnderflowOfTheVarianceProduct() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2, 3).build();
+        BarSeries other = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2, 3).build();
+        for (double scale : new double[] { 1, 1e100, 1e-100, 1.4e-81 }) {
+            Num low = numOf(scale);
+            Num high = numOf(3 * scale);
+            var x = new MockIndicator(series, 0, low, high, low);
+            var y = new MockIndicator(series, 0, high, low, high);
+            var rolling = new PearsonCorrelationIndicator(x, y, 2);
+            var scanned = new PearsonCorrelationIndicator(x, new MockIndicator(other, 0, low, high, low), 2);
+
+            for (int index = 1; index <= 2; index++) {
+                assertNumEquals(numFactory.minusOne(), rolling.getValue(index), 1e-12);
+                assertNumEquals(numFactory.one(), scanned.getValue(index), 1e-12);
+            }
+            var constant = new MockIndicator(series, 0, low, low, low);
+            assertTrue(new PearsonCorrelationIndicator(x, constant, 2).getValue(1).isNaN());
+        }
     }
 
     @Test
@@ -214,6 +432,214 @@ public class PearsonCorrelationIndicatorTest extends AbstractIndicatorTest<Indic
         } finally {
             capture.close();
         }
+    }
+
+    @Test
+    public void changingAnInputDuringRecoveryMakesTheResultTransient() {
+        assertTransientUpdate(-1, false, false);
+        assertTransientUpdate(0, false, false);
+        assertTransientUpdate(0, true, false);
+        assertTransientUpdate(1, false, false);
+        assertTransientUpdate(1, true, false);
+        assertTransientUpdate(1, false, true);
+    }
+
+    private void assertTransientUpdate(int sharedIndex, boolean swapInputs, boolean sameSeries) {
+        BarSeries first = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2).build();
+        BarSeries second = new ConcurrentBarSeriesBuilder().withNumFactory(numFactory).build();
+        for (int value = 1; value <= 2; value++) {
+            second.barBuilder()
+                    .timePeriod(Duration.ofSeconds(1))
+                    .endTime(Instant.ofEpochSecond(value))
+                    .openPrice(value)
+                    .highPrice(value)
+                    .lowPrice(value)
+                    .closePrice(value)
+                    .volume(1)
+                    .add();
+        }
+        ConcurrentBarSeries writer = new ConcurrentBarSeriesBuilder().withNumFactory(numFactory).build();
+        boolean deferPublication = sharedIndex >= 0;
+        if (deferPublication) {
+            writer.addBar(second.getBar(sharedIndex));
+        }
+        var x = new FixedIndicator<>(sameSeries ? second : first, numOf(1e-80), numOf(1e-80 * (1 + 5e-8)));
+        var y = new ClosePriceIndicator(second) {
+            private int lastBarReads;
+
+            @Override
+            public Num getValue(int index) {
+                Num close = super.getValue(index);
+                // Change the close between the two centered passes. A same-series
+                // read also tries the rolling update before falling back.
+                if (index == 1 && ++lastBarReads == (sameSeries ? 4 : 3)) {
+                    if (deferPublication) {
+                        writer.addPrice(sharedIndex == 0 ? numFactory.numOf("2e31") : numFactory.three());
+                    } else {
+                        second.addPrice(numFactory.three());
+                    }
+                }
+                return close;
+            }
+        };
+        PearsonCorrelationIndicator correlation = swapInputs ? new PearsonCorrelationIndicator(y, x, 2)
+                : new PearsonCorrelationIndicator(x, y, 2);
+
+        if (deferPublication) {
+            // The writer notifies the other series only after releasing its lease.
+            writer.withWriteLock(() -> assertTrue(correlation.getValue(1).isNaN()));
+        } else {
+            assertTrue(correlation.getValue(1).isNaN());
+        }
+        assertNumEquals(numOf(sharedIndex == 0 ? -1 : 1), correlation.getValue(1), 1e-12);
+    }
+
+    @Test
+    public void sharedHistoricalEditCanLeaveTheSumOfPriceChangesUnchanged() {
+        ConcurrentBarSeries first = new ConcurrentBarSeriesBuilder().withNumFactory(numFactory).build();
+        ConcurrentBarSeries second = new ConcurrentBarSeriesBuilder().withNumFactory(numFactory).build();
+        ConcurrentBarSeries writer = new ConcurrentBarSeriesBuilder().withNumFactory(numFactory).build();
+        for (int value : new int[] { 1, 2, 4 }) {
+            first.barBuilder()
+                    .timePeriod(Duration.ofSeconds(1))
+                    .endTime(Instant.ofEpochSecond(value))
+                    .closePrice(value)
+                    .add();
+            second.addBar(first.getLastBar());
+        }
+        writer.addBar(first.getBar(0));
+        var prices = new ClosePriceIndicator(first) {
+            @Override
+            public Num getValue(int index) {
+                return super.getValue(index).plus(numOf(100_000_000));
+            }
+        };
+        var changes = new ClosePriceIndicator(second) {
+            private int firstBarReads;
+
+            @Override
+            public Num getValue(int index) {
+                // The covariance pass has read the old price. Changing it here
+                // moves the differences from [1, 1, 2] to [3, -1, 2].
+                if (index == 0 && ++firstBarReads == 4) {
+                    writer.addPrice(numFactory.three());
+                }
+                return index == 0 ? super.getValue(0) : super.getValue(index).minus(super.getValue(index - 1));
+            }
+        };
+        var correlation = new PearsonCorrelationIndicator(prices, changes, 3);
+        writer.withWriteLock(() -> assertThrows(CachedIndicator.TransientValueException.class,
+                () -> CachedIndicator.readNonTransient(correlation::getValue, 2)));
+        assertNumEquals(numOf(9).dividedBy(numOf(156).sqrt()), correlation.getValue(2), 1e-12);
+    }
+
+    @Test
+    public void detectsChangesToAnIndirectSeriesInBothScanPaths() {
+        for (boolean recovery : new boolean[] { false, true }) {
+            BarSeries first = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2).build();
+            BarSeries other = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2).build();
+            var source = new ClosePriceIndicator(other);
+            var dependent = new ClosePriceIndicator(first) {
+                private int lastBarReads;
+
+                @Override
+                public List<Indicator<?>> getDependencies() {
+                    return List.of(source);
+                }
+
+                @Override
+                public Num getValue(int index) {
+                    Num value = source.getValue(index);
+                    if (index == 1 && ++lastBarReads == (recovery ? 3 : 1)) {
+                        other.addPrice(numFactory.three());
+                    }
+                    return value;
+                }
+            };
+            Num high = recovery ? numOf(1 + 5e-8) : numFactory.two();
+            var values = new FixedIndicator<>(first, numFactory.one(), high);
+            var coefficient = new PearsonCorrelationIndicator(values, dependent, 2);
+
+            assertTrue(coefficient.getValue(1).isNaN());
+            assertNumEquals(numFactory.one(), coefficient.getValue(1), 1e-12);
+        }
+    }
+
+    @Test
+    public void appendingBeyondTheHistoricalWindowKeepsItsResult() {
+        BarSeries first = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2, 3).build();
+        BarSeries second = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2, 3).build();
+        var source = new ClosePriceIndicator(second) {
+            @Override
+            public Num getValue(int index) {
+                if (index == 1 && second.getEndIndex() == 2) {
+                    second.barBuilder()
+                            .timePeriod(Duration.ofSeconds(1))
+                            .endTime(second.getLastBar().getEndTime().plusSeconds(1))
+                            .closePrice(4)
+                            .add();
+                }
+                return super.getValue(index);
+            }
+        };
+        var correlation = new PearsonCorrelationIndicator(new ClosePriceIndicator(first), source, 2);
+
+        assertNumEquals(numFactory.one(), correlation.getValue(1), 1e-12);
+    }
+
+    @Test
+    public void clearBetweenTheDependencySnapshotAndLastBarReadIsTransient() {
+        NumFactory decimals = DecimalNumFactory.getInstance();
+        BarSeries first = new MockBarSeriesBuilder().withNumFactory(decimals).withData(1, 2).build();
+        AtomicBoolean clearOnCapture = new AtomicBoolean();
+        BarSeries second = new BaseBarSeries("cleared", first.getBarData()) {
+            @Override
+            public Bar getBar(int index) {
+                if (clearOnCapture.getAndSet(false)) {
+                    clear();
+                }
+                return super.getBar(index);
+            }
+        };
+        var source = new ClosePriceIndicator(second) {
+            private boolean armed;
+
+            @Override
+            public Num getValue(int index) {
+                Num value = super.getValue(index);
+                if (index == 1 && !armed) {
+                    armed = true;
+                    clearOnCapture.set(true);
+                }
+                return value;
+            }
+        };
+        var correlation = new PearsonCorrelationIndicator(new ClosePriceIndicator(first), source, 2);
+
+        assertTrue(correlation.getValue(1).isNaN());
+        assertTrue(second.isEmpty());
+        first.getBarData().forEach(second::addBar);
+        assertNumEquals(decimals.one(), correlation.getValue(1), 1e-12);
+    }
+
+    @Test
+    public void missingInputOnUnchangedSeriesStillThrows() {
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1, 2).build();
+        var incomplete = new FixedIndicator<>(series, numFactory.one());
+        var correlation = new PearsonCorrelationIndicator(new ClosePriceIndicator(series), incomplete, 2);
+
+        assertThrows(IndexOutOfBoundsException.class, () -> correlation.getValue(1));
+    }
+
+    @Test
+    public void aMissingPairedObservationCannotBeReplacedByTheFirstRetainedBar() {
+        BarSeries first = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1e100, 2e100, 3e100).build();
+        BarSeries second = new MockBarSeriesBuilder().withNumFactory(numFactory).withData(1e100, 2e100, 3e100).build();
+        second.setMaximumBarCount(2);
+        var coefficient = new PearsonCorrelationIndicator(new ClosePriceIndicator(first),
+                new ClosePriceIndicator(second), 3);
+
+        assertTrue(coefficient.getValue(2).isNaN());
     }
 
     @Test

@@ -4,9 +4,11 @@
 package org.ta4j.core.indicators.statistics;
 
 import java.util.Arrays;
+import java.util.function.IntFunction;
 
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.Indicator;
+import org.ta4j.core.num.DoubleNum;
 import org.ta4j.core.num.NaN;
 import org.ta4j.core.num.Num;
 import org.ta4j.core.num.NumFactory;
@@ -182,6 +184,12 @@ final class CorrelationWindowSupport {
         return new NumericWindow(firstValues, secondValues, sampleCount);
     }
 
+    static boolean hasUsableVarianceProduct(Num product) {
+        // Subnormal doubles keep too few bits for an accurate root.
+        return Num.isFinite(product)
+                && (!(product instanceof DoubleNum) || Math.abs(product.doubleValue()) >= Double.MIN_NORMAL);
+    }
+
     static Num pearson(NumFactory numFactory, NumericWindow window) {
         return pearson(numFactory, window.firstValues(), window.secondValues(), window.sampleCount());
     }
@@ -225,28 +233,74 @@ final class CorrelationWindowSupport {
         // catastrophically for near-constant windows, where the variance is
         // tiny relative to the squared deltas (DecimalNum's 16-digit context
         // would round it to exactly zero).
-        Num firstAnchor = firstValues[0].dividedBy(firstScale);
-        Num secondAnchor = secondValues[0].dividedBy(secondScale);
+        try {
+            return centeredPearson(numFactory, scaledDeltas(firstValues, firstScale),
+                    scaledDeltas(secondValues, secondScale), sampleCount, sampleCount, null);
+        } catch (ArithmeticException unrepresentable) {
+            return NaN.NaN;
+        }
+    }
+
+    private static IntFunction<Num> scaledDeltas(Num[] values, Num scale) {
+        if (values[0] instanceof DoubleNum) {
+            return i -> scaledDelta(values[i], values[0], scale);
+        }
+        // Other factories retain their existing rounding order.
+        Num anchor = values[0].dividedBy(scale);
+        return i -> values[i].dividedBy(scale).minus(anchor);
+    }
+
+    static Num scaledDelta(Num value, Num anchor, Num scale) {
+        // Scaling first can distort adjacent gaps. Opposite extremes can
+        // overflow the subtraction and need to be scaled first.
+        Num delta = value.minus(anchor);
+        return Num.isFinite(delta) ? delta.dividedBy(scale) : value.dividedBy(scale).minus(anchor.dividedBy(scale));
+    }
+
+    static Num centeredPearson(NumFactory numFactory, IntFunction<Num> firstDelta, IntFunction<Num> secondDelta,
+            int sampleCount, int normalizationCount, Runnable onInputChange) {
         Num firstDeltaSum = numFactory.zero();
         Num secondDeltaSum = numFactory.zero();
         for (int i = 0; i < sampleCount; i++) {
-            firstDeltaSum = firstDeltaSum.plus(firstValues[i].dividedBy(firstScale).minus(firstAnchor));
-            secondDeltaSum = secondDeltaSum.plus(secondValues[i].dividedBy(secondScale).minus(secondAnchor));
+            firstDeltaSum = firstDeltaSum.plus(firstDelta.apply(i));
+            secondDeltaSum = secondDeltaSum.plus(secondDelta.apply(i));
         }
-        Num count = numFactory.numOf(sampleCount);
+        Num count = numFactory.numOf(normalizationCount);
         Num firstMeanDelta = firstDeltaSum.dividedBy(count);
         Num secondMeanDelta = secondDeltaSum.dividedBy(count);
         Num covariance = numFactory.zero();
         Num firstVariance = numFactory.zero();
         Num secondVariance = numFactory.zero();
+        if (normalizationCount > sampleCount) {
+            // Warm-up pads both inputs with zeros. Account for them without iterating the
+            // missing bars.
+            Num missing = numFactory.numOf(normalizationCount - sampleCount);
+            covariance = missing.multipliedBy(firstMeanDelta).multipliedBy(secondMeanDelta);
+            firstVariance = missing.multipliedBy(firstMeanDelta).multipliedBy(firstMeanDelta);
+            secondVariance = missing.multipliedBy(secondMeanDelta).multipliedBy(secondMeanDelta);
+        }
+        Num firstCheck = numFactory.zero();
+        Num secondCheck = numFactory.zero();
         for (int i = 0; i < sampleCount; i++) {
-            Num firstCentered = firstValues[i].dividedBy(firstScale).minus(firstAnchor).minus(firstMeanDelta);
-            Num secondCentered = secondValues[i].dividedBy(secondScale).minus(secondAnchor).minus(secondMeanDelta);
+            Num x = firstDelta.apply(i);
+            Num y = secondDelta.apply(i);
+            if (onInputChange != null) {
+                firstCheck = firstCheck.plus(x);
+                secondCheck = secondCheck.plus(y);
+            }
+            Num firstCentered = x.minus(firstMeanDelta);
+            Num secondCentered = y.minus(secondMeanDelta);
             covariance = covariance.plus(firstCentered.multipliedBy(secondCentered));
             firstVariance = firstVariance.plus(firstCentered.multipliedBy(firstCentered));
             secondVariance = secondVariance.plus(secondCentered.multipliedBy(secondCentered));
         }
 
+        // A peer series can defer publishing a shared bar's change. Check that
+        // the means still describe the second pass. Array inputs are stable.
+        if (onInputChange != null && (!firstCheck.isEqual(firstDeltaSum) || !secondCheck.isEqual(secondDeltaSum))) {
+            onInputChange.run();
+            return NaN.NaN;
+        }
         Num denominatorSquared = firstVariance.multipliedBy(secondVariance);
         if (!Num.isFinite(denominatorSquared) || !denominatorSquared.isPositive()) {
             return NaN.NaN;
@@ -286,7 +340,7 @@ final class CorrelationWindowSupport {
     record NumericWindow(Num[] firstValues, Num[] secondValues, int sampleCount) {
     }
 
-    private static boolean windowIsAvailable(BarSeries series, int startIndex, int endIndex) {
+    static boolean windowIsAvailable(BarSeries series, int startIndex, int endIndex) {
         return startIndex >= series.getBeginIndex() && endIndex <= series.getEndIndex() && startIndex <= endIndex;
     }
 

@@ -12,6 +12,7 @@ import java.io.InvalidObjectException;
 import java.io.ObjectInputStream;
 import java.io.IOException;
 import java.io.Serial;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.concurrent.locks.ReadWriteLock;
@@ -89,6 +90,7 @@ public class ConcurrentBarSeries extends BaseBarSeries {
     private transient Lock readLock;
     private transient Lock writeLock;
     private transient long retainedMutationLockOrder;
+    private transient AtomicInteger deferredBarMutations;
 
     private transient BarBuilder tradeBarBuilder;
 
@@ -152,6 +154,7 @@ public class ConcurrentBarSeries extends BaseBarSeries {
         ReadWriteLock rwLock = Objects.requireNonNull(readWriteLock, "readWriteLock cannot be null");
         this.readLock = rwLock.readLock();
         this.writeLock = rwLock.writeLock();
+        this.deferredBarMutations = new AtomicInteger();
         this.retainedMutationLockOrder = RETAINED_MUTATION_LOCK_ORDERS.getAndIncrement();
     }
 
@@ -564,6 +567,18 @@ public class ConcurrentBarSeries extends BaseBarSeries {
         return callbacks;
     }
 
+    /**
+     * A retained bar can change before an explicit {@link #withWriteLock(Runnable)}
+     * releases its deferred notifications to this series. Check this flag before
+     * rechecking the history revision when validating a multi-pass read.
+     *
+     * @return whether a deferred notification for this series is still outstanding
+     * @since 0.32.1
+     */
+    public boolean hasDeferredBarMutations() {
+        return deferredBarMutations.get() != 0;
+    }
+
     private Throwable flushLocalRetainedMutationCallbacks(final DeferredRetainedMutationCallbacks callbacks) {
         Throwable callbackFailure = null;
         final Iterator<RetainedMutationCallback> iterator = callbacks.callbacks().iterator();
@@ -581,6 +596,8 @@ public class ConcurrentBarSeries extends BaseBarSeries {
                 } else {
                     callbackFailure.addSuppressed(cause);
                 }
+            } finally {
+                deferredBarMutations.decrementAndGet();
             }
         }
         return callbackFailure;
@@ -604,6 +621,8 @@ public class ConcurrentBarSeries extends BaseBarSeries {
                 } else {
                     callbackFailure.addSuppressed(cause);
                 }
+            } finally {
+                callback.series().deferredBarMutations.decrementAndGet();
             }
         }
         propagateCallbackFailure(callbackFailure, actionFailure);
@@ -1090,6 +1109,7 @@ public class ConcurrentBarSeries extends BaseBarSeries {
 
         private void defer(final ConcurrentBarSeries series, final BaseBar bar, final int index) {
             callbacks.add(new RetainedMutationCallback(series, bar, index));
+            series.deferredBarMutations.incrementAndGet();
         }
 
         private List<RetainedMutationCallback> callbacks() {

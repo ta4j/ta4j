@@ -17,6 +17,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicIntegerFieldUpdater;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.function.IntConsumer;
 import java.util.function.IntFunction;
 import java.util.function.Supplier;
@@ -24,6 +25,7 @@ import java.util.function.Supplier;
 import org.ta4j.core.Bar;
 import org.ta4j.core.BarSeries;
 import org.ta4j.core.BarSeries.BarSeriesChangeSnapshot;
+import org.ta4j.core.ConcurrentBarSeries;
 import org.ta4j.core.Indicator;
 import org.ta4j.core.num.Num;
 
@@ -305,6 +307,21 @@ public abstract class CachedIndicator<T> extends AbstractIndicator<T> {
             BarSeriesChangeSnapshot snapshot = series.getBarSeriesChangeSnapshot(sinceRevision);
             return new ObservedSeriesState(snapshot, LastBarState.capture(series, snapshot.endIndex()));
         }
+
+        private boolean unchangedThrough(int index, ObservedSeriesState current) {
+            if (lastBar == null || current.lastBar == null) {
+                return false;
+            }
+            if (sameSeriesState(snapshot, current.snapshot)) {
+                return lastBar.isSameAs(current.lastBar);
+            }
+            // An append past the requested window is harmless only if it kept
+            // the previous terminal bar and did not revise or prune history.
+            return snapshot.endIndex() >= index && current.snapshot.endIndex() > snapshot.endIndex()
+                    && snapshot.revision() == current.snapshot.revision()
+                    && snapshot.removedThroughIndex() == current.snapshot.removedThroughIndex()
+                    && snapshot.maximumBarCount() == current.snapshot.maximumBarCount() && lastBar.isIntact();
+        }
     }
 
     /**
@@ -319,7 +336,14 @@ public abstract class CachedIndicator<T> extends AbstractIndicator<T> {
             if (endIndex < 0) {
                 return new LastBarState(null, 0L, null, null, null, null, null, null);
             }
-            Bar bar = series.getLastBar();
+            Bar bar;
+            try {
+                // An append can move the terminal index after the snapshot.
+                bar = series.getBar(endIndex);
+            } catch (IndexOutOfBoundsException cleared) {
+                // The series can be cleared after the non-empty snapshot.
+                return null;
+            }
             try {
                 return new LastBarState(bar, bar.getTrades(), bar.getOpenPrice(), bar.getHighPrice(), bar.getLowPrice(),
                         bar.getClosePrice(), bar.getVolume(), bar.getAmount());
@@ -1310,6 +1334,51 @@ public abstract class CachedIndicator<T> extends AbstractIndicator<T> {
      */
     protected final boolean isCacheWriteLockedByCurrentThread() {
         return cache.isWriteLockedByCurrentThread();
+    }
+
+    private static boolean hasDeferredBarMutations(BarSeries series) {
+        return series instanceof ConcurrentBarSeries concurrent && concurrent.hasDeferredBarMutations();
+    }
+
+    /**
+     * Captures the backing series' terminal bar when it is being read, plus the
+     * state of all registered cross-series dependencies. A shared bar can change
+     * before its revision notification arrives, so outstanding deferred mutations
+     * invalidate the check. The caller must then check the backing series revision
+     * and retained range.
+     *
+     * @param index the last index read by the calculation
+     * @return a check for unchanged inputs, valid for this calculation only
+     * @since 0.32.1
+     */
+    protected final BooleanSupplier captureDependencyCheck(int index) {
+        BarSeries backing = AbstractIndicator.unwrapBarSeries(getBarSeries());
+        boolean terminal = index >= 0 && index == backing.getEndIndex();
+        if (!terminal && observedDependencySeries.length == 0) {
+            return () -> !hasDeferredBarMutations(backing);
+        }
+        LastBarState last = terminal ? LastBarState.capture(backing, index) : null;
+        ObservedSeriesState[] before = new ObservedSeriesState[observedDependencySeries.length];
+        for (int i = 0; i < before.length; i++) {
+            before[i] = ObservedSeriesState.capture(observedDependencySeries[i].series, -1L);
+        }
+        return () -> {
+            if (hasDeferredBarMutations(backing) || (terminal && (last == null || !last.isIntact()))) {
+                return false;
+            }
+            for (int i = 0; i < before.length; i++) {
+                BarSeries series = observedDependencySeries[i].series;
+                if (hasDeferredBarMutations(series)) {
+                    return false;
+                }
+                ObservedSeriesState prior = before[i];
+                ObservedSeriesState current = ObservedSeriesState.capture(series, prior.snapshot().revision());
+                if (!prior.unchangedThrough(index, current)) {
+                    return false;
+                }
+            }
+            return true;
+        };
     }
 
     private static boolean sameSeriesState(BarSeriesChangeSnapshot left, BarSeriesChangeSnapshot right) {

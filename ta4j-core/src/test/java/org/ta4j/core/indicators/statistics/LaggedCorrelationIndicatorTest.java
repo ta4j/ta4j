@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.ta4j.core.TestUtils.assertNumEquals;
 
+import java.math.MathContext;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
@@ -18,6 +19,8 @@ import org.ta4j.core.indicators.averages.SMAIndicator;
 import org.ta4j.core.indicators.helpers.ClosePriceIndicator;
 import org.ta4j.core.mocks.MockBarSeriesBuilder;
 import org.ta4j.core.mocks.MockIndicator;
+import org.ta4j.core.num.DecimalNumFactory;
+import org.ta4j.core.num.DoubleNumFactory;
 import org.ta4j.core.num.Num;
 import org.ta4j.core.num.NumFactory;
 
@@ -37,6 +40,28 @@ public class LaggedCorrelationIndicatorTest extends AbstractIndicatorTest<Indica
         assertTrue(correlation.getValue(4).isNaN());
         assertNumEquals(1, correlation.getValue(5));
         assertEquals(5, correlation.getCountOfUnstableBars());
+    }
+
+    @Test
+    public void doublePrecisionPreservesSmallGapsAndOppositeExtremes() {
+        NumFactory doubles = DoubleNumFactory.getInstance();
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(doubles).withData(1, 2, 3).build();
+        var x = new MockIndicator(series, 0, doubles.numOf(1e16), doubles.numOf(1e16 + 2), doubles.numOf(1e16 + 6));
+        var y = new ClosePriceIndicator(series);
+        assertNumEquals(doubles.numOf(3 * Math.sqrt(3.0 / 28)), new LaggedCorrelationIndicator(x, y, 3, 0).getValue(2),
+                1e-12);
+
+        Num limit = doubles.numOf(Double.MAX_VALUE);
+        var wide = new MockIndicator(series, 0, limit.negate(), doubles.zero(), limit);
+        assertNumEquals(doubles.one(), new LaggedCorrelationIndicator(wide, y, 3, 0).getValue(2), 1e-12);
+    }
+
+    @Test
+    public void unrepresentableExactScalingIsUndefined() {
+        NumFactory exact = DecimalNumFactory.getInstance(MathContext.UNLIMITED);
+        BarSeries series = new MockBarSeriesBuilder().withNumFactory(exact).withData(1, 2, 3).build();
+        var close = new ClosePriceIndicator(series);
+        assertTrue(new LaggedCorrelationIndicator(close, close, 3, 0).getValue(2).isNaN());
     }
 
     @Test
