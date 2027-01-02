@@ -81,6 +81,41 @@ public class AnchoredVWAPIndicatorTest extends AbstractIndicatorTest<Indicator<N
     }
 
     @Test
+    public void fixedAnchorKeepsCachedValuesUntilTheHeadPassesIt() {
+        var price = new ClosePriceIndicator(series) {
+            int reads;
+
+            @Override
+            public Num getValue(int index) {
+                reads++;
+                return super.getValue(index);
+            }
+        };
+        var anchored = new AnchoredVWAPIndicator(price, new VolumeIndicator(series), 2);
+        var upper = new VWAPBandIndicator(anchored, 2, VWAPBandIndicator.BandType.UPPER);
+        Num vwap = anchored.getValue(3);
+        Num band = upper.getValue(3);
+        int reads = price.reads;
+        for (int capacity : new int[] { 4, 3 }) {
+            series.setMaximumBarCount(capacity);
+            assertNumEquals(vwap, anchored.getValue(3));
+            assertNumEquals(band, upper.getValue(3));
+            assertThat(price.reads).isEqualTo(reads);
+        }
+        series.setMaximumBarCount(2);
+        assertNumEquals(13, anchored.getValue(3));
+        assertNumEquals(13, upper.getValue(3));
+    }
+
+    @Test
+    public void retainedAnchorStillResetsWhenItsVolumeLosesHistory() {
+        var anchored = new AnchoredVWAPIndicator(new ClosePriceIndicator(series), new VolumeIndicator(series, 2), 2);
+        assertNumEquals((12 * 350 + 13 * 450) / 800d, anchored.getValue(3));
+        series.setMaximumBarCount(3);
+        assertNumEquals((12 * 150 + 13 * 450) / 600d, anchored.getValue(3));
+    }
+
+    @Test
     public void deviationAndBandDropEvictedBarsFromTheirFixedWindow() {
         var anchored = new AnchoredVWAPIndicator(series, 2);
         var deviation = new VWAPStandardDeviationIndicator(anchored);

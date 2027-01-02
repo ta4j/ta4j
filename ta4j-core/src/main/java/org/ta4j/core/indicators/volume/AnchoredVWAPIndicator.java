@@ -104,9 +104,9 @@ public class AnchoredVWAPIndicator extends AbstractVWAPIndicator {
 
     @Override
     protected boolean requiresFullCacheInvalidationAfterHeadAdvance() {
-        // Every cached window starting at an evicted fixed anchor includes removed
-        // volume.
-        return anchorSignal == null;
+        // A retained anchor can still lose history needed by a custom price or volume.
+        return anchorSignal == null
+                && baseAnchorIndex < (long) getBarSeries().getBeginIndex() + getCountOfUnstableBars();
     }
 
     /**
